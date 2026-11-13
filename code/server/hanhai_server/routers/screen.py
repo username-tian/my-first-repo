@@ -118,5 +118,16 @@ async def metrics(u=Depends(current_user)):
                               "act": _ACT.get(r.action, r.action)} for r in recent],
             "model": {"name": cfg.LLM_MODEL or "内置模拟",
                       "live": bool(cfg.LLM_BASE_URL)},
+            # 模型服务面板（D46）：全量注册表逐行状态。脱敏口径——只出名称/类型/开关/连通态/名单人数，
+            # 端点 URL、密钥环境变量、名单明细一律不上屏（分保：大屏只给治理状态，不给配置细节）
+            "models": [
+                {"name": m.get("name", ""), "type": m.get("type", "chat"),
+                 "enabled": bool(m.get("enabled", True)),
+                 "blocked": cfg.model_blocked_offline(m),
+                 "live": bool((m.get("base_url") or "").rstrip("/") or cfg.LLM_BASE_URL),
+                 "limited": len(m.get("allowed_users") or []),
+                 "dft": bool(m.get("is_default"))}
+                for m in cfg.LLM_MODEL_ENTRIES
+            ],
             "server_now": dt.datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
         }

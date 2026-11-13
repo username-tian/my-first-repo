@@ -67,17 +67,31 @@
 
       <!-- 中列 -->
       <div class="col">
-        <div class="panel">
+        <div class="panel apanel">
           <h3><i></i>治理动作排行<span class="h3s">今日</span></h3>
-          <template v-if="m.actions?.length">
+          <div class="alist">
             <div class="qrow" v-for="(r, i) in m.actions" :key="r.a + i" :class="{ top: i === 0 }">
               <span class="rank">{{ i + 1 }}</span>
               <span class="q">{{ r.a }}</span>
               <div class="track"><div class="fill" :class="i === 0 ? 'f0' : 'f1'" :style="{ width: pct(r.v, actMax) }"></div></div>
               <span class="v">{{ r.v }} 次</span>
             </div>
-          </template>
-          <div v-else class="pempty">今日暂无治理动作</div>
+            <div v-if="!m.actions?.length" class="pempty">今日暂无治理动作</div>
+          </div>
+        </div>
+        <div class="panel mpanel">
+          <h3><i></i>模型服务<span class="h3s">{{ (m.models || []).length }} 个注册</span></h3>
+          <div v-if="!m.models?.length" class="pempty">未注册模型（内置模拟回答）</div>
+          <div v-else class="mlist">
+            <div v-for="mm in m.models" :key="mm.name" class="mrow" :class="{ off: !mm.enabled }">
+              <i class="dot sm" :class="dotCls(mm)"></i>
+              <span class="mname" :title="mm.name">{{ mm.name }}</span>
+              <span class="mtag">{{ TYPE_LABEL[mm.type] || mm.type }}</span>
+              <span v-if="mm.dft" class="mbdg dft">默认</span>
+              <span v-if="mm.limited" class="mbdg lim">名单 {{ mm.limited }} 人</span>
+              <span class="mst" :class="mm.enabled ? (mm.blocked ? 'w' : (mm.live ? 'ok' : 's')) : 'x'">{{ stLabel(mm) }}</span>
+            </div>
+          </div>
         </div>
         <div class="panel rowpanel">
           <h3><i></i>沙箱与审批</h3>
@@ -222,6 +236,20 @@ const successRate = computed(() => {
 const ringArc = computed(() => `${(163.4 * successRate.value / 100).toFixed(1)} 163.4`)
 
 const DCOLORS = ['#45e6ff', '#ff5ca8', '#9d7bff', '#ffc857', '#5cf2b3', '#ff8a5c']
+
+/* —— 模型服务面板（D46）：全量注册表状态行；脱敏——只有名称/类型/开关/连通态/名单人数 —— */
+const TYPE_LABEL = { chat: '对话', vision: '视觉', image_gen: '文生图', video_gen: '视频',
+                     asr: '语音识别', tts: '语音合成', embedding: '向量化', rerank: '重排', parser: '解析' }
+function stLabel(mm) {
+  if (!mm.enabled) return '已停用'
+  if (mm.blocked) return '外联阻断'
+  return mm.live ? '在线' : '内置模拟'
+}
+function dotCls(mm) {
+  if (!mm.enabled) return {}
+  if (mm.blocked) return { warn: true }
+  return mm.live ? { live: true } : { sim: true }
+}
 const donutSegs = computed(() => {
   const rs = m.value?.roles || [], total = rs.reduce((a, r) => a + r.v, 0) || 1
   let acc = 0
@@ -279,6 +307,9 @@ h1 { font-size: 23px; font-weight: 600; letter-spacing: .14em; margin: 0;
   border: 1px solid rgba(90, 150, 255, .25); border-radius: 999px; padding: 4px 13px; background: rgba(20, 40, 90, .35); }
 .dot { width: 8px; height: 8px; border-radius: 999px; background: #8a93a8; }
 .dot.live { background: #37e6a0; box-shadow: 0 0 8px #37e6a0; animation: pulse 1.8s ease-in-out infinite; }
+.dot.warn { background: #ffc857; box-shadow: 0 0 8px rgba(255, 200, 87, .8); }
+.dot.sim { background: #45e6ff; opacity: .55; }
+.dot.sm { width: 7px; height: 7px; flex: none; }
 @keyframes pulse { 50% { opacity: .45 } }
 .clock { font-size: 24px; font-variant-numeric: tabular-nums; letter-spacing: .06em; color: #eaf6ff;
   text-shadow: 0 0 18px rgba(69, 230, 255, .35); display: flex; flex-direction: column; align-items: flex-end; line-height: 1.15; }
@@ -347,7 +378,32 @@ h3 i { width: 4px; height: 15px; background: linear-gradient(#45e6ff, #ff5ca8); 
 @keyframes shimmer { from { background-position: 180% 0 } to { background-position: -80% 0 } }
 .f1 { background: linear-gradient(90deg, #1f9fd4, #45e6ff); box-shadow: 0 0 9px rgba(69, 230, 255, .45); }
 .f0 { background: linear-gradient(90deg, #c22d82, #ff5ca8); box-shadow: 0 0 10px rgba(255, 92, 168, .5); }
-.hbar .v, .qrow .v { width: 38px; flex: none; font-size: 12px; color: #eaf6ff; text-align: right; font-variant-numeric: tabular-nums; font-family: 'JetBrains Mono', 'Noto Sans SC', monospace; }
+
+/* 模型服务面板（D46）：注册表逐行状态；面板高度随三联列均分，列表在余量内滚动不裁切。
+   治理排行同治（中列三联后均分高度变小，行距压缩 + 滚动兜底，矮窗口不再裁行） */
+.apanel { display: flex; flex-direction: column; }
+.alist { flex: 1; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; padding-right: 2px; }
+.alist::-webkit-scrollbar { width: 5px; }
+.alist::-webkit-scrollbar-thumb { background: rgba(90, 150, 255, .3); border-radius: 4px; }
+.alist .qrow { margin: 5px 0; }
+.mpanel { display: flex; flex-direction: column; }
+.mlist { display: flex; flex-direction: column; gap: 4px; flex: 1; min-height: 0; overflow-y: auto; padding-right: 2px; }
+.mlist::-webkit-scrollbar { width: 5px; }
+.mlist::-webkit-scrollbar-thumb { background: rgba(90, 150, 255, .3); border-radius: 4px; }
+.mrow { display: flex; align-items: center; gap: 8px; padding: 3.5px 8px; font-size: 12px;
+  border: 1px solid rgba(90, 150, 255, .16); border-radius: 7px; background: rgba(20, 40, 90, .26); }
+.mrow.off { opacity: .5; }
+.mname { flex: 1; min-width: 0; color: #cfe6ff; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  font-family: 'JetBrains Mono', 'Noto Sans SC', monospace; }
+.mtag { flex: none; font-size: 10px; color: #7fd8ff; border: 1px solid rgba(69, 230, 255, .3);
+  border-radius: 4px; padding: 0 5px; line-height: 16px; }
+.mbdg { flex: none; font-size: 10px; border-radius: 4px; padding: 0 5px; line-height: 16px; }
+.mbdg.dft { color: #ffb7da; border: 1px solid rgba(255, 92, 168, .45); background: rgba(160, 42, 110, .22); }
+.mbdg.lim { color: #ffd98a; border: 1px solid rgba(255, 200, 87, .35); background: rgba(255, 200, 87, .08); }
+.mst { flex: none; font-size: 11px; }
+.mst.ok { color: #8fe9c5; } .mst.w { color: #ffd98a; } .mst.s { color: #7fd8ff; opacity: .8; } .mst.x { color: #62809f; }
+.hbar .v, .qrow .v { width: 52px; flex: none; font-size: 12px; color: #eaf6ff; text-align: right;
+  white-space: nowrap; font-variant-numeric: tabular-nums; font-family: 'JetBrains Mono', 'Noto Sans SC', monospace; }
 
 .ringwrap { display: flex; align-items: center; gap: 18px; }
 .ringbox, .donutbox { position: relative; width: 128px; height: 128px; flex: none; }
@@ -379,7 +435,9 @@ h3 i { width: 4px; height: 15px; background: linear-gradient(#45e6ff, #ff5ca8); 
 
 .stream { position: relative; height: calc(100% - 34px); min-height: 120px; overflow: hidden;
   mask-image: linear-gradient(180deg, transparent, #000 12%, #000 88%, transparent); }
-.stream .track { display: flex; flex-direction: column; gap: 7px; animation: roll 22s linear infinite; }
+/* 事件流轨道与进度条轨道撞名（.track 通用规则给 8px 高 + overflow:hidden），
+   这里必须覆写回来，否则 16 条事件被压成 8px 不可见（D17 遗留，D46 修复） */
+.stream .track { height: auto; overflow: visible; display: flex; flex-direction: column; gap: 7px; animation: roll 22s linear infinite; }
 .stream:hover .track { animation-play-state: paused; }
 @keyframes roll { to { transform: translateY(-50%) } }
 .item { display: flex; gap: 10px; align-items: baseline; font-size: 12px; padding: 6px 9px;
