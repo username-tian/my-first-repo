@@ -41,6 +41,28 @@ _PLATFORM = (
     "④ 代码工坊：Python 沙箱运行＋本地项目 zip 导入＋AI 辅助编程；⑤ 任意回答可一键转 Word 文档。）\n")
 
 
+# D40 任务感知：知识库任务分三类——点问（默认，严格防幻觉）、归纳（总结整个库）、依库生成（起草/填写）。
+# 归纳/生成若沿用点问的 top-k 检索＋「无关就拒答」指令，模型只见 3-4 片局部、还被禁止综合，
+# 实测要么总结残缺要么漂移成谈论平台——这是「框架限制模型」的主要来源。
+_SUMMARY_KW = ("总结", "归纳", "概览", "摘要", "梳理", "大纲", "目录", "都有哪", "包含哪",
+               "包含什么", "有哪些内容", "包含哪些制度", "介绍一下")
+_KB_KW = ("知识库", "这个库", "该库", "所选库", "库内", "所有文档", "全部文档", "这套制度")
+_GEN_KW = ("起草", "生成", "填写", "填好", "填入", "输出一份", "做一份", "列一份", "写一份",
+           "制作一份", "拟一份", "套用", "套填", "模板")
+
+
+def _kb_task(query: str) -> str:
+    """识别知识库任务类型：summary=库级归纳（宽检索），gen=依库起草/填写，qa=点问（默认）。"""
+    q = query or ""
+    if any(k in q for k in _KB_KW) and any(k in q for k in _SUMMARY_KW):
+        return "summary"
+    if any(k in q for k in _GEN_KW) and any(k in q for k in (
+            "文档", "文件", "表格", "报告", "通知", "纪要", "清单", "制度", "标准", "模板",
+            "摘要", "说明", "函", "word", "Word")):
+        return "gen"
+    return "qa"
+
+
 def _fallback_chain(username: str, want: str = "") -> list[str]:
     """D39 备用模型调用链：指定模型 → 条目 fallback 字段 → 账号默认；
     剔除未配置/离线基线阻断的模型，返回可实际调用的有序候选（可能为空 → 走模拟分支）。"""
@@ -79,6 +101,7 @@ async def chat_stream(body: ChatIn, u: User = Depends(current_user)):
     # 数据问答场景：白名单 NL2SQL 真查库（确定性结果，不经模型生成数字）
     data_sql = data_title = None
     data_cols = data_rows = None
+    kb_task = _kb_task(body.query)      # D40：点问/归纳/依库生成 三分（检索宽度与指令随之切换）
     if body.scene == "data":
         from .jobs import NL_TEMPLATES
         for kws, s, label in NL_TEMPLATES:
@@ -97,7 +120,16 @@ async def chat_stream(body: ChatIn, u: User = Depends(current_user)):
                 await s.commit()
         retr = {"records": []}  # 查数不做文档检索
     else:
-        retr = await retrieval(RetrQuery(query=body.query, kb_ids=body.kb_ids), u)
+        # D40 任务感知检索：归纳=按文档平衡宽取样；依库生成=加宽 top_k；点问=原 top_k
+        retr = await retrieval(RetrQuery(query=body.query, kb_ids=body.kb_ids,
+                                         wide=kb_task == "summary",
+                                         top_k=8 if kb_task == "gen" else 4), u)
+        if kb_task != "summary" and retr["records"]:
+            # D40 相关性闸门：伪向量分数 <0.10 视为噪声（实测无关问 top≈0.06、相关问 ≥0.13），
+            # 低相关引用不喂给模型——1.5B 对「无关引用不得使用」遵循不稳，服务端直接挡；
+            # 归纳宽取样不设闸（等距取样分数本就不代表相关性）
+            _kept = [r for r in retr["records"] if r.get("score", 0) >= 0.10]
+            retr = {"records": _kept, "filtered_out": len(retr["records"]) - len(_kept)}
 
     # 解析自建技能（db:{id}）与自建助手人格（agent:{id}）：仅对本人可见者生效
     async def _custom_prompt(key: str, kind: str) -> tuple[str, str]:
@@ -185,7 +217,7 @@ async def chat_stream(body: ChatIn, u: User = Depends(current_user)):
 
     async def gen():
         yield f"data: {json.dumps({'type': 'meta', 'conv_id': conv_id}, ensure_ascii=False)}\n\n"
-        yield f"data: {json.dumps({'type': 'citations', 'records': retr['records']}, ensure_ascii=False)}\n\n"
+        yield f"data: {json.dumps({'type': 'citations', 'records': retr['records'], 'filtered_out': retr.get('filtered_out', 0)}, ensure_ascii=False)}\n\n"
         ctx = "\n".join(f"[{i+1}] {r['doc_title']} P{r['page_no']}：{r['content']}"
                         for i, r in enumerate(retr["records"]))
         hist_txt = "".join(
@@ -197,27 +229,33 @@ async def chat_stream(body: ChatIn, u: User = Depends(current_user)):
             if txt:
                 file_ctx = (f"附件《{file_row.filename}》内容（节选）：\n"
                             f"{txt[:24000]}\n\n")
-        instr = (("本轮知识问答：优先依据用户附件内容回答（注明出自附件），"
-                  "制度依据逐条标注出处；没有依据就直说不知道。"
-                  if file_ctx else
-                  "本轮知识问答：仅依据以下引用内容回答，逐条标注出处；"
-                  "引用与问题无关时不得使用，直接回答不知道。")
-                 + _PLATFORM)
+        # D40 任务感知指令：点问=严格防幻觉（原口径不动）；归纳/生成=允许综合但守住「不编造」底线
+        if file_ctx:
+            base_instr = ("本轮知识问答：优先依据用户附件内容回答（注明出自附件），"
+                          "制度依据逐条标注出处；没有依据就直说不知道。")
+        elif kb_task == "summary" and retr["records"]:
+            _ndocs = len({r["doc_title"] for r in retr["records"]})
+            base_instr = (f"本轮任务：综合归纳以下知识库摘录（覆盖 {_ndocs} 篇文档）。"
+                          "先一句话总览，再按主题分要点组织，每个要点标注来源文档；"
+                          "摘录未覆盖的细节不要臆造。")
+        elif kb_task == "gen" and retr["records"]:
+            base_instr = ("本轮任务：依据以下知识库内容完成用户的起草/填写请求，直接产出成品内容。"
+                          "数字、条款、名称等事实必须取自摘录并标注出处；"
+                          "库内未涉及的字段以「库内未规定」占位，禁止编造。")
+        else:
+            base_instr = ("本轮知识问答：仅依据以下引用内容回答，逐条标注出处；"
+                          "引用与问题无关时不得使用，直接回答不知道。")
+        instr = base_instr + _PLATFORM
         prompt = (f"{prefix}{instr}结合之前的对话理解本轮问题。\n\n"
                   f"引用：\n{ctx or '（无）'}\n\n{file_ctx}此前对话：\n{hist_txt or '（无）'}\n\n问题：{query}")
         full = ""
         try:
             if file_row and not file_ctx:
-                # 附件在但提取不到文字（扫描件/图片型 PDF）：平台层硬拒绝，不调模型——
-                # 小模型对"明说读不到"的指令遵循不可靠，实测会编造金额，故不给它机会
+            # 附件在但提取不到文字（扫描件/图片型 PDF）：平台层硬拒绝，不调模型——
+            # 小模型对"明说读不到"的指令遵循不可靠，实测会编造金额，故不给它机会
                 ans = (f"无法读取附件《{file_row.filename}》的内容：该文件没有可提取的文字层"
                        "（很可能是扫描件或图片型 PDF）。\n\n"
                        "请改传文字版 PDF / Word / TXT，或先对扫描件做 OCR，再重新提问。")
-                for k in range(0, len(ans), 6):
-                    chunk = ans[k:k+6]
-                    full += chunk
-                    yield f"data: {json.dumps({'type': 'delta', 'text': chunk}, ensure_ascii=False)}\n\n"
-                    await asyncio.sleep(0.02)
             elif body.scene == "data":
                 # 数据问答：白名单命中 → 真库表格；未命中 → 提示可问范围（不让模型编数）
                 if data_rows is not None:
@@ -232,6 +270,22 @@ async def chat_stream(body: ChatIn, u: User = Depends(current_user)):
                     ans = ("未匹配到白名单查询（数据场景只查真实台账，不让模型编数）。\n\n"
                            "可问：**各型号试验完成率 / 进行中的试验 / A·B·C 型明细**"
                            "（输入框上方「试试」即快捷模板）。")
+                for k in range(0, len(ans), 6):
+                    chunk = ans[k:k+6]
+                    full += chunk
+                    yield f"data: {json.dumps({'type': 'delta', 'text': chunk}, ensure_ascii=False)}\n\n"
+                    await asyncio.sleep(0.02)
+            elif (body.kb_ids and not retr["records"] and not file_ctx
+                  and not any(k in query for k in ("平台", "技能", "skill", "你能", "你会",
+                                                   "怎么用", "怎么创建", "水印", "模型"))):
+                # D40 相关性闸门全滤空：选了知识库但库内确无相关内容——平台层直答不调模型
+                # （空引用下 1.5B 仍会泛答常识或漂成平台介绍，与扫描件同一处理口径；
+                #   kb_ids=[] 为自由对话不走此分支；平台功能类提问除外，保 D38 路径）
+                _n = retr.get("filtered_out", 0)
+                ans = ("知识库中没有检索到与该问题相关的内容"
+                       + (f"（已滤除 {_n} 条低相关引用）" if _n else "") + "。\n\n"
+                       "可以：① 换个问法或用文档中的原词再问；② 确认相关文档已上传入库；"
+                       "③ 清空知识库范围选择，进行自由对话。")
                 for k in range(0, len(ans), 6):
                     chunk = ans[k:k+6]
                     full += chunk

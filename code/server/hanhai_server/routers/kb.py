@@ -433,6 +433,7 @@ class RetrQuery(BaseModel):
     query: str
     top_k: int = 4
     kb_ids: list[int] | None = None   # 对话输入卡的“知识库范围”：None=全部可见库
+    wide: bool = False                # D40 归纳模式：按文档平衡取样（总结/生成类任务用）
 
 
 def _cos(a: np.ndarray, b: np.ndarray) -> float:
@@ -456,6 +457,40 @@ def _rank(query: str, rows: list, top_k: int) -> list[dict]:
             for sc, ch, doc in scored[:top_k] if sc > 0.02]
 
 
+def _rank_wide(query: str, rows: list, max_docs: int = 16,
+               chunk_chars: int = 420, char_budget: int = 12000) -> list[dict]:
+    """归纳类任务的广覆盖检索（D40）：每篇文档取样数随文档数自适应（篇多取少、篇少取多），
+    切片多的文档内按阅读顺序等距取样（伪向量 top-N 会聚在同一段），全局字符预算封顶——
+    点问 top-k 只见局部，“总结整个库/依库起草”需要见到每篇文档。"""
+    qv = np.frombuffer(base64.b64decode(pseudo_vec(query)), dtype=np.float32)
+    by_doc: dict = {}
+    for ch, doc in rows:
+        v = np.frombuffer(base64.b64decode(ch.embedding), dtype=np.float32)
+        by_doc.setdefault(doc.id, (doc, []))[1].append((_cos(qv, v), ch))
+    per_doc = 2 if len(by_doc) >= 8 else 4 if len(by_doc) >= 3 else 24
+    docs = []
+    for doc, lst in by_doc.values():
+        seq = sorted(lst, key=lambda x: x[1].id)          # id 序≈阅读顺序
+        if len(seq) > per_doc * 3:
+            step = len(seq) / per_doc                     # 等距抽样铺满全篇
+            top = [seq[min(len(seq) - 1, int(i * step))] for i in range(per_doc)]
+        else:
+            top = sorted(lst, key=lambda x: -x[0])[:per_doc]
+        docs.append((max(sc for sc, _ in lst), doc, sorted(top, key=lambda x: -x[0])))
+    docs.sort(key=lambda x: -x[0])
+    out, used = [], 0
+    for _best, doc, lst in docs[:max_docs]:
+        for _sc, ch in lst:
+            txt = ch.content[:chunk_chars]
+            # 不带 score：归纳取样按覆盖选片，分数对用户无意义（显示 0 反而误导）
+            out.append({"content": txt,
+                        "page_no": ch.page_no, "doc_title": doc.title, "doc_id": doc.id})
+            used += len(txt)
+            if used >= char_budget:
+                return out
+    return out
+
+
 @router.post("/retrieval")
 async def retrieval(q: RetrQuery, u: User = Depends(current_user)):
     async with async_session() as s:
@@ -469,7 +504,8 @@ async def retrieval(q: RetrQuery, u: User = Depends(current_user)):
             .where(Document.status == "active",
                    Document.enabled == True,           # noqa: E712
                    Document.kb_id.in_(vis)))).all()    # in_(空集) 安全返回空
-        hits = _rank(q.query, rows, q.top_k)
+        hits = (_rank_wide(q.query, rows) if q.wide
+                else _rank(q.query, rows, q.top_k))
         await audit_write(s, u.username, "retrieval",
                           f"query={q.query[:32]}",
                           {"hits": len(hits), "kbs": len(vis)})

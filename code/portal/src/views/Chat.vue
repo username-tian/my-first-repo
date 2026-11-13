@@ -118,15 +118,16 @@
               <div v-if="m.role === 'assistant'" class="md" :class="{ typing: busy && i === msgs.length - 1 }"
                    v-html="md(m.text) || (busy && i === msgs.length - 1 ? '' : '…')"></div>
               <span v-else v-html="esc(m.text) || '…'" />
-              <div v-if="m.citations?.length" class="cites">
+              <div v-if="m.citations?.length || m.filtered_out" class="cites">
                 <div v-for="(c, j) in m.citations" :key="j" class="cite" :class="{ open: openCite === c.id }"
                      @click="openCite = openCite === c.id ? null : c.id">
                   <div class="cline">
-                    <b>[{{ j + 1 }}]</b> {{ c.doc_title }} · P{{ c.page_no }} · {{ c.score }}
+                    <b>[{{ j + 1 }}]</b> {{ c.doc_title }} · P{{ c.page_no }}<span v-if="c.score"> · {{ c.score }}</span>
                     <span class="exp">{{ openCite === c.id ? '收起' : '查看原文' }}</span>
                   </div>
                   <div v-if="openCite === c.id" class="raw">{{ c.content }}</div>
                 </div>
+                <div v-if="m.filtered_out" class="cite fgate">已滤除 {{ m.filtered_out }} 条低相关引用（与问题无关，不参与回答）</div>
               </div>
               <!-- 沙箱产物卡片（对话转文档） -->
               <div v-if="m.artifact" class="artcard">
@@ -263,7 +264,12 @@ const assistantVal = computed({
   get: () => PILL_MODES.includes(scene.value) || !scene.value ? '' : scene.value,
   set: v => { scene.value = v || 'qa' }
 })
-const chipsList = computed(() => SCENES[scene.value]?.chips || customAssistant.value?.chips || [])
+const chipsList = computed(() => {
+  const base = SCENES[scene.value]?.chips || customAssistant.value?.chips || []
+  // D40：选了知识库追加归纳/生成快捷入口（后端按任务自动切宽检索与生成指令）
+  return kbSel.value && scene.value === 'qa'
+    ? [...base, '总结这个知识库的主要内容', '根据知识库起草一份制度摘要文档'] : base
+})
 const inputPh = computed(() => SCENES[scene.value]?.ph
   || (customAssistant.value ? `向${customAssistant.value.name}提问…` : '今天帮你做些什么？'))
 const assistantName = computed(() => scene.value.startsWith('expert_')
@@ -531,6 +537,9 @@ onMounted(async () => {
   const a = route.query.assistant
   if (a && (SCENES[a] || String(a).startsWith('agent:'))) scene.value = a
   if (route.query.skill) skillSel.value = String(route.query.skill)
+  // 库卡「总结本库」等入口：带 kb+q 直达即问（只带 q 则仅预填，不自动发送）
+  const rq = String(route.query.q || '')
+  if (rq) { q.value = rq; if (qk > 0) send() }
 })
 </script>
 <style scoped>
@@ -604,6 +613,7 @@ h1 { font-family: var(--hh-serif); font-size: 27px; font-weight: 500; letter-spa
 .msg.assistant .bubble { background: #f4efe3; border: 1px solid var(--hh-border); border-bottom-left-radius: 4px; }
 .cites { margin-top: 10px; display: grid; gap: 6px; }
 .cite { font-size: 12px; border: 1px solid var(--hh-border); border-left: 3px solid var(--hh-primary); background: var(--hh-surface); border-radius: 8px; padding: 6px 10px; cursor: pointer; }
+.cite.fgate { border-left-color: var(--hh-border); color: var(--hh-text3); cursor: default; }
 .cite:hover { border-color: var(--hh-primary); }
 .cline { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
 .exp { margin-left: auto; color: var(--hh-primary); font-size: 11.5px; white-space: nowrap; }

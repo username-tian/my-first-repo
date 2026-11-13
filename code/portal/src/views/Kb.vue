@@ -31,7 +31,10 @@
           <el-tag v-if="s.embed_model" size="small" type="warning" effect="plain">向量 · {{ s.embed_model }}</el-tag>
         </div>
         <div class="mt">{{ s.note }}</div>
-        <div class="spops"><el-button link size="small" type="primary" @click.stop="$router.push('/chat?kb=' + s.id)">在此库提问</el-button></div>
+        <div class="spops">
+          <el-button link size="small" type="primary" @click.stop="$router.push('/chat?kb=' + s.id)">在此库提问</el-button>
+          <el-button link size="small" type="primary" @click.stop="$router.push('/chat?kb=' + s.id + '&q=' + encodeURIComponent('总结这个知识库的主要内容'))">总结本库</el-button>
+        </div>
         <div v-if="s.mine" class="spops" @click.stop>
           <el-button link size="small" type="primary" @click="openShare(s)">共享</el-button>
           <el-button v-if="s.pub_status !== 'published'" link size="small" type="primary" @click="openPublish(s)">发布</el-button>
