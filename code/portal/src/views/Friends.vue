@@ -5,17 +5,24 @@
       <span class="sub">双向确认 · 仅用于知识库共享授权（不做社交功能）· 解除好友即撤销双向共享</span>
     </h2>
 
-    <!-- 我的团队（组长自行增减本组成员） -->
+    <!-- 我的团队（组长自行增减本组成员：即选即加，无需审批） -->
     <div v-if="myTeams.length" class="tcard">
       <h3>我带领的团队</h3>
       <div v-for="t in myTeams" :key="t.id" class="trow2">
         <b class="tn">{{ t.name }}</b>
         <div class="tmem">
           <el-tag v-for="m in t.members" :key="m" size="small" type="info" closable @close="delMem(t, m)">{{ m }}</el-tag>
-          <el-button link size="small" type="primary" @click="mt = t; memPick = []; memDlg = true">＋ 添加成员</el-button>
+          <el-select :model-value="t._pick || []" multiple filterable remote :remote-method="searchDirectory"
+                     size="small" class="memsel" :loading="dirLoading"
+                     placeholder="＋ 搜索加人（即选即加）"
+                     @focus="mt = t; directory = []"
+                     @change="v => quickAdd(t, v)">
+            <el-option v-for="r in directory" :key="r.username" :value="r.username"
+                       :label="`${r.display_name}（${r.username}）`" :disabled="t.members.includes(r.username)" />
+          </el-select>
         </div>
       </div>
-      <div class="fhint">组长可自行增减本组成员；建组/换组长/知识库授权由保密管理员在「组织与团队」页操作</div>
+      <div class="fhint">组长增减成员<b>即时生效、无需审批</b>（操作自动留痕）；建组 / 换组长 / 知识库授权由保密管理员在「组织与团队」页操作</div>
     </div>
 
     <div class="cols">
@@ -83,20 +90,6 @@
         </template>
       </div>
     </div>
-
-    <!-- 团队加成员 -->
-    <el-dialog v-model="memDlg" :title="`添加成员 · ${mt?.name || ''}`" width="420">
-      <el-select v-model="memPick" multiple filterable remote :remote-method="searchDirectory"
-                 style="width:100%" placeholder="输入姓名或用户名搜索（可多选）">
-        <el-option v-for="r in directory" :key="r.username" :value="r.username"
-                   :label="`${r.display_name}（${r.username}）`" :disabled="mt?.members.includes(r.username)" />
-      </el-select>
-      <div class="fhint" style="margin-top:8px">搜索输入 1 个字以上即可检索通讯录；添加立即生效并写审计</div>
-      <template #footer>
-        <el-button @click="memDlg = false">取消</el-button>
-        <el-button type="primary" :disabled="!memPick.length" @click="addMem">加入</el-button>
-      </template>
-    </el-dialog>
   </div>
 </template>
 <script setup>
@@ -109,8 +102,8 @@ import store from '../store'
 const router = useRouter()
 const kw = ref(''), results = ref([]), searched = ref(false)
 const d = ref({ friends: [], incoming: [], outgoing: [] })
-// 我的团队（组长日常增减成员）
-const myTeams = ref([]), mt = ref(null), memPick = ref([]), memDlg = ref(false), directory = ref([])
+// 我的团队（组长日常增减成员：即选即加，无需审批）
+const myTeams = ref([]), mt = ref(null), directory = ref([]), dirLoading = ref(false)
 
 async function load() { d.value = await api('/api/friends') }
 
@@ -125,14 +118,20 @@ async function loadTeams() {
 /** 通讯录远程搜索（加成员选人用） */
 async function searchDirectory(q) {
   if (!q || !q.trim()) { directory.value = []; return }
-  directory.value = await api('/api/users/directory?q=' + encodeURIComponent(q.trim()))
+  dirLoading.value = true
+  try {
+    directory.value = await api('/api/users/directory?q=' + encodeURIComponent(q.trim()))
+  } finally { dirLoading.value = false }
 }
 
-async function addMem() {
+/** 即选即加（D53）：行内选择器选中即入组，弹窗/确认按钮两步全省；失败提示原因 */
+async function quickAdd(t, picked) {
+  const fresh = (picked || []).filter(x => !t.members.includes(x))
+  t._pick = []
+  if (!fresh.length) return
   try {
-    const r = await api(`/api/org/teams/${mt.value.id}/members`, { method: 'POST', body: { usernames: memPick.value } })
-    ElMessage.success(`已加入 ${r.added.length} 人（写审计）`)
-    memDlg.value = false
+    const r = await api(`/api/org/teams/${t.id}/members`, { method: 'POST', body: { usernames: fresh } })
+    ElMessage.success(`已加入 ${r.added.length} 人（即时生效，操作已留痕）`)
     await loadTeams()
   } catch (e) { ElMessage.error(String(e.message || e)) }
 }
@@ -211,6 +210,8 @@ onMounted(() => { load(); loadTeams() })
 .trow2 { display: flex; align-items: flex-start; gap: 14px; padding: 6px 0; border-top: 1px dashed var(--hh-border); }
 .trow2:first-of-type { border-top: 0; }
 .tn { font-size: 13px; flex: none; width: 110px; padding-top: 2px; }
-.tmem { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
+.tmem { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; flex: 1; min-width: 0; }
+.memsel { width: 200px; flex: none; }
 .fhint { font-size: 11.5px; color: var(--hh-text3); margin-top: 8px; }
+.fhint b { color: var(--hh-text2); font-weight: 600; }
 </style>
