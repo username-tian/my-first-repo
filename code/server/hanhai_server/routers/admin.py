@@ -565,6 +565,57 @@ async def load_role_settings() -> None:
             for role, menus in _json.loads(stored["role_menus"]).items()}
     if stored.get("custom_roles"):
         cfg.CUSTOM_ROLES = _json.loads(stored["custom_roles"])
+    if stored.get("session_policy"):
+        # D47b 会话与账号策略：坏值不覆盖默认（防手改库把并发上限改没）
+        try:
+            p = _json.loads(stored["session_policy"])
+            cfg.SESSION_POLICY = {"max_sessions": int(p.get("max_sessions", 3)),
+                                  "inactive_days": int(p.get("inactive_days", 0))}
+        except Exception:
+            pass
+
+
+class SessionPolicyIn(BaseModel):
+    max_sessions: int = 3       # 单账号并发登录会话上限（超出挤最旧）
+    inactive_days: int = 0      # 连续未活跃自动停用天数（0=关闭）
+
+
+@router.get("/session/policy")
+async def session_policy_get(u=Depends(require_role("sec"))):
+    """会话与账号策略（D47b）：保密管理员视角——策略值 + 当前活跃会话规模。"""
+    import time as _time
+    from .. import config as cfg
+    from ..db import LoginSession
+    async with async_session() as s:
+        n = (await s.execute(
+            select(func.count()).select_from(LoginSession).where(
+                LoginSession.revoked == False,           # noqa: E712
+                LoginSession.exp > int(_time.time() * 1000)))).scalar() or 0
+    return {**cfg.SESSION_POLICY, "active_sessions": n}
+
+
+@router.post("/session/policy")
+async def session_policy_set(b: SessionPolicyIn, u=Depends(require_role("sec"))):
+    import json as _json
+    from .. import config as cfg
+    from ..db import Setting
+    if not (1 <= b.max_sessions <= 10):
+        raise HTTPException(400, "并发会话上限须在 1-10 之间")
+    if b.inactive_days not in (0, 30, 60, 90, 180):
+        raise HTTPException(400, "不活跃停用天数须为 0（关闭）/30/60/90/180")
+    cfg.SESSION_POLICY = {"max_sessions": b.max_sessions,
+                          "inactive_days": b.inactive_days}
+    async with async_session() as s:
+        row = await s.get(Setting, "session_policy")
+        val = _json.dumps(cfg.SESSION_POLICY)
+        if row:
+            row.value, row.updated_by = val, u.username
+        else:
+            s.add(Setting(key="session_policy", value=val, updated_by=u.username))
+        await write(s, u.username, "session_policy", "会话与账号策略",
+                    cfg.SESSION_POLICY)
+        await s.commit()
+    return {"ok": True, **cfg.SESSION_POLICY}
 
 
 @router.get("/roleperm/matrix")

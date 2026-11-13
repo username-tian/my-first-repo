@@ -105,14 +105,18 @@ async def _execute(task_id: int) -> None:
                 if t.kb_id not in vis:
                     run.err = "知识库授权已变更（不再对该账号开放），本次未执行——请编辑任务重选库"
                 else:
-                    from ..db import Chunk, Document
+                    from ..db import Chunk, Document, KbSpace
                     rows = (await s.execute(
                         select(Chunk, Document)
                         .join(Document, Chunk.doc_id == Document.id)
                         .where(Document.status == "active",
                                Document.enabled == True,      # noqa: E712
                                Document.kb_id == t.kb_id))).all()
-                    hits = _rank(t.query, rows, 5)
+                    from .kb import query_vecs_for
+                    kb_row = await s.get(KbSpace, t.kb_id)
+                    qvs = await query_vecs_for(t.query, rows,
+                                               kb_row.embed_model if kb_row else "")
+                    hits = _rank(t.query, rows, 5, qvs)
                     ctx = "".join(
                         f"[{i}] {r['doc_title']} 第 {r['page_no']} 页：{r['content']}\n"
                         for i, r in enumerate(hits, 1))
@@ -131,6 +135,10 @@ async def _execute(task_id: int) -> None:
                                 resp.raise_for_status()
                                 run.answer = resp.json()["choices"][0]["message"]["content"] or ""
                                 run.ok = True
+                                from ..usage import log_usage_mixed
+                                await log_usage_mixed(t.username, cfg.LLM_MODEL,
+                                                      resp.json().get("usage"),
+                                                      prompt, run.answer, scene="sched")
                         except Exception as e:
                             run.err = f"模型调用失败：{str(e)[:120]}"
                     else:

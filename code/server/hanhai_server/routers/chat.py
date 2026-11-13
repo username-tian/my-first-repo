@@ -249,6 +249,8 @@ async def chat_stream(body: ChatIn, u: User = Depends(current_user)):
         prompt = (f"{prefix}{instr}结合之前的对话理解本轮问题。\n\n"
                   f"引用：\n{ctx or '（无）'}\n\n{file_ctx}此前对话：\n{hist_txt or '（无）'}\n\n问题：{query}")
         full = ""
+        _api_usage = None      # D47a：流末尾 usage 帧（OpenAI 兼容；llama.cpp/GLM 均在最后回）
+        _used_model = ""       # 实际服务的模型（备用链切换后与用户所选可能不同）
         try:
             if file_row and not file_ctx:
             # 附件在但提取不到文字（扫描件/图片型 PDF）：平台层硬拒绝，不调模型——
@@ -310,22 +312,29 @@ async def chat_stream(body: ChatIn, u: User = Depends(current_user)):
                                           # 340/650 偶发抓错甚至编出 750）；0.2 保稳定不失多样表达
                                           "temperature": 0.2,
                                           "thinking": {"type": "enabled" if body.think else "disabled"},
+                                          # D47a 用量计量：请端点在流末尾回 usage 帧（空 choices）
+                                          "stream_options": {"include_usage": True},
                                           **({"max_tokens": _entry.get("max_tokens")}
                                              if _entry.get("max_tokens") else {}),
                                           "messages": [{"role": "user", "content": prompt}]}) as resp:
                                 async for line in resp.aiter_lines():
                                     if line.startswith("data: ") and line[6:] != "[DONE]":
-                                        ch = (json.loads(line[6:]).get("choices") or [])
-                                        if not ch:        # 末尾 usage 帧等空 choices：跳过，不当异常
+                                        _js = json.loads(line[6:])
+                                        ch = (_js.get("choices") or [])
+                                        if not ch:        # 末尾 usage 帧（空 choices）：收下计量，不当异常
+                                            if isinstance(_js.get("usage"), dict):
+                                                _api_usage = _js["usage"]
                                             continue
                                         delta = ch[0].get("delta") or {}
                                         if delta.get("content"):
                                             got = True
+                                            _used_model = _name
                                             full += delta["content"]
                                             yield f"data: {json.dumps({'type': 'delta', 'text': delta['content']}, ensure_ascii=False)}\n\n"
                                         elif delta.get("reasoning_content") or delta.get("reasoning"):
                                             # 推理模型思考段（GLM 等）：实时透传给前端做「思考中」动效；不并入答案正文
                                             got = True
+                                            _used_model = _name
                                             _t = delta.get("reasoning_content") or delta.get("reasoning")
                                             yield f"data: {json.dumps({'type': 'think', 'text': _t}, ensure_ascii=False)}\n\n"
                         break
@@ -362,6 +371,14 @@ async def chat_stream(body: ChatIn, u: User = Depends(current_user)):
                              "regen": body.regen or None,
                              "as_doc": body.as_doc})
                 await s.commit()
+            # D47a 用量计量：只记真实发生过模型调用的轮次（拒答/数据场景/模拟模式不冒充用量）；
+            # API 回执优先，端点未回 usage 则按字符估算并标 est
+            if _used_model or _api_usage:
+                from ..usage import log_usage_mixed
+                await log_usage_mixed(
+                    u.username,
+                    _used_model or body.model or cfg.user_default_model(u.username),
+                    _api_usage, prompt, full, scene="chat", conv_id=conv_id)
             # 回答已落库：把消息 id 发给前端（供「转文档/修订文档」按条操作）
             yield f"data: {json.dumps({'type': 'saved', 'msg_id': m.id}, ensure_ascii=False)}\n\n"
 
@@ -489,6 +506,9 @@ async def chat_skillify(b: SkillifyIn, u=Depends(current_user)):
                                         "messages": [{"role": "user", "content": prompt}]})
             resp.raise_for_status()
             draft = (resp.json()["choices"][0]["message"]["content"] or "").strip()
+            from ..usage import log_usage_mixed
+            await log_usage_mixed(u.username, _name, resp.json().get("usage"),
+                                  prompt, draft, scene="draft")
     except Exception:
         return {"draft": "", "live": False}
     from ..audit import write as _w

@@ -51,6 +51,8 @@ async def lifespan(app: FastAPI):
             "ALTER TABLE approvals ADD COLUMN assignee VARCHAR(64) DEFAULT ''",
             # 对话转文档产物标记
             "ALTER TABLE messages ADD COLUMN meta JSON DEFAULT '{}'",
+            # 会话与账号策略（D47b）：不活跃禁用依据
+            "ALTER TABLE users ADD COLUMN last_active INTEGER DEFAULT 0",
         ):
             try:
                 await conn.execute(text(ddl))

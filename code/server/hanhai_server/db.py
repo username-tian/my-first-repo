@@ -43,6 +43,7 @@ class User(Base):
     pwd: Mapped[str] = mapped_column(String(128), default="")        # pbkdf2$iter$salt$dk
     status: Mapped[str] = mapped_column(String(16), default="active")
     pwd_changed_at: Mapped[int] = mapped_column(Integer, default=0)  # 早于此时间签发的 token 失效
+    last_active: Mapped[int] = mapped_column(Integer, default=0)     # 最近活跃毫秒（登录/请求节流刷新；不活跃禁用依据）
 
 
 class LoginFail(Base):
@@ -289,3 +290,35 @@ class SchedRun(Base):
     answer: Mapped[str] = mapped_column(Text, default="")
     records: Mapped[dict] = mapped_column(JSON, default=list)   # 命中引用（doc/page/score/content）
     err: Mapped[str] = mapped_column(String(256), default="")
+
+
+class UsageLog(Base):
+    """模型 token 用量（D47a）：一次模型调用一行。高频写，独立于审计哈希链
+    （审计链只记治理动作，用量是计量数据不入链）。source=api 端点回执 / est 字符估算。"""
+    __tablename__ = "usage_logs"
+    id: Mapped[int] = mapped_column(BigInteger().with_variant(Integer, "sqlite"),
+                                    primary_key=True, autoincrement=True)
+    ts: Mapped[str] = mapped_column(String(32), default="")
+    day: Mapped[str] = mapped_column(String(10), default="")            # YYYY-MM-DD（聚合键）
+    username: Mapped[str] = mapped_column(String(64), default="")
+    model: Mapped[str] = mapped_column(String(64), default="")
+    scene: Mapped[str] = mapped_column(String(16), default="chat")      # chat/draft/codelab/sched
+    prompt_tokens: Mapped[int] = mapped_column(Integer, default=0)
+    completion_tokens: Mapped[int] = mapped_column(Integer, default=0)
+    total_tokens: Mapped[int] = mapped_column(Integer, default=0)
+    source: Mapped[str] = mapped_column(String(8), default="est")       # api/est
+    conv_id: Mapped[int] = mapped_column(Integer, default=0)
+
+
+class LoginSession(Base):
+    """登录会话登记（D47b）：JWT 无状态，并发会话上限/顶号踢旧需要一张登记表。
+    只存 token 哈希不存明文；revoked=1 即踢（改密吊销仍走 pwd_changed_at 全量失效）。"""
+    __tablename__ = "login_sessions"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    username: Mapped[str] = mapped_column(String(64))
+    token_hash: Mapped[str] = mapped_column(String(64), unique=True)    # sha256(token)
+    iat: Mapped[int] = mapped_column(Integer, default=0)                # 签发毫秒
+    exp: Mapped[int] = mapped_column(Integer, default=0)                # 过期毫秒
+    revoked: Mapped[bool] = mapped_column(Boolean, default=False)
+    revoked_by: Mapped[str] = mapped_column(String(64), default="")     # 踢出原因标记
+    ts: Mapped[str] = mapped_column(String(32), default="")

@@ -11,7 +11,7 @@ from sqlalchemy import func, select
 from .. import config as cfg
 from ..auth import current_user
 from ..db import (Approval, AuditLog, Conversation, DocJob, Document,
-                  KbSpace, User, async_session)
+                  KbSpace, User, UsageLog, async_session)
 
 router = APIRouter(prefix="/api", tags=["screen"])
 
@@ -91,6 +91,22 @@ async def metrics(u=Depends(current_user)):
             select(AuditLog.ts, AuditLog.user, AuditLog.action, AuditLog.object)
             .order_by(AuditLog.id.desc()).limit(8))).all()
 
+        # —— 模型用量（D47a）：按日聚合 token；api/est 口径构成如实分开 ——
+        u_rows = (await s.execute(
+            select(UsageLog.model.label("m"), func.sum(UsageLog.total_tokens).label("v"),
+                   func.sum(UsageLog.prompt_tokens).label("p"),
+                   func.sum(UsageLog.completion_tokens).label("c"),
+                   func.count().label("n"))
+            .where(UsageLog.day == tkey).group_by("m")
+            .order_by(func.sum(UsageLog.total_tokens).desc()).limit(5))).all()
+        u_days = {r.d: r.v for r in (await s.execute(
+            select(UsageLog.day.label("d"), func.sum(UsageLog.total_tokens).label("v"))
+            .where(UsageLog.day >= (today - dt.timedelta(days=6)).strftime("%Y-%m-%d"))
+            .group_by("d"))).all()}
+        u_api = (await s.execute(
+            select(func.sum(UsageLog.total_tokens)).where(
+                UsageLog.day == tkey, UsageLog.source == "api"))).scalar() or 0
+
         return {
             "kpis": {
                 "users": await _cnt(s, User),
@@ -129,5 +145,15 @@ async def metrics(u=Depends(current_user)):
                  "dft": bool(m.get("is_default"))}
                 for m in cfg.LLM_MODEL_ENTRIES
             ],
+            # 模型用量面板（D47a）：token 计量；api_ratio=今日 API 回执计量占比（其余为字符估算）
+            "usage": {
+                "today_total": u_days.get(tkey, 0),
+                "yesterday_total": u_days.get((today - dt.timedelta(days=1)).strftime("%Y-%m-%d"), 0),
+                "week_total": sum(u_days.values()),
+                "calls_today": sum(r.n or 0 for r in u_rows),
+                "api_ratio": round(u_api / u_days[tkey], 3) if u_days.get(tkey) else 0,
+                "by_model": [{"name": r.m, "v": r.v or 0,
+                              "p": r.p or 0, "c": r.c or 0} for r in u_rows if r.v],
+            },
             "server_now": dt.datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
         }

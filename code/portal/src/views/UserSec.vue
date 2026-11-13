@@ -6,6 +6,7 @@
         开户申请
         <span v-if="pendingReqs" class="badge">{{ pendingReqs }}</span>
       </button>
+      <button :class="{ on: tab === 'policy' }" @click="tab = 'policy'; loadPolicy()">会话策略</button>
     </div>
 
     <!-- Tab 1：用户与密级 -->
@@ -35,7 +36,7 @@
     </div>
 
     <!-- Tab 2：开户申请 -->
-    <div v-else>
+    <div v-else-if="tab === 'apply'">
       <h2 class="ph">开户申请
         <span class="sub">登录页自助提交 · 审批开通即建号（仅业务岗位；sys/sec 请用「新建用户」直建）· 全程审计</span>
       </h2>
@@ -63,6 +64,35 @@
         </el-table-column>
       </el-table>
       <div v-if="!reqLoading && !reqs.length" class="empty">暂无开户申请</div>
+    </div>
+
+    <!-- Tab 3：会话与账号策略（D47b） -->
+    <div v-else-if="tab === 'policy'">
+      <h2 class="ph">会话与账号策略
+        <span class="sub">保密管理员配置 · 变更写审计 · 立即生效</span>
+      </h2>
+      <div class="panel policy">
+        <el-form label-width="150px">
+          <el-form-item label="并发登录会话上限">
+            <el-input-number v-model="policy.max_sessions" :min="1" :max="10" />
+            <span class="phint">同一账号同时在线的登录会话数；超出时新登录挤掉最旧会话（顶号，写审计留痕）</span>
+          </el-form-item>
+          <el-form-item label="不活跃自动停用">
+            <el-select v-model="policy.inactive_days" style="width:130px">
+              <el-option :value="0" label="关闭" />
+              <el-option :value="30" label="连续 30 天" />
+              <el-option :value="60" label="连续 60 天" />
+              <el-option :value="90" label="连续 90 天" />
+              <el-option :value="180" label="连续 180 天" />
+            </el-select>
+            <span class="phint">按「最近使用」（登录或任意操作）计；停用后保密管理员在此页可恢复</span>
+          </el-form-item>
+        </el-form>
+        <div class="pfoot">
+          <span class="pstat">当前全站活跃会话 <b>{{ policy.active_sessions ?? '—' }}</b> 个</span>
+          <el-button type="primary" :loading="policySaving" @click="savePolicy">保存策略</el-button>
+        </div>
+      </div>
     </div>
 
     <!-- 新建用户 -->
@@ -148,6 +178,24 @@ const pendingReqs = computed(() => reqs.value.filter(r => r.status === 'pending'
 const hasPending = computed(() => pendingReqs.value > 0)
 
 function blank() { return { username: '', display_name: '', dept: '', role: 'user', password: '' } }
+
+/* 会话与账号策略（D47b）：并发上限 + 不活跃停用，保密管理员可调 */
+const policy = ref({ max_sessions: 3, inactive_days: 0, active_sessions: null })
+const policySaving = ref(false)
+async function loadPolicy() {
+  try { policy.value = await api('/api/session/policy') } catch (e) { ElMessage.error(String(e.message || e)) }
+}
+async function savePolicy() {
+  policySaving.value = true
+  try {
+    const r = await api('/api/session/policy', { method: 'POST',
+      body: { max_sessions: policy.value.max_sessions, inactive_days: policy.value.inactive_days } })
+    ElMessage.success('会话策略已保存（写审计，立即生效）')
+    policy.value = { ...policy.value, max_sessions: r.max_sessions, inactive_days: r.inactive_days }
+    await loadPolicy()
+  } catch (e) { ElMessage.error(String(e.message || e)) }
+  finally { policySaving.value = false }
+}
 
 async function load() { loading.value = true; try { rows.value = await api('/api/admin/users') } finally { loading.value = false } }
 async function loadReqs() { reqLoading.value = true; try { reqs.value = await api('/api/account-requests') } finally { reqLoading.value = false } }
@@ -245,4 +293,9 @@ onMounted(() => {
 .fhint { font-size: 11.5px; color: var(--hh-text3); margin: 4px 0 0 76px; }
 .empty { font-size: 12.5px; color: var(--hh-text3); text-align: center; padding: 30px 0; }
 .hby { font-size: 11px; color: var(--hh-text3); }
+.panel.policy { background: var(--hh-surface); border: 1px solid var(--hh-border); border-radius: 12px; padding: 20px 22px 14px; max-width: 720px; }
+.phint { font-size: 11.5px; color: var(--hh-text3); margin-left: 12px; }
+.pfoot { display: flex; align-items: center; justify-content: space-between; border-top: 1px solid var(--hh-border); padding-top: 12px; margin-top: 4px; }
+.pstat { font-size: 12px; color: var(--hh-text2); }
+.pstat b { color: var(--hh-ink); font-variant-numeric: tabular-nums; }
 </style>

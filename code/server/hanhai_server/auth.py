@@ -1,6 +1,13 @@
 import asyncio
-"""JWT 认证 + 角色守卫（改密后旧 token 按 pwd_changed_at 即时吊销）。"""
+"""JWT 认证 + 角色守卫（改密后旧 token 按 pwd_changed_at 即时吊销）。
+
+D47b 会话与账号策略：
+- 并发登录会话上限（挤最旧 + 审计 session_kick）——JWT 无状态，靠 login_sessions 登记表落实；
+- 不活跃自动停用（连续 N 天未登录/未使用 → 停用，保密管理员可恢复）。
+升级兼容：登记功能上线前签发的旧 token 免登记校验（_FEATURE_TS 分界，不踢升级时在线的用户）。
+"""
 import datetime as dt
+import hashlib
 import time
 
 import jwt
@@ -8,10 +15,18 @@ from fastapi import Depends, HTTPException
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from sqlalchemy import select
 
+from . import config as cfg
 from .config import JWT_SECRET, JWT_TTL_MIN
-from .db import User, async_session
+from .db import LoginSession, User, async_session
 
 bearer = HTTPBearer(auto_error=False)
+
+# 会话登记启用分界（进程启动毫秒）：此前签发的 token 不在登记表，放行（升级不强制全员重登）
+_FEATURE_TS = int(time.time() * 1000)
+
+
+def _thash(token: str) -> str:
+    return hashlib.sha256(token.encode()).hexdigest()
 
 
 async def login(username: str, password: str) -> dict:
@@ -31,13 +46,54 @@ async def login(username: str, password: str) -> dict:
             await record_fail(username)
             raise HTTPException(401, "用户名或密码错误")
         if u.status != "active":
-            raise HTTPException(403, "账号已停用")
+            raise HTTPException(403, "账号已停用（如因长期未使用被自动停用，请联系保密管理员恢复）")
         await clear_fail(username)
         now = int(time.time())
+        now_ms = int(time.time() * 1000)
+        # D47b 不活跃自动停用：验密通过后才判（不向未验密者泄露账号状态）
+        # 注意读 cfg.SESSION_POLICY（动态属性）——from-import 旧名会绑死设置时的 dict，
+        # sec 改策略后 auth 侧看不到新值（实测踩坑）
+        idle = int(cfg.SESSION_POLICY.get("inactive_days", 0) or 0)
+        if idle and u.last_active and now_ms - u.last_active > idle * 86400_000:
+            u.status = "disabled"
+            u.last_active = 0
+            await s.commit()
+            from .audit import write
+            await write(s, "system", "auto_disable", username,
+                        {"reason": "inactive", "days": idle})
+            await s.commit()
+            raise HTTPException(
+                403, f"账号已连续 {idle} 天未使用，自动停用；请联系保密管理员恢复")
+        # 登录即活跃（D47b）
+        u.last_active = now_ms
         # iat 真毫秒，与 pwd_changed_at 同粒度（整秒*1000 会小于同秒内的真毫秒被误杀）
-        payload = {"sub": u.username, "role": u.role, "iat": int(time.time() * 1000),
+        payload = {"sub": u.username, "role": u.role, "iat": now_ms,
                    "exp": now + JWT_TTL_MIN * 60}
         token = jwt.encode(payload, JWT_SECRET, algorithm="HS256")
+        # D47b 会话登记：并发上限超出挤最旧（顶号），被挤会话下次请求即 401
+        s.add(LoginSession(username=u.username, token_hash=_thash(token),
+                           iat=now_ms, exp=(now + JWT_TTL_MIN * 60) * 1000,
+                           ts=dt.datetime.now().strftime("%Y-%m-%d %H:%M:%S")))
+        await s.flush()
+        mx = int(cfg.SESSION_POLICY.get("max_sessions", 0) or 0)
+        kicked = 0
+        if mx > 0:
+            rows = (await s.execute(
+                select(LoginSession).where(
+                    LoginSession.username == u.username,
+                    LoginSession.revoked == False,      # noqa: E712
+                    LoginSession.exp > now_ms)
+                .order_by(LoginSession.iat.desc(), LoginSession.id.desc()))
+            ).scalars().all()
+            for old in rows[mx:]:                      # 新会话已 flush 在 rows 首位
+                old.revoked = True
+                old.revoked_by = "cap"
+                kicked += 1
+            if kicked:
+                from .audit import write
+                await write(s, u.username, "session_kick", username,
+                            {"kicked": kicked, "max": mx, "reason": "并发上限，挤掉最旧会话"})
+        await s.commit()
         return {"token": token, "user": user_info(u)}
 
 
@@ -58,6 +114,7 @@ async def current_user(
                              options={"verify_iat": False})
     except jwt.PyJWTError:
         raise HTTPException(401, "登录已过期")
+    now_ms = int(time.time() * 1000)
     async with async_session() as s:
         u = (await s.execute(
             select(User).where(User.username == payload["sub"]))
@@ -70,6 +127,32 @@ async def current_user(
         iat = int(payload.get("iat") or 0)
         if u.pwd_changed_at and iat and iat < u.pwd_changed_at:
             raise HTTPException(401, "密码已变更，请重新登录")
+        # D47b 会话登记校验：被顶替（revoked）的 token 立即失效；
+        # 升级分界前的旧 token 不在登记表，放行（部署不踢在线用户）
+        sess = (await s.execute(
+            select(LoginSession).where(
+                LoginSession.token_hash == _thash(cred.credentials)))
+        ).scalar_one_or_none()
+        if sess is None:
+            if iat >= _FEATURE_TS:
+                raise HTTPException(401, "会话已失效，请重新登录")
+        elif sess.revoked:
+            raise HTTPException(401, "登录已在别处被顶替（并发会话上限），请重新登录")
+        # D47b 不活跃停用（带 token 的静默挂机也覆盖）：活跃节流刷新（≥1h 才写库）
+        idle = int(cfg.SESSION_POLICY.get("inactive_days", 0) or 0)
+        if idle and u.last_active and now_ms - u.last_active > idle * 86400_000:
+            u.status = "disabled"
+            u.last_active = 0
+            await s.commit()
+            from .audit import write
+            await write(s, "system", "auto_disable", u.username,
+                        {"reason": "inactive_token", "days": idle})
+            await s.commit()
+            raise HTTPException(
+                403, f"账号已连续 {idle} 天未使用，自动停用；请联系保密管理员恢复")
+        if now_ms - (u.last_active or 0) > 3600_000:
+            u.last_active = now_ms
+            await s.commit()
         return u
 
 

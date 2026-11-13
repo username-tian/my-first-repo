@@ -377,6 +377,9 @@ async def ai_help(b: AiIn, u=Depends(current_user)):
                                         "messages": [{"role": "user", "content": prompt}]})
             resp.raise_for_status()
             answer = resp.json()["choices"][0]["message"]["content"] or ""
+            from ..usage import log_usage_mixed
+            await log_usage_mixed(u.username, _name, resp.json().get("usage"),
+                                  prompt, answer, scene="codelab")
     except Exception as e:
         return {"live": False, "model": _name, "lang": lang, "answer": f"AI 调用失败：{str(e)[:160]}"}
     async with async_session() as s:

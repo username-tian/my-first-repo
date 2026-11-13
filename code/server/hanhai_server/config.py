@@ -150,6 +150,11 @@ def user_default_model(username: str) -> str:
 EMBED_DIM = 2048  # 演示用伪向量（滑窗词袋）维度：256 时哈希碰撞噪声盖过信号（千切片库实测
                   # 不相关切片也稳定 0.09 分），2048 将噪声压到 ~0.03 以下；真向量仍挂 P1（bge-m3）
 
+# 会话与账号策略（D47b）：保密管理员可调，启动从 Settings 恢复。
+# max_sessions：单账号并发登录会话上限（超出挤掉最旧并审计；0=不限制）
+# inactive_days：连续未活跃自动停用天数（0=关闭——演示/交付默认关，避免误伤）
+SESSION_POLICY: dict = {"max_sessions": 3, "inactive_days": 0}
+
 # 是否写入种子演示数据（离线交付/生产置 0，且不再无条件 DROP 业务表）
 SEED = os.environ.get("HANHAI_SEED", "1") == "1"
 

@@ -115,6 +115,28 @@
 
       <!-- 右列 -->
       <div class="col">
+        <div class="panel upanel">
+          <h3><i></i>模型用量<span class="h3s">今日 token</span></h3>
+          <template v-if="m.usage">
+            <div class="uhead">
+              <div class="ubig">{{ fmtTok(m.usage.today_total) }}</div>
+              <div class="udelta">
+                <span>较昨日 {{ m.usage.today_total >= m.usage.yesterday_total ? '+' : '' }}{{ fmtTok(m.usage.today_total - m.usage.yesterday_total) }}</span>
+                <span class="usep">7 日 {{ fmtTok(m.usage.week_total) }} · {{ m.usage.calls_today }} 次调用</span>
+              </div>
+            </div>
+            <div v-if="!m.usage.by_model?.length" class="pempty">今日暂无模型调用</div>
+            <div v-else class="ulist">
+              <div class="hbar" v-for="r in m.usage.by_model" :key="r.name">
+                <span class="n" :title="r.name">{{ r.name }}</span>
+                <div class="track"><div class="fill f1" :style="{ width: pct(r.v, usageMax) }"></div></div>
+                <span class="v">{{ fmtTok(r.v) }}</span>
+              </div>
+            </div>
+            <div class="unote">口径：端点回执 {{ Math.round((m.usage.api_ratio || 0) * 100) }}% · 其余字符估算</div>
+          </template>
+          <div v-else class="pempty">用量计量未启用</div>
+        </div>
         <div class="panel">
           <h3><i></i>账号构成</h3>
           <div class="donutwrap">
@@ -261,6 +283,15 @@ const donutSegs = computed(() => {
   })
 })
 
+/* —— 模型用量面板（D47a）：今日 token 总量 + 按模型分布 + 计量口径如实标注 —— */
+const usageMax = computed(() => Math.max(1, ...(m.value?.usage?.by_model || []).map(r => r.v)))
+function fmtTok(n) {
+  const v = Number(n || 0)
+  if (Math.abs(v) >= 1e6) return (v / 1e6).toFixed(1) + 'M'
+  if (Math.abs(v) >= 1e3) return (v / 1e3).toFixed(1) + 'K'
+  return String(v)
+}
+
 function back() {
   const first = (store.user?.menus || []).find(k => PAGES[k] && k !== 'screen')
   router.push(first ? PAGES[first].path : '/login')
@@ -402,6 +433,18 @@ h3 i { width: 4px; height: 15px; background: linear-gradient(#45e6ff, #ff5ca8); 
 .mbdg.lim { color: #ffd98a; border: 1px solid rgba(255, 200, 87, .35); background: rgba(255, 200, 87, .08); }
 .mst { flex: none; font-size: 11px; }
 .mst.ok { color: #8fe9c5; } .mst.w { color: #ffd98a; } .mst.s { color: #7fd8ff; opacity: .8; } .mst.x { color: #62809f; }
+
+/* 模型用量面板（D47a） */
+.upanel { display: flex; flex-direction: column; }
+.uhead { display: flex; align-items: baseline; gap: 14px; margin-bottom: 8px; flex-wrap: wrap; }
+.ubig { font-size: 30px; font-weight: 600; color: #eaf6ff; font-family: 'JetBrains Mono', 'Noto Sans SC', monospace;
+  text-shadow: 0 0 16px rgba(69, 230, 255, .4); }
+.udelta { display: flex; flex-direction: column; gap: 1px; font-size: 11px; color: #7fd8ff; }
+.usep { color: #62809f; }
+.ulist { flex: 1; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; justify-content: center; padding-right: 2px; }
+.ulist::-webkit-scrollbar { width: 5px; }
+.ulist::-webkit-scrollbar-thumb { background: rgba(90, 150, 255, .3); border-radius: 4px; }
+.unote { font-size: 10px; color: #5f7db0; letter-spacing: .04em; margin-top: 6px; }
 .hbar .v, .qrow .v { width: 52px; flex: none; font-size: 12px; color: #eaf6ff; text-align: right;
   white-space: nowrap; font-variant-numeric: tabular-nums; font-family: 'JetBrains Mono', 'Noto Sans SC', monospace; }
 

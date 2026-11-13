@@ -190,6 +190,9 @@ async def agent_draft(b: DraftIn, u=Depends(current_user)):
                                         "messages": [{"role": "user", "content": prompt}]})
             resp.raise_for_status()
             raw = (resp.json()["choices"][0]["message"]["content"] or "").strip()
+            from ..usage import log_usage_mixed
+            await log_usage_mixed(u.username, _name, resp.json().get("usage"),
+                                  prompt, raw, scene="draft")
     except Exception as e:
         return {"live": False, "name": "", "desc": "", "prompt": "", "error": str(e)[:120]}
     txt = raw.strip().strip("`")

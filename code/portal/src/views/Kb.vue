@@ -176,7 +176,8 @@
             <el-option value="" label="系统默认（推荐，跟随平台配置）" />
             <el-option v-for="m in embedModels" :key="m" :value="m" :label="m" />
           </el-select>
-          <div class="fhint">由平台在建库与检索时自动调用，不确定就保持系统默认；同组各库选同一模型口径才一致</div>
+          <div class="fhint">选具体模型＝该库切片与检索用真向量化（端点不可用时自动回退系统默认）；
+            相关性阈值按系统默认口径标定，专用向量化模型（如 bge-m3）上线前建议保持系统默认</div>
         </el-form-item>
       </el-form>
       <template #footer>

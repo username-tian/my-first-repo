@@ -37,6 +37,79 @@ BATCH_MAX_BYTES = 10 * 1024 * 1024
 _OCR = None
 
 
+# ---------- 真向量（D47c）：库配了 embedding 模型即真向量化；不可用一律回退伪向量 ----------
+# 口径：同库「全有或全无」按次入库批量替换，查询端按切片实际维度自适应对齐——
+# 2048=伪向量（历史库），其他维度=真 embedding（一次调用缓存），对不上的维度宁缺毋错。
+
+async def true_embed_texts(model: str, texts: list[str]) -> list[str] | None:
+    """批量调注册表 embedding 模型端点；未配置/停用/离线阻断/调用失败返回 None。
+    返回与伪向量同构的 base64(float32) 列表。"""
+    import httpx
+    from .. import config as cfg
+    if not model:
+        return None
+    entry = cfg.model_entry(model)
+    base, key = cfg.llm_target(model)      # llm_target 已含离线外联阻断（D39）
+    if (not entry or entry.get("type") != "embedding"
+            or not entry.get("enabled", True) or not base):
+        return None
+    headers = {"Authorization": f"Bearer {key}"} if key else {}
+    try:
+        async with httpx.AsyncClient(timeout=30) as cli:
+            r = await cli.post(f"{base}/embeddings", headers=headers,
+                               json={"model": model,
+                                     "input": [t[:6000] for t in texts]})
+            r.raise_for_status()
+            data = sorted(r.json()["data"], key=lambda x: x.get("index", 0))
+            return [base64.b64encode(
+                        np.asarray(d["embedding"], dtype=np.float32).tobytes()).decode()
+                    for d in data]
+    except Exception:
+        return None
+
+
+def _default_embed_model() -> str:
+    from .. import config as cfg
+    for m in cfg.LLM_MODEL_ENTRIES:
+        if m.get("type") == "embedding" and m.get("enabled", True):
+            return m.get("name", "")
+    return ""
+
+
+async def embed_chunks(space_model: str, chunks: list[str]) -> list[str]:
+    """入库向量化：库配了可用 embedding 模型 → 真向量整批；否则伪向量。"""
+    if space_model and chunks:
+        tv = await true_embed_texts(space_model, chunks)
+        if tv is not None and len(tv) == len(chunks):
+            return tv
+    return [pseudo_vec(c) for c in chunks]
+
+
+async def query_vecs_for(query: str, rows: list, model_hint: str = "") -> dict[int, np.ndarray]:
+    """查询向量按库内切片实际维度生成：2048=伪向量恒可得；其他维度=真 embedding
+    （model_hint 优先，否则注册表默认 embedding 模型）。端点不可达时该维度无查询向量，
+    对应切片本轮跳过（不拿异构分数冒充排序）。"""
+    dims: set[int] = set()
+    for ch, _ in rows:
+        try:
+            dims.add(len(np.frombuffer(base64.b64decode(ch.embedding), dtype=np.float32)))
+        except Exception:
+            continue
+    out: dict[int, np.ndarray] = {}
+    if 2048 in dims or not dims:
+        out[2048] = np.frombuffer(base64.b64decode(pseudo_vec(query)), dtype=np.float32)
+    odd = sorted(d for d in dims if d not in out)
+    if odd:
+        tv = await true_embed_texts(model_hint or _default_embed_model(), [query])
+        if tv:
+            v = np.frombuffer(base64.b64decode(tv[0]), dtype=np.float32)
+            if len(v) in odd:
+                out[len(v)] = v
+    return out
+
+
+
+
 def _ocr(path: str) -> str:
     """图片 OCR（rapidocr，PP-OCRv4 中文模型内置，CPU 离线）；未安装组件返回空串。"""
     global _OCR
@@ -247,9 +320,10 @@ async def add_document(body: DocIn, u: User = Depends(current_user)):
             chunks = [", ".join(lines)] if lines else []
         else:
             chunks = _split_chunks(body.content, body.chunk_size)
+        embs = await embed_chunks(kb.embed_model or "", chunks)
         for i, c in enumerate(chunks, 1):
             s.add(Chunk(doc_id=doc.id, chunk_no=i, content=c, page_no=i,
-                        embedding=pseudo_vec(c)))
+                        embedding=embs[i - 1]))
         await audit_write(s, u.username, "kb_upload",
                           f"doc={doc.title}", {"kb": kb.name,
                                                "kind": body.kind, "chunks": len(chunks)})
@@ -299,9 +373,10 @@ async def add_documents_batch(kb_id: int = Form(...),
             s.add(doc)
             await s.flush()
             chunks = _split_chunks(content)
+            embs = await embed_chunks(kb.embed_model or "", chunks)
             for i, c in enumerate(chunks, 1):
                 s.add(Chunk(doc_id=doc.id, chunk_no=i, content=c, page_no=i,
-                            embedding=pseudo_vec(c)))
+                            embedding=embs[i - 1]))
             results.append({"filename": name, "ok": True, "title": title,
                             "doc_id": doc.id, "chunks": len(chunks)})
             ok_count += 1
@@ -418,9 +493,10 @@ async def reparse_document(doc_id: int, u: User = Depends(current_user)):
             await s.delete(c)
         await s.flush()
         chunks = _split_chunks(content)
+        embs = await embed_chunks(kb.embed_model or "", chunks)
         for i, c in enumerate(chunks, 1):
             s.add(Chunk(doc_id=d.id, chunk_no=i, content=c, page_no=i,
-                        embedding=pseudo_vec(c)))
+                        embedding=embs[i - 1]))
         d.version = (d.version or 1) + 1
         d.updated_at = dt.datetime.now().strftime("%Y-%m-%d")
         await audit_write(s, u.username, "kb_doc_reparse",
@@ -443,12 +519,17 @@ def _cos(a: np.ndarray, b: np.ndarray) -> float:
     return float(a @ b / (na * nb))
 
 
-def _rank(query: str, rows: list, top_k: int) -> list[dict]:
-    """伪向量余弦排序（rows: [(Chunk, Document)]），返回 top_k 命中。"""
-    qv = np.frombuffer(base64.b64decode(pseudo_vec(query)), dtype=np.float32)
+def _rank(query: str, rows: list, top_k: int, qvs: dict | None = None) -> list[dict]:
+    """余弦排序（rows: [(Chunk, Document)]），返回 top_k 命中。
+    qvs=按切片维度预生成的查询向量（D47c）；缺省回退伪向量口径（兼容旧调用方）。"""
+    if qvs is None:
+        qvs = {2048: np.frombuffer(base64.b64decode(pseudo_vec(query)), dtype=np.float32)}
     scored = []
     for ch, doc in rows:
         v = np.frombuffer(base64.b64decode(ch.embedding), dtype=np.float32)
+        qv = qvs.get(len(v))
+        if qv is None:
+            continue           # 真向量端点此刻不可达：宁缺毋错
         scored.append((_cos(qv, v), ch, doc))
     scored.sort(key=lambda x: -x[0])
     return [{"score": round(sc, 4),
@@ -458,14 +539,19 @@ def _rank(query: str, rows: list, top_k: int) -> list[dict]:
 
 
 def _rank_wide(query: str, rows: list, max_docs: int = 16,
-               chunk_chars: int = 420, char_budget: int = 12000) -> list[dict]:
+               chunk_chars: int = 420, char_budget: int = 12000,
+               qvs: dict | None = None) -> list[dict]:
     """归纳类任务的广覆盖检索（D40）：每篇文档取样数随文档数自适应（篇多取少、篇少取多），
     切片多的文档内按阅读顺序等距取样（伪向量 top-N 会聚在同一段），全局字符预算封顶——
     点问 top-k 只见局部，“总结整个库/依库起草”需要见到每篇文档。"""
-    qv = np.frombuffer(base64.b64decode(pseudo_vec(query)), dtype=np.float32)
+    if qvs is None:
+        qvs = {2048: np.frombuffer(base64.b64decode(pseudo_vec(query)), dtype=np.float32)}
     by_doc: dict = {}
     for ch, doc in rows:
         v = np.frombuffer(base64.b64decode(ch.embedding), dtype=np.float32)
+        qv = qvs.get(len(v))
+        if qv is None:
+            continue
         by_doc.setdefault(doc.id, (doc, []))[1].append((_cos(qv, v), ch))
     per_doc = 2 if len(by_doc) >= 8 else 4 if len(by_doc) >= 3 else 24
     docs = []
@@ -504,8 +590,16 @@ async def retrieval(q: RetrQuery, u: User = Depends(current_user)):
             .where(Document.status == "active",
                    Document.enabled == True,           # noqa: E712
                    Document.kb_id.in_(vis)))).all()    # in_(空集) 安全返回空
-        hits = (_rank_wide(q.query, rows) if q.wide
-                else _rank(q.query, rows, q.top_k))
+        # 真向量库的查询口径：取目标库里第一个配了 embedding 模型的（多库混检以主库为准）
+        hint = ""
+        if q.kb_ids:
+            sp = (await s.execute(
+                select(KbSpace).where(KbSpace.id.in_(q.kb_ids),
+                                      KbSpace.embed_model != ""))).scalars().first()
+            hint = sp.embed_model if sp else ""
+        qvs = await query_vecs_for(q.query, rows, hint)
+        hits = (_rank_wide(q.query, rows, qvs=qvs) if q.wide
+                else _rank(q.query, rows, q.top_k, qvs))
         await audit_write(s, u.username, "retrieval",
                           f"query={q.query[:32]}",
                           {"hits": len(hits), "kbs": len(vis)})
@@ -533,7 +627,8 @@ async def kb_test(kb_id: int, b: TestQuery, u: User = Depends(current_user)):
             .where(Document.kb_id == kb_id,
                    Document.status == "active",
                    Document.enabled == True))).all()    # noqa: E712
-        hits = _rank(b.query, rows, b.top_k)
+        qvs = await query_vecs_for(b.query, rows, kb.embed_model or "")
+        hits = _rank(b.query, rows, b.top_k, qvs)
         await audit_write(s, u.username, "kb_test",
                           f"kb={kb.name} query={b.query[:24]}", {"hits": len(hits)})
         await s.commit()
