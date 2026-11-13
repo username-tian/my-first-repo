@@ -11,9 +11,6 @@
         </div>
       </div>
       <div class="hr">
-        <div class="model" :title="m.model.live ? '推理端点在线' : '未配置端点，内置模拟'">
-          <i class="dot" :class="{ live: m.model.live }"></i>{{ m.model.name }}{{ m.model.live ? '' : '（模拟）' }}
-        </div>
         <div class="clock">{{ clock }}<span>{{ dateStr }} {{ week }}</span></div>
         <button class="back" @click="back">返回工作台</button>
       </div>
@@ -334,8 +331,6 @@ h1 { font-size: 23px; font-weight: 600; letter-spacing: .14em; margin: 0;
   -webkit-background-clip: text; background-clip: text; color: transparent;
   text-shadow: 0 0 26px rgba(90, 180, 255, .25); }
 .hr { display: flex; align-items: center; gap: 18px; }
-.model { font-size: 12px; color: #9fc3ee; display: flex; align-items: center; gap: 7px;
-  border: 1px solid rgba(90, 150, 255, .25); border-radius: 999px; padding: 4px 13px; background: rgba(20, 40, 90, .35); }
 .dot { width: 8px; height: 8px; border-radius: 999px; background: #8a93a8; }
 .dot.live { background: #37e6a0; box-shadow: 0 0 8px #37e6a0; animation: pulse 1.8s ease-in-out infinite; }
 .dot.warn { background: #ffc857; box-shadow: 0 0 8px rgba(255, 200, 87, .8); }
@@ -371,7 +366,10 @@ h1 { font-size: 23px; font-weight: 600; letter-spacing: .14em; margin: 0;
 .grid { position: relative; flex: 1; min-height: 600px; display: grid; grid-template-columns: 1fr 1.15fr 1fr;
   gap: 14px; padding: 12px 28px 16px; }   /* min-height：视口 ≥~835px 一屏装下；更矮则整页滚动，面板不再被裁切 */
 .col { display: flex; flex-direction: column; gap: 14px; min-height: 0; }
-.panel { position: relative; flex: 1; min-height: 0; border: 1px solid rgba(90, 150, 255, .2); border-radius: 9px;
+/* 面板弹性：1 0 auto——可伸不可缩：内容少时均分填满列（大屏整齐观感），内容多时
+   撑开行高、整页滚动；shrink 会让列内超总高时压缩面板再被 overflow:hidden 裁掉
+   （D62 实测账号构成被压到 129px 裁切，就是 shrink 的锅） */
+.panel { position: relative; flex: 1 0 auto; min-height: 0; border: 1px solid rgba(90, 150, 255, .2); border-radius: 10px;
   background: linear-gradient(180deg, rgba(16, 28, 62, .66), rgba(8, 14, 34, .72));
   box-shadow: inset 0 0 34px rgba(30, 80, 180, .08); padding: 12px 15px 10px; overflow: hidden; }
 .panel::before, .panel::after { content: ''; position: absolute; width: 14px; height: 14px; pointer-events: none; }
