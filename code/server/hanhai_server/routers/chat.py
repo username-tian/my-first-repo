@@ -230,9 +230,15 @@ async def chat_stream(body: ChatIn, u: User = Depends(current_user)):
                 file_ctx = (f"附件《{file_row.filename}》内容（节选）：\n"
                             f"{txt[:24000]}\n\n")
         # D40 任务感知指令：点问=严格防幻觉（原口径不动）；归纳/生成=允许综合但守住「不编造」底线
+        # D48 场景分级：未选知识库=自由对话，放开写——「仅依据引用」的枷锁只属于选库点问；
+        # 此前自由对话/技能执行也被兜底指令捆成「引用为空→不知道」（用户实测起草通知被拒）。
         if file_ctx:
             base_instr = ("本轮知识问答：优先依据用户附件内容回答（注明出自附件），"
                           "制度依据逐条标注出处；没有依据就直说不知道。")
+        elif not body.kb_ids:
+            base_instr = ("本轮为自由对话（用户未选知识库）：你是瀚海明微平台的 AI 助手，"
+                          "直接回答问题、完成写作/起草/总结等任务；"
+                          "涉及事实尽量准确，没有把握的明确说明，不要编造具体数字、条款或文件编号。")
         elif kb_task == "summary" and retr["records"]:
             _ndocs = len({r["doc_title"] for r in retr["records"]})
             base_instr = (f"本轮任务：综合归纳以下知识库摘录（覆盖 {_ndocs} 篇文档）。"

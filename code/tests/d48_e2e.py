@@ -1,0 +1,80 @@
+# -*- coding: utf-8 -*-
+"""D48 专项 E2E：对话指令按场景分级——未选知识库=自由对话放开（能写的直接写），
+选库点问=严格防幻觉口径原样不动。复现口径：用户未选库起草通知被「引用为空→不知道」
+自我捆死（glm-5.3 思考段实录），根因是兜底指令把自由对话也套上「仅依据引用」。"""
+import json
+import time
+import urllib.error
+import urllib.request
+
+BASE = "http://127.0.0.1:8000"
+OK, FAIL = [], []
+
+
+def call(m, p, b=None, t=None, timeout=180):
+    req = urllib.request.Request(BASE + p, method=m)
+    req.add_header("Content-Type", "application/json")
+    if t:
+        req.add_header("Authorization", "Bearer " + t)
+    d = json.dumps(b).encode() if b is not None else None
+    try:
+        with urllib.request.urlopen(req, d, timeout=timeout) as r:
+            return r.status, r.read().decode()
+    except urllib.error.HTTPError as e:
+        return e.code, str(e)
+
+
+def check(name, cond, extra=""):
+    (OK if cond else FAIL).append(name)
+    print(("PASS " if cond else "FAIL ") + name + ("" if cond else "  <<< " + str(extra)[:200]))
+
+
+def chat(tok, q, kb_ids, timeout=180):
+    """跑完整轮 SSE，拼回答正文"""
+    req = urllib.request.Request(BASE + "/api/chat/stream", method="POST")
+    req.add_header("Content-Type", "application/json")
+    req.add_header("Authorization", "Bearer " + tok)
+    body = json.dumps({"query": q, "kb_ids": kb_ids}).encode()
+    ans = ""
+    with urllib.request.urlopen(req, body, timeout=timeout) as r:
+        for line in r.read().decode().splitlines():
+            if line.startswith("data: ") and '"delta"' in line:
+                try:
+                    ans += json.loads(line[6:])["text"]
+                except Exception:
+                    pass
+    return ans
+
+
+def main():
+    st, r = call("POST", "/api/auth/login", {"username": "zhang", "password": "hanhai123"})
+    tok = json.loads(r)["token"]
+
+    # F1 未选库自由起草（用户原题）：应直接产出，不拒答
+    ans = chat(tok, "起草一份关于加强四季度安全生产工作的通知", [])
+    check("F1 未选库自由起草直接产出（≥80 字且非拒答）",
+          len(ans.strip()) >= 80 and not ans.startswith("知识库中没有检索到")
+          and not ans.strip().startswith("不知道"), ans[:100].replace("\n", " "))
+
+    # F2 未选库常识问答：正常作答（不再被「仅依据引用」捆死）
+    ans2 = chat(tok, "一句话说明什么是知识库管理系统", [])
+    check("F2 未选库常识问答正常作答", len(ans2.strip()) >= 10
+          and not ans2.strip().startswith("不知道"), ans2[:80].replace("\n", " "))
+
+    # F3 选库点问无关问题：平台确定性拒答口径原样（防幻觉红线不动）
+    st, sp = call("GET", "/api/kb/spaces", t=tok)
+    kbs = json.loads(sp)
+    kid = next((k["id"] for k in kbs if k.get("mine") or k.get("writable")), kbs[0]["id"] if kbs else None)
+    if kid:
+        ans3 = chat(tok, "明天天气怎么样", [kid])
+        check("F3 选库无关问仍平台拒答（口径未动）",
+              ans3.startswith("知识库中没有检索到"), ans3[:60].replace("\n", " "))
+    else:
+        check("F3 跳过（无可见库）", True)
+
+    print(f"\n==== D48: {len(OK)} 通过, {len(FAIL)} 失败 ====")
+    raise SystemExit(1 if FAIL else 0)
+
+
+if __name__ == "__main__":
+    main()
