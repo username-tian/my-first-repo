@@ -67,6 +67,7 @@ import store from '../store'
 import LogoMark from '../components/LogoMark.vue'
 import { api } from '../api'
 import { PAGES } from '../router'
+import { useTheme } from '../theme'
 
 /** 菜单图标：收起为图标栏、展开为图标+文字 */
 const ICONS = {
@@ -81,12 +82,14 @@ const user = computed(() => store.user)
 const pwdDlg = ref(false)
 const pwd = ref({ old: '', new: '' })
 
-/** 全局水印（D39）：SVG 平铺——账号+姓名+内部，低透明度斜排 */
+/** 全局水印（D39）：SVG 平铺——账号+姓名+内部，低透明度斜排；黑夜模式换亮灰（暗底上深灰不可见） */
 const wmOn = computed(() => store.user?.wm !== false)
+const { state: themeState } = useTheme()
 const wmImg = computed(() => {
   const t = `${user.value?.display_name || ''}（${user.value?.username || ''}）· 内部`
+  const fill = themeState.mode === 'dark' ? 'rgba(205,210,220,0.08)' : 'rgba(128,134,150,0.10)'
   const svg = `<svg xmlns='http://www.w3.org/2000/svg' width='240' height='160'>` +
-    `<text x='20' y='80' font-size='13' fill='rgba(128,134,150,0.10)' ` +
+    `<text x='20' y='80' font-size='13' fill='${fill}' ` +
     `transform='rotate(-22 20 80)' font-family='sans-serif'>${t}</text></svg>`
   return `url("data:image/svg+xml,${encodeURIComponent(svg)}")`
 })
@@ -133,12 +136,12 @@ onMounted(async () => {
 </script>
 <style scoped>
 .shell { display: grid; grid-template-columns: auto 1fr; height: 100vh; overflow: hidden; }
-.side { width: 216px; background: #f1ebdf; border-right: 1px solid var(--hh-border); display: flex; flex-direction: column; padding: 14px 10px; min-height: 0; overflow: hidden; transition: width .18s ease; }
+.side { width: 216px; background: var(--hh-side); border-right: 1px solid var(--hh-border); display: flex; flex-direction: column; padding: 14px 10px; min-height: 0; overflow: hidden; transition: width .18s ease; }
 .side.collapsed { width: 60px; padding: 14px 8px; }
 .brand { font-family: var(--hh-serif); font-size: 15px; font-weight: 500; letter-spacing: .02em; display: flex; gap: 9px; align-items: center; padding: 2px 4px 14px; flex: none; color: var(--hh-ink); }
 .brand .bt { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; }
 .fold { width: 26px; height: 26px; flex: none; border: 0; background: transparent; border-radius: 7px; color: var(--hh-text3); cursor: pointer; display: flex; align-items: center; justify-content: center; }
-.fold:hover { background: #ebe4d4; color: var(--hh-text); }
+.fold:hover { background: var(--hh-hover); color: var(--hh-text); }
 .mark { width: 28px; height: 28px; border-radius: 8px; background: var(--hh-primary); color: #fff; font-family: var(--hh-serif); display: flex; align-items: center; justify-content: center; font-size: 13px; flex: none; }
 .side.collapsed .grp { margin-top: 8px; border-top: 1px dashed var(--hh-border); padding-top: 8px; }
 .side.collapsed .grp:first-child { border-top: 0; margin-top: 0; padding-top: 0; }
@@ -147,18 +150,18 @@ onMounted(async () => {
 .uc-mini:hover .av { box-shadow: 0 0 0 3px var(--hh-primary-tint); transform: scale(1.06); }
 nav { flex: 1; overflow-y: auto; min-height: 0; }
 nav::-webkit-scrollbar { width: 6px; }
-nav::-webkit-scrollbar-thumb { background: #d4dae5; border-radius: 999px; }
+nav::-webkit-scrollbar-thumb { background: var(--hh-scroll); border-radius: 999px; }
 .grp-name { font-size: 11px; font-weight: 500; letter-spacing: .04em; color: var(--hh-text3); padding: 20px 10px 6px; }
 .item { display: flex; align-items: center; gap: 9px; padding: 8px 10px; border-radius: 8px; font-size: 13px; font-weight: 500; color: var(--hh-text2); margin-bottom: 2px; }
 .item .iicon { flex: none; }
-.item:hover { background: #ece6d8; color: var(--hh-text); }
+.item:hover { background: var(--hh-hover); color: var(--hh-text); }
 .item.on { background: var(--hh-primary-tint); color: var(--hh-primary); font-weight: 500; }
 .side.collapsed .item { justify-content: center; padding: 10px 0; gap: 0; }
 .usercard { border: 1px solid var(--hh-border); background: var(--hh-surface); border-radius: 10px; padding: 10px 11px 4px; flex: none; margin-top: 8px; }
 .uc-top { display: flex; align-items: center; gap: 9px; }
 .ucmd { display: flex; justify-content: flex-end; align-items: center; gap: 2px; border-top: 1px dashed var(--hh-border); margin-top: 6px; padding: 2px 0 4px; }
 .ucmd .sep { color: var(--hh-text3); font-size: 11px; }
-.av { width: 30px; height: 30px; border-radius: 999px; background: var(--hh-ink); color: #fff; display: flex; align-items: center; justify-content: center; font-size: 12.5px; font-weight: 600; flex: none; }
+.av { width: 30px; height: 30px; border-radius: 999px; background: var(--hh-ink); color: var(--hh-bg); display: flex; align-items: center; justify-content: center; font-size: 12.5px; font-weight: 600; flex: none; }
 .uinfo { flex: 1; min-width: 0; }
 .nm { font-size: 12.5px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .rl { font-size: 10.5px; color: var(--hh-text3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }

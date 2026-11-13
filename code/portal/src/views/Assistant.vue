@@ -340,11 +340,11 @@ onMounted(() => { load(); loadBuiltin() })
 .sec { font-size: 13px; font-weight: 600; color: var(--hh-text2); margin: 14px 0 10px; }
 .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(250px, 1fr)); gap: 12px; }
 .card { background: var(--hh-surface); border: 1px solid var(--hh-border); border-radius: 12px; padding: 13px 14px; }
-.card.builtin { background: #f1ebdf; }
+.card.builtin { background: var(--hh-side); }
 .nm { font-size: 13.5px; font-weight: 600; display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
 .d { font-size: 12px; color: var(--hh-text3); margin-top: 4px; min-height: 18px; }
 .chipsrow { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 8px; }
-.chip { font-size: 11px; color: var(--hh-text2); background: #f3eee2; border-radius: 999px; padding: 2px 10px; }
+.chip { font-size: 11px; color: var(--hh-text2); background: var(--hh-raised); border-radius: 999px; padding: 2px 10px; }
 .ops { margin-top: 10px; display: flex; align-items: center; gap: 2px; flex-wrap: wrap; }
 .ronly { font-size: 11px; color: var(--hh-text3); }
 .empty { font-size: 12.5px; color: var(--hh-text3); padding: 18px 0; grid-column: 1 / -1; text-align: center; }

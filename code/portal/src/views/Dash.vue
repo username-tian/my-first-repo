@@ -67,7 +67,7 @@ onMounted(async () => {
 .tile b { font-size: 13px; margin-top: 2px; color: var(--hh-ink); }
 .tile span { font-size: 11px; color: var(--hh-text3); }
 .rc { display: flex; align-items: center; gap: 10px; padding: 9px 10px; border-radius: 8px; cursor: pointer; }
-.rc:hover { background: #f3eee2; }
+.rc:hover { background: var(--hh-hover); }
 .rc-t { flex: 1; min-width: 0; font-size: 12.5px; font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .rc-m { font-size: 11px; color: var(--hh-text3); flex: none; }
 .rc-empty { font-size: 12px; color: var(--hh-text3); text-align: center; padding: 18px 0; }

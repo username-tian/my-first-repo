@@ -658,7 +658,7 @@ onMounted(loadAll)
 .batchbox { display: inline-flex; align-items: center; height: 32px; border: 1px dashed var(--hh-border-strong); border-radius: 8px; padding: 0 14px; font-size: 12px; color: var(--hh-text2); cursor: pointer; background: var(--hh-surface); }
 .batchbox:hover { border-color: var(--hh-primary); color: var(--hh-primary); }
 .finput { font-size: 12px; color: var(--hh-text2); }
-.finput::file-selector-button { border: 1px solid var(--hh-border); border-radius: 6px; background: #fff; padding: 4px 10px; margin-right: 8px; cursor: pointer; font-size: 12px; }
+.finput::file-selector-button { border: 1px solid var(--hh-border); border-radius: 6px; background: var(--hh-surface); padding: 4px 10px; margin-right: 8px; cursor: pointer; font-size: 12px; }
 .exrow { display: flex; align-items: center; gap: 10px; }
 .exrule { font-size: 11px; color: var(--hh-text3); }
 .exitem { display: flex; align-items: center; gap: 10px; padding: 10px 4px; border-bottom: 1px solid var(--hh-border); }

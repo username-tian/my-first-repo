@@ -131,7 +131,7 @@ onMounted(load)
 .phd { margin-bottom: 10px; }
 .colhd { display: flex; align-items: center; justify-content: center; gap: 6px; }
 .colhd .del { border: 0; background: transparent; color: var(--hh-text3); cursor: pointer; font-size: 11px; padding: 0 2px; border-radius: 4px; }
-.colhd .del:hover { color: #b42318; background: #fee4e2; }
+.colhd .del:hover { color: #d92d20; background: rgba(217, 45, 32, .12); }
 .lockcell { color: var(--hh-text3); }
 .admrow { display: flex; gap: 12px; padding: 8px 2px; border-bottom: 1px solid var(--hh-border); font-size: 13px; align-items: baseline; }
 .admrow:last-of-type { border-bottom: 0; }

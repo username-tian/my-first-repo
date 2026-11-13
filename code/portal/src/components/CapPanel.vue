@@ -25,7 +25,7 @@ import { useCaps } from '../caps'
 const { avail, caps, capsOpen, fullAcc, setMode, toggleCap } = useCaps()
 </script>
 <style scoped>
-.cappanel { margin-top: 10px; border: 1px solid var(--hh-border); border-radius: 10px; background: #f6f1e6; padding: 12px; text-align: left; }
+.cappanel { margin-top: 10px; border: 1px solid var(--hh-border); border-radius: 10px; background: var(--hh-raised); padding: 12px; text-align: left; }
 .cphd { display: flex; align-items: center; gap: 8px; margin-bottom: 10px; flex-wrap: wrap; }
 .cphd b { font-family: var(--hh-serif); font-size: 13px; font-weight: 500; color: var(--hh-ink); }
 .cphint { font-size: 11px; color: var(--hh-text3); }

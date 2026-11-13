@@ -32,6 +32,12 @@
   --hh-bg: #f6f3ec;                  /* 暖纸页底 */
   --hh-surface: #fdfbf6;             /* 纸面卡片 */
   --hh-raised: #efe9dc;              /* 抬升面（激活行/输入底） */
+  --hh-side: #f1ebdf;                /* 侧栏/内置卡底（比页底深一档的纸面） */
+  --hh-hover: #f3eee2;               /* 悬停面（列表行/菜单项/操作钮） */
+  --hh-bubble: #f4efe3;              /* 回答气泡/引用块底 */
+  --hh-codebg: #e8ecf3;              /* 行内代码底 */
+  --hh-thbg: #f1f3f8;                /* Markdown 表头底 */
+  --hh-scroll: #d8d0c0; --hh-scroll-strong: #c4baa6;  /* 滚动条常态/悬停 */
   --hh-text: #221c15;                /* 墨字 */
   --hh-text2: #5e5245;
   --hh-text3: #867a6a;
@@ -138,15 +144,15 @@ button:focus-visible, a:focus-visible {
 .el-drawer { border-radius: 14px 0 0 14px; }
 .el-input__wrapper, .el-select__wrapper, .el-textarea__inner { border-radius: 8px; }
 .el-radio-group .el-radio-button__inner { font-weight: 500; }
-/* 全局细滚动条 */
+/* 全局细滚动条（令牌化：黑夜模式随动） */
 ::-webkit-scrollbar { width: 8px; height: 8px; }
 ::-webkit-scrollbar-thumb {
-  background: #d8d0c0;
+  background: var(--hh-scroll);
   border-radius: 999px;
   border: 2px solid transparent;
   background-clip: content-box;
 }
-::-webkit-scrollbar-thumb:hover { background: #c4baa6; background-clip: content-box; }
+::-webkit-scrollbar-thumb:hover { background: var(--hh-scroll-strong); background-clip: content-box; }
 ::-webkit-scrollbar-track { background: transparent; }
 
 /* 通知角标：墨灰 */
@@ -192,33 +198,73 @@ html[data-hh-skin="zhusha"] {
 /* custom 的变量由 theme.js 按行内方式写入 <html style>（优先级高于本节） */
 
 /* ================= 黑夜模式：html[data-hh-mode="dark"] =================
-   基础令牌翻暗 + 少量硬编码浅底的定点覆盖（!important 胜出组件作用域） */
+   基础令牌翻暗（组件硬编码浅底已全部令牌化，随动无需定点补丁）；
+   剩余覆盖仅两类：本文件上方写死浅色的 Element Plus 变量、个别语义状态框 */
 html[data-hh-mode="dark"] {
   --hh-ink: #f2ebdf;
   --hh-bg: #14110d; --hh-surface: #1d1813; --hh-raised: #282017;
-  --hh-text: #ece4d8; --hh-text2: #b6aa99; --hh-text3: #8d8272;
+  --hh-side: #191510; --hh-hover: #2a231b;
+  --hh-bubble: #282019; --hh-codebg: #3a352c; --hh-thbg: #2c2720;
+  --hh-scroll: #3a332a; --hh-scroll-strong: #4a4238;
+  --hh-text: #ece4d8; --hh-text2: #b6aa99; --hh-text3: #9d9080;
   --hh-border: rgba(236, 228, 216, .09); --hh-border-strong: rgba(236, 228, 216, .18);
   --hh-shadow-sm: 0 1px 2px rgba(0, 0, 0, .4);
   --hh-shadow-md: 0 1px 2px rgba(0, 0, 0, .35), 0 8px 24px rgba(0, 0, 0, .45);
 }
 html[data-hh-mode="dark"] body { background: var(--hh-bg); }
-/* —— 定点覆盖：聊天气泡 / 引用块 / 代码 / 表头 / 卡片白底 —— */
-html[data-hh-mode="dark"] .msg.assistant .bubble { background: #282019 !important; border-color: var(--hh-border) !important; }
-html[data-hh-mode="dark"] .raw { background: #2a231b !important; }
-html[data-hh-mode="dark"] .md code { background: #3a352c !important; }
-html[data-hh-mode="dark"] .md th { background: #2c2720 !important; }
-html[data-hh-mode="dark"] .gcard, html[data-hh-mode="dark"] .stopbtn { background: var(--hh-surface) !important; }
-html[data-hh-mode="dark"] .cappanel { background: #221d16 !important; }
-html[data-hh-mode="dark"] .caprow { background: var(--hh-surface) !important; }
-/* —— 登录页（品牌栏 / 表单区）—— */
-html[data-hh-mode="dark"] .login-wrap { background: var(--hh-bg) !important; }
-html[data-hh-mode="dark"] .brand-side { background: #1d1813 !important; border-color: var(--hh-border) !important; }
-html[data-hh-mode="dark"] .form-side { background: #14110d !important; }
-html[data-hh-mode="dark"] .login-card { background: var(--hh-surface) !important; border-color: var(--hh-border) !important; }
-/* —— 侧栏/滚动条/悬停浅底 —— */
-html[data-hh-mode="dark"] .conv:hover { background: #2a231b !important; }
-html[data-hh-mode="dark"] .cfold:hover, html[data-hh-mode="dark"] .fold:hover { background: #2a231b !important; color: var(--hh-text); }
-html[data-hh-mode="dark"] nav::-webkit-scrollbar-thumb { background: #3a332a !important; }
-html[data-hh-mode="dark"] .list::-webkit-scrollbar-thumb { background: #3a332a !important; }
-html[data-hh-mode="dark"] .op:hover { background: #2a231b !important; }
-html[data-hh-mode="dark"] .uc-mini { background: none !important; }
+
+/* —— Element Plus 全局降噪块（上方 :root 区）写死了浅色，这里翻暗 —— */
+html[data-hh-mode="dark"] .el-tag {
+  --el-tag-bg-color: #2a231b; --el-tag-text-color: #b6aa99;
+}
+html[data-hh-mode="dark"] .el-tag--primary {
+  --el-tag-bg-color: rgba(var(--hh-primary-rgb), .18); --el-tag-text-color: #d68cb0;
+}
+html[data-hh-mode="dark"] .el-tag--success {
+  --el-tag-bg-color: rgba(47, 180, 120, .16); --el-tag-text-color: #7ddb9f;
+}
+html[data-hh-mode="dark"] .el-tag--warning {
+  --el-tag-bg-color: rgba(255, 200, 87, .14); --el-tag-text-color: #e0b566;
+}
+html[data-hh-mode="dark"] .el-tag--danger {
+  --el-tag-bg-color: rgba(240, 120, 120, .16); --el-tag-text-color: #f09393;
+}
+html[data-hh-mode="dark"] .el-tag--info {
+  --el-tag-bg-color: #2a231b; --el-tag-text-color: #b8ad9b;
+}
+/* EP 默认按钮暗色底对齐暖纸色系（原生 #141414 冷黑，与全站棕色暗底割裂）；
+   :not 排除带类型按钮（primary/danger…各自管理底色，不能被中性底覆盖） */
+html[data-hh-mode="dark"] .el-button:not(.el-button--primary):not(.el-button--success):not(.el-button--warning):not(.el-button--danger):not(.el-button--info) {
+  --el-button-bg-color: #241e17; --el-button-border-color: var(--hh-border-strong);
+  --el-button-hover-bg-color: #2a231b;
+}
+html[data-hh-mode="dark"] .el-table {
+  --el-table-header-bg-color: #241e17; --el-table-header-text-color: #b6aa99;
+  --el-table-row-hover-bg-color: #241e17;
+}
+html[data-hh-mode="dark"] .el-button--default {
+  --el-button-text-color: #cfc4b2; --el-button-hover-text-color: var(--hh-ink);
+  --el-button-hover-border-color: var(--hh-border-strong);
+  --el-button-hover-bg-color: #241e17;
+}
+html[data-hh-mode="dark"] .el-button.is-link { --el-button-link-text-color: #d6739f; }
+html[data-hh-mode="dark"] .el-badge__content {
+  --el-badge-bg-color: #6f6555; background-color: #6f6555 !important;
+}
+html[data-hh-mode="dark"] .el-select__dropdown .el-select-dropdown__item.is-hovering { background: #2a231b; }
+
+/* —— 个别语义状态框（浅色专用配色，翻暗换亮字）—— */
+html[data-hh-mode="dark"] .tile .el-icon {
+  /* 工作台快捷入口图标：主色原值在暗底上发闷，提亮一档。
+     注意不能用 --el-color-primary-light-N：EP 暗色变量按其默认蓝预调，暗下反而变深 */
+  color: #d68cb0; background: rgba(var(--hh-primary-rgb), .18);
+}
+html[data-hh-mode="dark"] .testbox.good {
+  background: rgba(18, 183, 106, .12) !important;
+  border-color: rgba(18, 183, 106, .4) !important; color: #6fe0a8 !important;
+}
+html[data-hh-mode="dark"] .testbox.bad {
+  background: rgba(240, 120, 120, .12) !important;
+  border-color: rgba(240, 120, 120, .4) !important; color: #f09393 !important;
+}
+html[data-hh-mode="dark"] .fhint.warn { color: #e0b566 !important; }
