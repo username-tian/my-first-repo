@@ -257,10 +257,13 @@ function onEnter(e) {
   send()
 }
 
-/** 移除附件：不再随问提供（会话内其余轮次不受影响） */
-function clearAttach() {
+/** 移除附件：不再随问提供（会话内其余轮次不受影响）。
+ * silent=新建对话/切换会话时的系统清空——没挂附件就不弹提示（点了「新建对话」
+ * 却冒出「已移除附件」是无意义打扰，用户实测踩中） */
+function clearAttach(silent = false) {
+  const had = !!attachId.value
   attachId.value = null; attachName.value = ''
-  ElMessage.info('已移除附件')
+  if (had && !silent) ElMessage.info('已移除附件')
 }
 const models = ref([]), modelSel = ref(''), modelsLive = ref(false)
 const thinkOn = ref(localStorage.getItem('hh_think') !== '0')
@@ -366,7 +369,7 @@ async function openConv(id) {
   const d = await api('/api/chat/history/' + id)
   curId.value = id
   started.value = true
-  clearAttach()          // 切换会话：上个会话的附件不带入
+  clearAttach(true)      // 切换会话：上个会话的附件不带入（静默）
   msgs.value = d.messages.map(m => ({
     id: m.id, role: m.role, text: m.content,
     artifact: m.meta?.artifact_job_id
@@ -380,7 +383,7 @@ async function openConv(id) {
 function newChat() {
   if (busy.value) return ElMessage.warning('回答生成中，请先停止生成或等待完成')
   started.value = false; msgs.value = []; curId.value = null; q.value = ''; openCite.value = null
-  clearAttach()
+  clearAttach(true)   // 新会话静默清空挂载附件（没附件就不提示）
 }
 /** 会话栏场景行：切场景（必要时开新对话），回命令中心 */
 function railScene(id) {
