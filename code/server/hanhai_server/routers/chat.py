@@ -81,7 +81,7 @@ class ChatIn(BaseModel):
     kb_ids: list[int] | None = None  # 知识库范围：None=全部可见库；[] = 不检索（自由对话）
     skill: str = ""                 # Skill key（skills.py 注册表）
     scene: str = ""                 # 场景/专家（含 expert_* 人格）
-    as_doc: bool = False            # （旧参数，保留兼容；转文档现走 /chat/todoc）
+    as_doc: bool = False            # 显式随答出稿；归纳/依库起草任务（D42）自动出稿，无需传
     file_id: int | None = None      # 上传附件：作为本轮上下文（pdf/docx/txt/md 提取文本）
     doc_title: str = ""             # 产物文档名（默认取问题前缀）
     model: str = ""                 # 本次回答使用的模型（空=默认模型）
@@ -306,6 +306,9 @@ async def chat_stream(body: ChatIn, u: User = Depends(current_user)):
                                     "POST", f"{_base}/chat/completions",
                                     headers=headers,
                                     json={"model": _name, "stream": True,
+                                          # 低温采样：默认高温下 1.5B 数字提取随机漂移（实测同题
+                                          # 340/650 偶发抓错甚至编出 750）；0.2 保稳定不失多样表达
+                                          "temperature": 0.2,
                                           "thinking": {"type": "enabled" if body.think else "disabled"},
                                           **({"max_tokens": _entry.get("max_tokens")}
                                              if _entry.get("max_tokens") else {}),
@@ -362,17 +365,20 @@ async def chat_stream(body: ChatIn, u: User = Depends(current_user)):
             # 回答已落库：把消息 id 发给前端（供「转文档/修订文档」按条操作）
             yield f"data: {json.dumps({'type': 'saved', 'msg_id': m.id}, ensure_ascii=False)}\n\n"
 
-        # 转文档（沙箱）：正常完成的回答才生成；中止/异常不产文档
+        # 转文档（沙箱）：正常完成的回答才生成；中止/异常不产文档。
+        # D42 产物直出：归纳/依库起草任务（summary/gen）自动出 Word 卡——用户不再「每次手动转档」；
+        # 拒答/数据场景/附件不可读硬拒不自动出（出的会是一段拒绝说明，没有产物价值）。
         art = None
-        if body.as_doc and full.strip():
+        if ((body.as_doc or kb_task in ("summary", "gen"))
+                and body.scene != "data" and full.strip()
+                and not full.startswith("知识库中没有检索到")
+                and not (file_row and not file_ctx)):
             from ..sandbox import spawn_chatdoc
             try:
                 art = await spawn_chatdoc(
                     u.username,
                     body.doc_title.strip() or query[:24] or "对话产物",
-                    mode="anno" if file_row else "new",
-                    content=full[:200_000],
-                    src_path=file_row.path if file_row else "")
+                    mode="new", content=full[:200_000])
                 # 回填消息 meta，历史会话里也能看到产物
                 async with async_session() as s:
                     m = (await s.execute(
@@ -381,12 +387,13 @@ async def chat_stream(body: ChatIn, u: User = Depends(current_user)):
                         .order_by(Message.id.desc()).limit(1))).scalar_one_or_none()
                     if m:
                         m.meta = {"artifact_job_id": art["id"],
-                                  "artifact_name": art["name"]}
+                                  "artifact_name": art["name"],
+                                  "artifact_ext": art.get("ext", "docx")}
                         await s.commit()
             except Exception:
                 art = None  # 转文档失败不影响对话本身
         if art:
-            yield f"data: {json.dumps({'type': 'artifact', 'job_id': art['id'], 'name': art['name']}, ensure_ascii=False)}\n\n"
+            yield f"data: {json.dumps({'type': 'artifact', 'job_id': art['id'], 'name': art['name'], 'ext': art.get('ext', 'docx')}, ensure_ascii=False)}\n\n"
         yield "data: {\"type\": \"done\"}\n\n"
 
     return StreamingResponse(gen(), media_type="text/event-stream",
@@ -397,12 +404,15 @@ async def chat_stream(body: ChatIn, u: User = Depends(current_user)):
 class ToDocIn(BaseModel):
     msg_id: int
     file_id: int | None = None   # 传 docx 附件 → “修订批注”模式（建议追加到原文档副本）
+    fmt: str = "docx"            # 产物格式 docx / pdf（修订模式仅 docx）
 
 
 @router.post("/chat/todoc")
 async def chat_todoc(b: ToDocIn, u: User = Depends(current_user)):
     """把一条回答转成文档：默认生成新 docx；带 docx 附件则在其副本上追加修订建议。"""
     from ..sandbox import spawn_chatdoc
+    if b.fmt not in ("docx", "pdf"):
+        raise HTTPException(400, "产物格式仅支持 docx / pdf")
     async with async_session() as s:
         m = await s.get(Message, b.msg_id)
         if not m or m.role != "assistant":
@@ -428,13 +438,17 @@ async def chat_todoc(b: ToDocIn, u: User = Depends(current_user)):
                 raise HTTPException(400, "修订模式仅支持 docx 原文档（pdf 请用「转文档」生成新档）")
             src = f.path
             title = f.filename.rsplit(".", 1)[0][:40]
+        if src and b.fmt != "docx":
+            raise HTTPException(400, "修订模式仅支持 docx 原文档（PDF 请用「导出 PDF」生成新档）")
         art = await spawn_chatdoc(u.username, title,
                                   mode="anno" if src else "new",
-                                  content=m.content[:200_000], src_path=src)
+                                  content=m.content[:200_000], src_path=src, fmt=b.fmt)
         m.meta = {**(m.meta or {}), "artifact_job_id": art["id"],
-                  "artifact_name": art["name"]}
+                  "artifact_name": art["name"],
+                  "artifact_ext": art.get("ext", "docx")}
         from ..audit import write
-        await write(s, u.username, "chatdoc", f"{title}（{'修订' if src else '新档'}）")
+        await write(s, u.username, "chatdoc",
+                    f"{title}（{'修订' if src else '新档·' + b.fmt.upper()}）")
         await s.commit()
         return art
 
@@ -470,6 +484,7 @@ async def chat_skillify(b: SkillifyIn, u=Depends(current_user)):
         async with httpx.AsyncClient(timeout=90) as cli:
             resp = await cli.post(f"{_base}/chat/completions", headers=headers,
                                   json={"model": _name, "stream": False, "max_tokens": 512,
+                                        "temperature": 0.2,
                                         "thinking": {"type": "disabled"},
                                         "messages": [{"role": "user", "content": prompt}]})
             resp.raise_for_status()

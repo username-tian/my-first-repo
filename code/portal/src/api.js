@@ -70,23 +70,32 @@ export async function uploadFile(file) {
   return res.json()
 }
 
-/** 把一条回答转成文档（不传 fileId=生成新档；传 docx 附件=在其副本上追加修订） */
-export async function toDoc(msgId, fileId = null) {
-  return api('/api/chat/todoc', { method: 'POST', body: { msg_id: msgId, file_id: fileId } })
+/** 把一条回答转成文档（不传 fileId=生成新档；传 docx 附件=在其副本上追加修订；fmt=docx/pdf） */
+export async function toDoc(msgId, fileId = null, fmt = 'docx') {
+  return api('/api/chat/todoc', { method: 'POST', body: { msg_id: msgId, file_id: fileId, fmt } })
 }
 
-/** 下载沙箱任务产物（对话转文档 / 文档任务页共用） */
-export async function downloadArtifact(jobId, fallbackName = '产物.docx') {
-  const res = await fetchT('/api/jobs/' + jobId + '/artifact', {
-    headers: { Authorization: 'Bearer ' + getToken() }
-  })
-  if (!res.ok) throw new Error('下载失败：' + res.status)
-  const blob = await res.blob()
-  const a = document.createElement('a')
-  a.href = URL.createObjectURL(blob)
-  a.download = fallbackName
-  a.click()
-  URL.revokeObjectURL(a.href)
+/** 下载沙箱任务产物（对话转文档共用）。沙箱是异步渲染的：任务刚建好会回 409「生成中」，
+ *  按 1.2s 间隔重试（≤8 次），其余错误码直接抛——否则一键导出会误报"下载失败"。 */
+export async function downloadArtifact(jobId, fallbackName = '产物.docx', tries = 8) {
+  for (let i = 0; ; i++) {
+    const res = await fetchT('/api/jobs/' + jobId + '/artifact', {
+      headers: { Authorization: 'Bearer ' + getToken() }
+    })
+    if (res.ok) {
+      const blob = await res.blob()
+      const a = document.createElement('a')
+      a.href = URL.createObjectURL(blob)
+      a.download = fallbackName
+      a.click()
+      URL.revokeObjectURL(a.href)
+      return
+    }
+    if (res.status === 409 && i < tries) { await new Promise(r => setTimeout(r, 1200)); continue }
+    let msg = '下载失败：' + res.status
+    try { msg = (await res.json()).detail || msg } catch (e) { /* 非 JSON */ }
+    throw new Error(String(msg))
+  }
 }
 
 /**
@@ -107,7 +116,7 @@ export async function chatStream(query, onEvent, opts = {}) {
       skill: opts.skill || '',
     think: opts.think !== false,
       scene: opts.scene || '',
-      as_doc: false,
+      as_doc: !!opts.asDoc,
       file_id: opts.fileId ?? null,
       doc_title: opts.docTitle || '',
       model: opts.model || '',

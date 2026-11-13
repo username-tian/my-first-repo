@@ -1,8 +1,9 @@
 """沙箱执行器 v3：真子进程隔离（可强杀）+ 任务异常兜底 + 僵尸恢复 + 对话转文档（chatdoc）。
 
 - 每个任务在独立 python 子进程内执行（与 Web 进程隔离，超时 kill 不留残余）
-- 子进程在独立临时工作目录运行，产物经 .docx 白名单校验后移入 uploads/
-- chatdoc：把对话回答渲染成 docx（new），或在上传的原文档上追加“AI 修订建议”（anno）
+- 子进程在独立临时工作目录运行，产物经 .docx/.pdf 白名单校验后移入 uploads/
+- chatdoc：把对话回答渲染成 docx / pdf（new），或在上传的原文档上追加“AI 修订建议”（anno，仅 docx）
+  —— pdf 用 fpdf2 + 自托管思源黑体（SIL OFL），版式与 docx 同口径（页眉/标题/列表/表格 + 操作人水印）
   —— 模型从不接触命令行与真实文件系统，只在临时目录内读写
 - 任务持引用防 GC，任何异常都落库为 failed，不留永挂 running
 Docker 容器化版本为规划项，见 code/deploy/docker-compose.yml（规划稿）。
@@ -28,6 +29,16 @@ router = APIRouter(prefix="/api", tags=["sandbox"])
 BASE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 UPLOADS = os.path.join(BASE, "uploads")
 os.makedirs(UPLOADS, exist_ok=True)
+
+
+def _pdf_font() -> str:
+    """PDF 渲染字体：自托管思源黑体 NotoSansSC（SIL OFL，D19 商用素材清零口径）。
+    交付包内在 static/fonts（前端构建产物随包）；开发树回退 portal/public 原件。"""
+    for p in (os.path.join(BASE, "static", "fonts", "NotoSansSC-VF.ttf"),
+              os.path.join(BASE, "..", "portal", "public", "fonts", "NotoSansSC-VF.ttf")):
+        if os.path.isfile(p):
+            return os.path.abspath(p)
+    return ""
 
 JOB_TYPES = {"fill": "模板填充", "annotate": "修订/批注", "watermark": "水印标",
              "convert": "格式转换", "bidcheck": "标书检查",
@@ -104,6 +115,87 @@ def std_doc(title):
     return doc
 
 
+def render_pdf(title, content):
+    """D42：把（类）Markdown 文本渲染成 PDF——fpdf2 + 自托管思源黑体（SIL OFL），
+    与 docx 同口径：页眉、标题/列表/表格、逐页对角操作人水印 + 页脚水印行。"""
+    from fpdf import FPDF
+
+    class P(FPDF):
+        def header(self):
+            self.set_font("noto", "", 9)
+            self.set_text_color(150)
+            self.cell(0, 6, "瀚海明微 · 自动生成", align="C")
+            self.ln(6)
+            # 对角水印先画、正文后画：正文压在水印上，留白处可见
+            with self.rotation(45, x=self.w / 2, y=self.h / 2):
+                self.set_font_size(24)
+                self.set_text_color(226, 226, 226)
+                self.text(self.w / 2 - 70, self.h / 2 - 50, f"{owner} / {_today}")
+                self.text(self.w / 2 - 70, self.h / 2 + 30, f"{owner} / {_today}")
+            self.set_text_color(0)
+            self.set_font_size(11)
+
+        def footer(self):
+            self.set_y(-13)
+            self.set_font("noto", "", 8)
+            self.set_text_color(150)
+            self.cell(0, 5, f"水印：{owner} / {_today}（操作人水印，导出自动附加）", align="C")
+
+    if not params.get("font"):
+        raise RuntimeError("PDF 字体缺失：未找到 NotoSansSC-VF.ttf（static/fonts）")
+    pdf = P(format="A4")
+    pdf.set_margins(20, 16, 20)
+    pdf.set_auto_page_break(True, margin=16)
+    pdf.add_font("noto", "", params["font"])
+    pdf.add_font("noto", "B", params["font"])   # 表头强调用同字体（无独立粗体，视觉同重）
+    pdf.add_page()
+    pdf.set_font_size(15)
+    pdf.multi_cell(0, 9, title[:60])
+    pdf.ln(2)
+    pdf.set_font_size(11)
+    lines = content.splitlines()
+    i = 0
+    while i < len(lines):
+        s = lines[i].strip()
+        if not s:
+            pdf.ln(3)
+            i += 1
+            continue
+        if s.startswith("|") and s.endswith("|"):          # 表格块（与 render 同解析）
+            block = []
+            while i < len(lines) and lines[i].strip().startswith("|"):
+                block.append(lines[i].strip())
+                i += 1
+            rows = [[_strip(c)[:80] for c in r.strip("|").split("|")] for r in block
+                    if not set(r.replace("|", "")) <= set("-: ")]
+            rows = [r for r in rows if any(c for c in r)]
+            if rows:
+                ncol = max(len(r) for r in rows)
+                with pdf.table(line_height=6, padding=1) as tb:
+                    for r in rows:
+                        row = tb.row()
+                        for ci in range(ncol):
+                            row.cell(r[ci] if ci < len(r) else "")
+            pdf.ln(3)
+            continue
+        m = re.match(r"^(#{1,4})\s+(.*)$", s)
+        if m:
+            pdf.set_font_size(15 - 2 * (min(len(m.group(1)), 3) - 1))
+            pdf.multi_cell(0, 8, _strip(m.group(2))[:80])
+            pdf.set_font_size(11)
+        elif s.startswith(("- ", "* ")):
+            pdf.multi_cell(0, 7, "• " + _strip(s[2:]))
+        elif re.match(r"^\d+[.、]\s*", s):
+            pdf.multi_cell(0, 7, _strip(s))
+        else:
+            pdf.multi_cell(0, 7, _strip(s))
+        pdf.ln(2)
+        i += 1
+    out = f"job{job_id}_{safe_name}.pdf"
+    pdf.output(out)
+    return out
+
+
 if job_type == "chatdoc":
     mode = extra.get("mode", "new")
     content = extra.get("content", "")
@@ -129,7 +221,7 @@ else:
         "fill": "模板填充产物：{{季度}}/{{部门}} 占位符已替换（演示数据）。",
         "annotate": "带批注稿：第 3 段“进一步落实”建议改为“按方案落实”；修订已记录。",
         "watermark": "水印标产物：打印与预览均携带操作人水印。",
-        "convert": "格式转换产物（docx 源）；生产经 LibreOffice headless 转 PDF。",
+        "convert": "格式转换产物（docx 源）；PDF 产物由对话「导出 PDF」直接生成（fpdf2）。",
         "bidcheck": "偏离表：要求 12 项 / 响应 11 项 / 偏离 1 项（演示）。",
     }[job_type]
     doc.add_paragraph(body)
@@ -139,8 +231,11 @@ else:
     t.rows[1].cells[0].text = job_names[job_type]
     t.rows[1].cells[1].text = "完成"
     t.rows[1].cells[2].text = "沙箱内生成 · 已审计"
-out = f"job{job_id}_{safe_name}.docx"
-doc.save(out)
+if job_type == "chatdoc" and extra.get("fmt") == "pdf":
+    out = render_pdf(safe_name, extra.get("content", ""))
+else:
+    out = f"job{job_id}_{safe_name}.docx"
+    doc.save(out)
 print(out)  # stdout 回传产物文件名（父进程校验后搬走）
 '''
 
@@ -175,7 +270,7 @@ async def _run_job(job_id: int, job_type: str, input_name: str,
         params = __import__("json").dumps({
             "job_id": job_id, "job_type": job_type, "input_name": input_name,
             "owner": owner,
-            "job_names": JOB_TYPES, "extra": extra})
+            "job_names": JOB_TYPES, "extra": extra, "font": _pdf_font()})
         try:
             out, errb = await asyncio.wait_for(
                 proc.communicate(params.encode()), timeout=TTL_SEC)
@@ -191,9 +286,9 @@ async def _run_job(job_id: int, job_type: str, input_name: str,
         status, err = "failed", str(e)[:200]
 
     if status == "done" and out_name:
-        # 产物安全校验：必须是无路径的 .docx 文件名（防穿越/防非白名单扩展名）
+        # 产物安全校验：必须是无路径的 .docx/.pdf 文件名（防穿越/防非白名单扩展名）
         if (os.path.basename(out_name) == out_name
-                and out_name.endswith(".docx") and ".." not in out_name):
+                and out_name.endswith((".docx", ".pdf")) and ".." not in out_name):
             src = os.path.join(workdir, out_name)
             if os.path.isfile(src):
                 dst = os.path.join(UPLOADS, out_name)
@@ -221,20 +316,21 @@ async def _run_job(job_id: int, job_type: str, input_name: str,
 
 
 async def spawn_chatdoc(owner: str, title: str, mode: str,
-                        content: str, src_path: str = "") -> dict:
+                        content: str, src_path: str = "", fmt: str = "docx") -> dict:
     """对话回答 → 沙箱 chatdoc 任务（chat.py 调用）。失败向上抛，由调用方决定是否提示。"""
     async with async_session() as s:
         j = DocJob(job_type="chatdoc", input_name=title, owner=owner,
                    status="running", created_at=dt.datetime.now().strftime("%H:%M"))
         s.add(j)
-        await write(s, owner, "chat_doc", f"{title}（{'修订批注' if mode == 'anno' else '生成新文档'}）")
+        await write(s, owner, "chat_doc",
+                    f"{title}（{'修订批注' if mode == 'anno' else '生成新文档·' + fmt.upper()}）")
         await s.commit()
         t = asyncio.create_task(_run_job(j.id, "chatdoc", title, owner,
                                          extra={"mode": mode, "content": content,
-                                                "src": src_path}))
+                                                "src": src_path, "fmt": fmt}))
         _bg_tasks.add(t)               # 持引用防 GC
         t.add_done_callback(_bg_tasks.discard)
-        return {"id": j.id, "name": title}
+        return {"id": j.id, "name": title, "ext": fmt}
 
 
 async def recover_zombie_jobs() -> int:
@@ -257,8 +353,11 @@ async def recover_zombie_jobs() -> int:
 async def download(job_id: int, u=Depends(current_user)):
     async with async_session() as s:
         j = await s.get(DocJob, job_id)
+        # 沙箱任务是异步渲染的：刚创建的产物还没落盘，409 让前端稍候重试（而非误报“不存在”）
+        if j and j.status == "running":
+            raise HTTPException(409, "产物仍在生成中，请稍候再试")
         if not j or not j.artifact:
-            raise HTTPException(404, "产物不存在")
+            raise HTTPException(404, "产物不存在或生成失败")
         if j.owner != u.username:
             # sec 监督下载（登记制下的保密员回查通道）
             if u.role != "sec":
@@ -268,8 +367,9 @@ async def download(job_id: int, u=Depends(current_user)):
         else:
             await write(s, u.username, "export", f"job{job_id} {j.input_name}")
         await s.commit()
-        return FileResponse(j.artifact, filename=os.path.basename(j.artifact),
-                            media_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document")
+        _mt = ("application/pdf" if j.artifact.lower().endswith(".pdf")
+               else "application/vnd.openxmlformats-officedocument.wordprocessingml.document")
+        return FileResponse(j.artifact, filename=os.path.basename(j.artifact), media_type=_mt)
 
 
 # ---------- 对话附件（沙箱改文件的输入原件）----------

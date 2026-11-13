@@ -56,7 +56,7 @@
           <button v-for="c in chipsList" :key="c" @click="q = c">{{ c }}</button>
         </div>
         <div class="ask">
-          <input v-model="q" :placeholder="inputPh" @keyup.enter="send" />
+          <input ref="heroInput" v-model="q" :placeholder="inputPh" @keydown.enter="onEnter" />
           <div class="askrow">
             <el-select v-model="assistantVal" placeholder="助手" clearable filterable style="width:140px">
               <el-option v-for="o in assistantOptions" :key="o.value" :value="o.value" :label="o.label" />
@@ -78,9 +78,9 @@
               <el-option v-for="m in models" :key="m" :value="m" :label="m" />
             </el-select>
             <span class="vdiv"></span>
-            <label class="attach" title="上传 PDF / Word / TXT / MD 作为本轮回答的上下文">
+            <label class="attach" title="上传 PDF / Word / TXT / MD 作为本会话上下文（每轮随问提供）">
               <input type="file" accept=".pdf,.docx,.txt,.md" hidden @change="onAttach" />
-              <span class="attachchip" :class="{ on: attachId }">{{ attachName || '＋ 附件' }}</span>
+              <span class="attachchip" :class="{ on: attachId }">{{ attachName || '＋ 附件' }}<i v-if="attachId" class="arm" title="移除附件" @click.stop.prevent="clearAttach">✕</i></span>
             </label>
             <CapBtn />
             <span style="flex:1"></span>
@@ -133,15 +133,16 @@
               <div v-if="m.artifact" class="artcard">
                 <el-icon class="aicon" :size="18"><Document /></el-icon>
                 <div class="ainfo">
-                  <b>{{ m.artifact.name }}.docx</b>
+                  <b>{{ m.artifact.name }}.{{ m.artifact.ext || 'docx' }}</b>
                   <span>沙箱生成 · 操作人水印 · 导出已审计</span>
                 </div>
                 <el-button size="small" type="primary" :loading="m._dl" @click="dlArt(m)">下载</el-button>
               </div>
-              <!-- 回答操作条：复制 / 转文档（新档） / 修订文档（批注原件） / 重新生成 -->
+              <!-- 回答操作条：复制 / 导出 Word·PDF（一键生成即下载） / 修订文档（批注原件） / 重新生成 -->
               <div v-if="m.role === 'assistant' && !busy" class="ops">
                 <button class="op" @click="copyMsg(m)">{{ copied === m ? '已复制 ✓' : '复制' }}</button>
-                <button class="op" :disabled="m._doc" @click="toDocMsg(m)">{{ m._doc ? '生成中…' : '转文档' }}</button>
+                <button class="op" :disabled="m._doc" @click="toDocMsg(m, 'docx')">{{ m._doc ? '生成中…' : '导出 Word' }}</button>
+                <button class="op" :disabled="m._doc" @click="toDocMsg(m, 'pdf')">{{ m._doc ? '生成中…' : '导出 PDF' }}</button>
                 <button class="op" :disabled="m._doc" @click="annoPick(m)">修订文档</button>
                 <button class="op" @click="openSkillify(m)">存为技能</button>
                 <button v-if="i >= msgs.length - 2" class="op" @click="regen">重新生成</button>
@@ -171,9 +172,9 @@
             <el-option v-for="m in models" :key="m" :value="m" :label="m" />
           </el-select>
           <el-switch v-model="thinkOn" size="small" active-text="深度思考" @change="saveThink" />
-          <label class="attach" title="上传 PDF / Word / TXT / MD 作为本轮回答的上下文">
+          <label class="attach" title="上传 PDF / Word / TXT / MD 作为本会话上下文（每轮随问提供）">
             <input type="file" accept=".pdf,.docx,.txt,.md" hidden @change="onAttach" />
-            <span class="attachchip" :class="{ on: attachId }">{{ attachName || '＋ 附件' }}</span>
+            <span class="attachchip" :class="{ on: attachId }">{{ attachName || '＋ 附件' }}<i v-if="attachId" class="arm" title="移除附件" @click.stop.prevent="clearAttach">✕</i></span>
           </label>
           <CapBtn />
           <span style="flex:1"></span>
@@ -181,7 +182,7 @@
         </div>
         <CapPanel />
         <div class="inputrow">
-          <el-input v-model="q" placeholder="继续提问（回车发送，切换助手即开新对话）" @keyup.enter="send" :disabled="busy" />
+          <el-input ref="chatInput" v-model="q" placeholder="继续提问（回车发送，切换助手即开新对话）" @keydown.enter="onEnter" :disabled="busy" />
           <el-button v-if="busy" type="danger" plain @click="stopGen">停止</el-button>
           <el-button v-else type="primary" @click="send">发送</el-button>
         </div>
@@ -242,6 +243,19 @@ const sceneName = computed(() => SCENES[scene.value]?.label || '')
 const kbSel = ref(null), skillSel = ref(null), skills = ref([]), kbOptions = ref([])
 const customAssistants = ref([])
 const attachId = ref(null), attachName = ref('')
+const heroInput = ref(null), chatInput = ref(null)
+
+/** 回车发送（IME 安全）：拼音组合中/选字回车不触发——此前组合态回车会把半截拼音直接发出 */
+function onEnter(e) {
+  if (e.isComposing || e.keyCode === 229) return
+  send()
+}
+
+/** 移除附件：不再随问提供（会话内其余轮次不受影响） */
+function clearAttach() {
+  attachId.value = null; attachName.value = ''
+  ElMessage.info('已移除附件')
+}
 const models = ref([]), modelSel = ref(''), modelsLive = ref(false)
 const thinkOn = ref(localStorage.getItem('hh_think') !== '0')
 function saveThink(v) { localStorage.setItem('hh_think', v ? '1' : '0') }
@@ -276,7 +290,7 @@ const assistantName = computed(() => scene.value.startsWith('expert_')
   ? SCENES[scene.value].label
   : customAssistant.value ? customAssistant.value.name : '')
 const asDocTip = computed(() => attachId.value
-  ? `附件《${attachName.value}》将随下一问提供`
+  ? `附件《${attachName.value}》随本会话每轮提供（✕ 移除）`
   : '内容由 AI 生成 · 请核实重要信息')
 const currentTitle = computed(() => history.value.find(h => h.id === curId.value)?.title || '新对话')
 /** 历史会话面板收缩（rail 态，本地记忆） */
@@ -346,10 +360,12 @@ async function openConv(id) {
   const d = await api('/api/chat/history/' + id)
   curId.value = id
   started.value = true
+  clearAttach()          // 切换会话：上个会话的附件不带入
   msgs.value = d.messages.map(m => ({
     id: m.id, role: m.role, text: m.content,
     artifact: m.meta?.artifact_job_id
-      ? { id: m.meta.artifact_job_id, name: m.meta.artifact_name || '产物' } : null
+      ? { id: m.meta.artifact_job_id, name: m.meta.artifact_name || '产物',
+          ext: m.meta.artifact_ext || 'docx' } : null
   }))
   await nextTick()
   logEl.value?.scrollTo({ top: 1e9 })
@@ -358,6 +374,7 @@ async function openConv(id) {
 function newChat() {
   if (busy.value) return ElMessage.warning('回答生成中，请先停止生成或等待完成')
   started.value = false; msgs.value = []; curId.value = null; q.value = ''; openCite.value = null
+  clearAttach()
 }
 /** 会话栏场景行：切场景（必要时开新对话），回命令中心 */
 function railScene(id) {
@@ -380,7 +397,7 @@ function useDoc() {
   ElMessage.info('已选「公文起草」技能，回答后可在气泡下点「转文档」出稿')
 }
 
-/** 上传附件（pdf/docx/txt/md）：作为本轮上下文，随下一问发送 */
+/** 上传附件（pdf/docx/txt/md）：作为本会话上下文，每轮随问提供（✕ 可移除） */
 async function onAttach(e) {
   const f = e.target.files?.[0]
   if (!f) return
@@ -390,22 +407,26 @@ async function onAttach(e) {
     if (r.text_chars === 0 && /\.(pdf|docx)$/i.test(r.filename)) {
       ElMessage.warning(`《${r.filename}》没有文字层（疑似扫描件），模型读不到内容：请先 OCR 或改传文字版`)
     } else {
-      ElMessage.success(`附件《${r.filename}》已上传，将随下一问提供`)
+      ElMessage.success(`附件《${r.filename}》已上传，将随本会话每轮提供`)
     }
   } catch (err) { ElMessage.error(String(err.message || err)) }
-  e.target.value = ''
+  e.target.value = ''                                  // 允许重选同名文件
+  await nextTick()
+  // 焦点从隐藏的 file input 归还聊天输入框——此前焦点滞留 file input，后续按键（含中文）全部丢失
+  if (!started.value) heroInput.value?.focus?.()
+  else chatInput.value?.focus?.()
 }
 
-/** 转文档（新档）：把该条回答渲染为带水印的 docx */
-async function toDocMsg(m) {
+/** 导出 Word / PDF（新档）：一键生成即下载（沙箱渲染 · 带操作人水印），卡片留作再次下载 */
+async function toDocMsg(m, fmt = 'docx') {
   if (!m.id) return ElMessage.warning('该回答尚未保存完成')
   m._doc = true
   try {
-    const r = await toDoc(m.id)
-    m.artifact = { id: r.id, name: r.name }
-    ElMessage.success('已生成文档（沙箱 · 带操作人水印）')
-  } catch (err) { ElMessage.error(String(err.message || err)) }
+    const r = await toDoc(m.id, null, fmt)
+    m.artifact = { id: r.id, name: r.name, ext: r.ext || fmt }
+  } catch (err) { ElMessage.error(String(err.message || err)); return }
   finally { m._doc = false }
+  await dlArt(m)   // 生成完直接触发下载，不再让用户二次点击
 }
 
 /** 修订文档：选一份 docx 原件，AI 建议追加到其副本 */
@@ -422,8 +443,8 @@ async function onAnnoFile(e) {
   try {
     const up = await uploadFile(f)
     m._doc = true
-    const r = await toDoc(m.id, up.id)
-    m.artifact = { id: r.id, name: r.name }
+    const r = await toDoc(m.id, up.id, 'docx')
+    m.artifact = { id: r.id, name: r.name, ext: r.ext || 'docx' }
     ElMessage.success(`已生成《${r.name}》修订副本（原文档未改动）`)
   } catch (err) { ElMessage.error(String(err.message || err)) }
   finally { m._doc = false; annoTarget.value = null }
@@ -453,7 +474,7 @@ async function stream(question, opts = {}) {
       else if (ev.type === 'delta') { if (!a.text) a._thinkOpen = false; a.text += ev.text }
       else if (ev.type === 'think') a.think += ev.text
       else if (ev.type === 'saved') a.id = ev.msg_id
-      else if (ev.type === 'artifact') a.artifact = { id: ev.job_id, name: ev.name }
+      else if (ev.type === 'artifact') a.artifact = { id: ev.job_id, name: ev.name, ext: ev.ext || 'docx' }
       nextTick(() => logEl.value?.scrollTo({ top: 1e9 }))
     }, {
       convId: curId.value, signal: aborter.value.signal,
@@ -467,7 +488,7 @@ async function stream(question, opts = {}) {
       think: thinkOn.value
     })
     await loadHistory()
-    if (usedFile && !opts.regen) { attachId.value = null; attachName.value = '' }  // 附件一次性使用
+    // 附件不再「一次性」：保持挂载直到用户点 ✕ 或开新会话——多轮追问同一文件（D41）
   } catch (e) {
     if (e.name !== 'AbortError') a.text += `\n\n[出错] ${e.message || e}`
   } finally {
@@ -523,7 +544,7 @@ async function copyMsg(m) {
 async function dlArt(m) {
   m._dl = true
   try {
-    await downloadArtifact(m.artifact.id, `${m.artifact.name}.docx`)
+    await downloadArtifact(m.artifact.id, `${m.artifact.name}.${m.artifact.ext || 'docx'}`)
     ElMessage.success('已下载（导出已写审计）')
   } catch (e) { ElMessage.error(String(e.message || e)) }
   finally { m._dl = false }
@@ -632,6 +653,8 @@ h1 { font-family: var(--hh-serif); font-size: 27px; font-weight: 500; letter-spa
 .attachchip { display: inline-flex; align-items: center; height: 30px; border: 1px dashed var(--hh-border); border-radius: 8px; padding: 0 12px; font-size: 12px; color: var(--hh-text2); cursor: pointer; max-width: 170px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; background: var(--hh-surface); transition: color .12s ease, border-color .12s ease, background-color .12s ease; }
 .attachchip:hover { border-color: var(--hh-primary); color: var(--hh-primary); }
 .attachchip.on { border-style: solid; border-color: var(--hh-primary); color: var(--hh-primary); background: var(--hh-primary-tint); font-weight: 500; }
+.attachchip .arm { margin-left: 7px; font-style: normal; font-size: 11px; opacity: .65; cursor: pointer; }
+.attachchip .arm:hover { opacity: 1; color: var(--el-color-danger); }
 .stoprow { display: flex; justify-content: center; }
 .stopbtn { border: 1px solid var(--hh-border); background: #fff; color: var(--hh-text2); font-size: 12px; border-radius: 999px; padding: 5px 14px; cursor: pointer; }
 .stopbtn:hover { border-color: #d92d20; color: #d92d20; }

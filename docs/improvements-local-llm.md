@@ -12,16 +12,17 @@
 # 目录：E:\hanhai\tools\local-llm\
 #   bin\llama-server.exe   ← llama.cpp b12283 win-cpu-x64
 #   model\qwen2.5-1.5b-instruct-q4_k_m.gguf
-# 启动（已验证的完整参数）：
+# 启动（已验证的完整参数；2026-11-13 起 -c 由 4096 升为 16384，见下表）：
 bin\llama-server.exe -m model\qwen2.5-1.5b-instruct-q4_k_m.gguf \
-    --host 127.0.0.1 --port 8081 -c 4096 -t 24 -np 1 --embedding --pooling last
+    --host 127.0.0.1 --port 8081 -c 16384 -t 24 -np 1 --embedding --pooling last
 ```
 
 参数说明（都是踩过坑的）：
 
 | 参数 | 原因 |
 |---|---|
-| `-np 1` | 默认 4 槽会把 4096 上下文切成每槽 1024，汉海带引用的提示词约 500-800 token，多槽易截断；单用户演示用单槽拿满上下文 |
+| `-np 1` | 默认 4 槽会把上下文切成每槽 1/4，汉海带引用的提示词约 500-800 token，多槽易截断；单用户演示用单槽拿满上下文 |
+| `-c 16384` | 原 4096 在 D40 宽检索（库级总结一次喂 ~12000 字符 ≈ 7k token）下溢出截断，导致归纳漂移、数字提取错乱（340→漏、650→550 甚至编出 750）；配合 chat.py 请求固定 `temperature: 0.2`（默认高温下 1.5B 同题数字随机漂移）双修后 local_llm 18 项连跑 3 轮全绿 |
 | `--pooling last` | Qwen 是生成模型（pooling=none），不加此参数 `/v1/embeddings` 返回 400 "Pooling type 'none' is not OAI compatible" |
 | `-t 24` | CPU 线程数 = 物理核，生成约 19 tok/s |
 
