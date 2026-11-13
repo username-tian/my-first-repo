@@ -7,40 +7,81 @@
       <el-button type="primary" @click="openCreate"><el-icon><Plus /></el-icon>新建定时任务</el-button>
     </div>
 
+    <!-- 概览统计（D56）：一眼看清规模与健康度 -->
+    <div class="stats" v-if="tasks.length">
+      <div class="stat"><b>{{ tasks.length }}</b><span>任务</span></div>
+      <div class="stat"><b>{{ runEnabled }}</b><span>运行中</span></div>
+      <div class="stat"><b>{{ totalRuns }}</b><span>累计运行</span></div>
+      <div class="stat" :class="{ bad: failRuns > 0 }"><b>{{ failRuns }}</b><span>失败</span></div>
+    </div>
+
+    <!-- 工具条：状态筛选 + 搜索（参考 AutoClaw：Tab + 搜索组合，任务量增长后仍可检索） -->
+    <div class="tools" v-if="tasks.length">
+      <div class="tabs">
+        <button v-for="t in TABS" :key="t.k" :class="{ on: tab === t.k }" @click="tab = t.k">
+          {{ t.label }}<i v-if="t.n">{{ t.n }}</i>
+        </button>
+      </div>
+      <el-input v-model="kw" placeholder="搜索任务名或提问内容" clearable :prefix-icon="Search" style="width:220px" />
+    </div>
+
     <div class="panel">
-      <el-table :data="tasks" v-loading="loading" empty-text="暂无定时任务——点右上角「新建定时任务」安排第一条">
-        <el-table-column label="任务 / 规则" min-width="200">
+      <!-- 空状态：说明用途 + 直接给行动出口（不再是一行干瘪的 empty-text） -->
+      <div v-if="!loading && !tasks.length" class="hero-empty">
+        <el-icon :size="44"><AlarmClock /></el-icon>
+        <h3>安排你的第一条定时任务</h3>
+        <p>选一个知识库、写一个问题，平台到点自动以你的身份检索作答——<br />
+          每日晨报、每周制度摘要、按小时轮巡，结果留痕可随时回看。</p>
+        <el-button type="primary" @click="openCreate"><el-icon><Plus /></el-icon>新建定时任务</el-button>
+      </div>
+      <el-table v-else :data="view" v-loading="loading">
+        <el-table-column label="任务" min-width="230">
           <template #default="{ row }">
-            <div class="tn"><b>{{ row.name }}</b></div>
-            <div class="tr">{{ row.rule_text }}</div>
+            <div class="tn">
+              <i class="dot" :class="row.enabled ? 'on' : ''"></i>
+              <b>{{ row.name }}</b>
+              <el-tag size="small" effect="plain" class="rtag">{{ ruleBadge(row.rule) }}</el-tag>
+            </div>
+            <div class="tr">{{ row.rule_text }} · {{ row.kb_name }}</div>
           </template>
         </el-table-column>
-        <el-table-column prop="query" label="提问内容" min-width="220" show-overflow-tooltip />
-        <el-table-column prop="kb_name" label="知识库" width="130" />
-        <el-table-column label="上次运行" width="180">
+        <el-table-column prop="query" label="提问内容" min-width="180" show-overflow-tooltip />
+        <el-table-column label="最近回答" min-width="200">
+          <template #default="{ row }">
+            <span v-if="row.last_answer" class="la" @click="showRuns(row)">{{ row.last_answer }}…</span>
+            <span v-else class="lt">—</span>
+          </template>
+        </el-table-column>
+        <el-table-column label="运行" width="105" align="center">
+          <template #default="{ row }">
+            <span class="rc">{{ row.runs_count || 0 }} 次</span>
+            <span class="rcs" v-if="row.runs_count">{{ row.ok_count }}/{{ row.runs_count }} 成</span>
+          </template>
+        </el-table-column>
+        <el-table-column label="上次" width="150">
           <template #default="{ row }">
             <template v-if="row.last_run">
               <el-tag v-if="row.last_status === 'ok'" size="small" type="success">成功</el-tag>
               <el-tag v-else size="small" type="danger">失败</el-tag>
-              <span class="lt">{{ row.last_run }}</span>
+              <span class="lt ml4">{{ row.last_run.slice(5) }}</span>
             </template>
             <span v-else class="lt">未运行</span>
           </template>
         </el-table-column>
-        <el-table-column label="下次运行" width="140">
+        <el-table-column label="下次" width="150">
           <template #default="{ row }">
-            <span v-if="row.enabled && row.next_run" class="nx">{{ row.next_run }}</span>
+            <span v-if="row.enabled && row.next_run" class="nx">{{ relNext(row.next_run) }}</span>
             <span v-else class="lt">已停用</span>
           </template>
         </el-table-column>
-        <el-table-column label="启用" width="70">
+        <el-table-column label="启用" width="64">
           <template #default="{ row }">
             <el-switch :model-value="row.enabled" @change="v => toggle(row, v)" />
           </template>
         </el-table-column>
-        <el-table-column label="操作" width="200" fixed="right">
+        <el-table-column label="操作" width="190" fixed="right">
           <template #default="{ row }">
-            <el-button link type="primary" size="small" @click="showRuns(row)">结果</el-button>
+            <el-button link type="primary" size="small" @click="showRuns(row)">记录</el-button>
             <el-button link size="small" :loading="row._run" @click="runNow(row)">立即运行</el-button>
             <el-button link type="danger" size="small" @click="del(row)">删除</el-button>
           </template>
@@ -84,6 +125,8 @@
         </el-form-item>
         <el-form-item label="建后启用"><el-switch v-model="form.enabled" /></el-form-item>
       </el-form>
+      <!-- 规则实时预览：选什么立刻看到「会怎么跑」，不用猜（D56） -->
+      <div class="rulepreview"><el-icon><AlarmClock /></el-icon>{{ rulePreview }}</div>
       <template #footer>
         <el-button @click="dlg = false">取消</el-button>
         <el-button type="primary" :loading="saving" @click="save">创建</el-button>
@@ -114,16 +157,62 @@
 </template>
 
 <script setup>
-import { onMounted, reactive, ref } from 'vue'
+import { computed, onMounted, reactive, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { Plus } from '@element-plus/icons-vue'
+import { AlarmClock, Plus, Search } from '@element-plus/icons-vue'
 import { api } from '../api'
 
 const WD = ['一', '二', '三', '四', '五', '六', '日']
 const tasks = ref([]), kbs = ref([]), loading = ref(false)
 const dlg = ref(false), saving = ref(false)
 const drawer = ref(false), cur = ref(null), runs = ref([]), runsLoading = ref(false)
+const tab = ref('all'), kw = ref('')
 const form = reactive({ name: '', query: '', kb_id: null, kind: 'daily', time: '08:30', weekdays: [1], hours: 6, enabled: true })
+
+/* —— 概览与筛选（D56）—— */
+const runEnabled = computed(() => tasks.value.filter(t => t.enabled).length)
+const totalRuns = computed(() => tasks.value.reduce((a, t) => a + (t.runs_count || 0), 0))
+const failRuns = computed(() => tasks.value.reduce((a, t) => a + ((t.runs_count || 0) - (t.ok_count || 0)), 0))
+const TABS = computed(() => [
+  { k: 'all', label: '全部', n: tasks.value.length },
+  { k: 'on', label: '运行中', n: runEnabled.value },
+  { k: 'off', label: '已停用', n: tasks.value.length - runEnabled.value },
+  { k: 'fail', label: '最近失败', n: tasks.value.filter(t => t.last_status && t.last_status !== 'ok').length },
+])
+const view = computed(() => {
+  const q = kw.value.trim().toLowerCase()
+  return tasks.value.filter(t =>
+    (tab.value === 'all' || (tab.value === 'on' && t.enabled) || (tab.value === 'off' && !t.enabled)
+      || (tab.value === 'fail' && t.last_status && t.last_status !== 'ok'))
+    && (!q || (t.name || '').toLowerCase().includes(q) || (t.query || '').toLowerCase().includes(q)))
+})
+
+function ruleBadge(rule) {
+  if (!rule) return ''
+  if (rule.kind === 'daily') return '每天'
+  if (rule.kind === 'weekly') return '每周' + (rule.weekdays || []).map(d => WD[d - 1]).join('')
+  return `每 ${rule.hours} 小时`
+}
+function relNext(next) {
+  if (!next) return ''
+  const t = new Date(next.replace(' ', 'T'))
+  const ms = t - new Date()
+  if (Number.isNaN(ms)) return next
+  if (ms < 0) return next.slice(5) + '（即将）'
+  const h = Math.floor(ms / 3600_000), m = Math.floor(ms % 3600_000 / 60_000)
+  const day = next.slice(5, 10)
+  if (h >= 24) return `${day} ${next.slice(11)}（约 ${Math.round(h / 24)} 天后）`
+  if (h >= 1) return `${day} ${next.slice(11)}（${h} 小时后）`
+  return `${day} ${next.slice(11)}（${m} 分钟后）`
+}
+const rulePreview = computed(() => {
+  const kb = kbs.value.find(k => k.id === form.kb_id)
+  const when = form.kind === 'daily' ? `每天 ${form.time}`
+    : form.kind === 'weekly'
+      ? `每周${form.weekdays.map(d => WD[d - 1]).join('')} ${form.time}`
+      : `每隔 ${form.hours} 小时`
+  return `将${when}在「${kb ? kb.name : '未选知识库'}」自动检索并回答${form.query.trim() ? `：「${form.query.trim().slice(0, 24)}${form.query.trim().length > 24 ? '…' : ''}」` : ''}，结果与引用留痕，站内通知你。`
+})
 
 async function load() {
   loading.value = true
@@ -167,7 +256,7 @@ async function runNow(row) {
   row._run = true
   try {
     const r = await api(`/api/sched/${row.id}/run`, { method: 'POST' })
-    if (r.ok) ElMessage.success('运行完成，点「结果」查看回答')
+    if (r.ok) ElMessage.success('运行完成，点「记录」查看回答')
     else ElMessage.error(`运行失败：${r.err}`)
     await load()
   } catch (e) { ElMessage.error(String(e.message || e)) }
@@ -197,13 +286,48 @@ onMounted(() => { load(); loadKbs() })
 .ph { display: flex; align-items: baseline; gap: 12px; margin-bottom: 16px; }
 .ph h2 { font-family: var(--hh-serif); font-size: 19px; font-weight: 600; color: var(--hh-ink); }
 .ph .d { font-size: 12.5px; color: var(--hh-text3); }
+/* 概览统计（D56） */
+.stats { display: grid; grid-template-columns: repeat(4, minmax(120px, 1fr)); gap: 12px; margin-bottom: 12px; }
+.stat { background: var(--hh-surface); border: 1px solid var(--hh-border); border-radius: 10px;
+  padding: 10px 16px; display: flex; align-items: baseline; gap: 8px; }
+.stat b { font-size: 20px; font-variant-numeric: tabular-nums; color: var(--hh-ink); }
+.stat span { font-size: 11.5px; color: var(--hh-text3); }
+.stat.bad b { color: #d92d20; }
+/* 筛选 + 搜索 */
+.tools { display: flex; align-items: center; gap: 14px; margin-bottom: 10px; }
+.tabs { display: flex; gap: 4px; }
+.tabs button { border: 0; background: none; padding: 5px 12px; font-size: 12.5px; color: var(--hh-text2);
+  cursor: pointer; border-radius: 999px; display: inline-flex; align-items: center; gap: 5px; }
+.tabs button i { font-style: normal; font-size: 10.5px; color: var(--hh-text3); }
+.tabs button.on { background: var(--hh-primary-tint); color: var(--hh-primary); font-weight: 600; }
+.tabs button.on i { color: var(--hh-primary); }
+/* 空状态（D56）：说明 + 行动出口 */
+.hero-empty { text-align: center; padding: 46px 0 40px; color: var(--hh-text3); }
+.hero-empty .el-icon { color: var(--hh-primary); opacity: .8; }
+.hero-empty h3 { font-family: var(--hh-serif); font-size: 15.5px; font-weight: 600; color: var(--hh-ink); margin: 10px 0 6px; }
+.hero-empty p { font-size: 12.5px; line-height: 1.9; margin-bottom: 14px; }
 .panel { background: var(--hh-surface); border: 1px solid var(--hh-border); border-radius: 12px;
   box-shadow: var(--hh-shadow-sm); padding: 6px 6px 2px; }
+.tn { display: flex; align-items: center; gap: 7px; }
 .tn b { font-size: 13px; color: var(--hh-ink); }
+.dot { width: 7px; height: 7px; border-radius: 999px; background: var(--hh-text3); flex: none; opacity: .5; }
+.dot.on { background: #12b76a; opacity: 1; }
+.rtag { flex: none; }
 .tr { font-size: 11.5px; color: var(--hh-text3); margin-top: 2px; }
 .lt { font-size: 12px; color: var(--hh-text3); }
+.ml4 { margin-left: 4px; }
 .nx { font-size: 12.5px; font-variant-numeric: tabular-nums; color: var(--hh-text); }
+.la { font-size: 12px; color: var(--hh-text2); cursor: pointer; display: -webkit-box;
+  -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.la:hover { color: var(--hh-primary); }
+.rc { font-size: 12.5px; font-variant-numeric: tabular-nums; color: var(--hh-text); }
+.rcs { font-size: 10.5px; color: var(--hh-text3); margin-left: 4px; }
 .optag { float: right; font-size: 10.5px; color: var(--hh-text3); }
+/* 规则实时预览 */
+.rulepreview { margin-top: 6px; border: 1px dashed var(--hh-border-strong); border-radius: 9px;
+  background: var(--hh-raised); padding: 9px 12px; font-size: 12px; line-height: 1.7; color: var(--hh-text2);
+  display: flex; gap: 8px; align-items: flex-start; }
+.rulepreview .el-icon { color: var(--hh-primary); flex: none; margin-top: 2px; }
 .runs { display: flex; flex-direction: column; gap: 14px; }
 .run { border: 1px solid var(--hh-border); border-radius: 10px; padding: 10px 12px; background: var(--hh-surface); }
 .run.fail { border-left: 3px solid var(--el-color-danger, #d92d20); }

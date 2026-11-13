@@ -11,7 +11,7 @@ import datetime as dt
 import httpx
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
-from sqlalchemy import delete, select
+from sqlalchemy import case, delete, func, select
 
 from .. import config as cfg
 from ..audit import write
@@ -205,12 +205,32 @@ def _task_out(t: SchedTask, kb_name: str = "") -> dict:
 @router.get("/sched")
 async def list_tasks(u=Depends(current_user)):
     async with async_session() as s:
-        from ..db import KbSpace
+        from ..db import KbSpace, SchedRun
         tasks = (await s.execute(
             select(SchedTask).where(SchedTask.username == u.username)
             .order_by(SchedTask.id.desc()))).scalars().all()
         names = {k.id: k.name for k in (await s.execute(select(KbSpace))).scalars()}
-        return [_task_out(t, names.get(t.kb_id, f"#{t.kb_id}")) for t in tasks]
+        # D56：一次聚合带出每任务运行次数与最近回答摘要（免前端逐任务拉记录）
+        stat = {r.task_id: (r.n, r.ok_n) for r in (await s.execute(
+            select(SchedRun.task_id.label("task_id"),
+                   func.count().label("n"),
+                   func.sum(case((SchedRun.ok == True, 1), else_=0)).label("ok_n"))  # noqa: E712
+            .group_by(SchedRun.task_id))).all()}
+        last = {r.task_id: (r.ts, r.answer) for r in (await s.execute(
+            select(SchedRun.task_id.label("task_id"), SchedRun.ts.label("ts"),
+                   SchedRun.answer.label("answer"))
+            .where(SchedRun.id.in_(select(func.max(SchedRun.id)).group_by(SchedRun.task_id))))
+        ).all()}
+        out = []
+        for t in tasks:
+            d = _task_out(t, names.get(t.kb_id, f"#{t.kb_id}"))
+            n, ok_n = stat.get(t.id, (0, 0))
+            d["runs_count"] = n
+            d["ok_count"] = ok_n
+            lts, lans = last.get(t.id, ("", ""))
+            d["last_answer"] = (lans or "")[:80]
+            out.append(d)
+        return out
 
 
 @router.post("/sched")
