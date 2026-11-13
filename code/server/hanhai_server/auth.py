@@ -29,7 +29,7 @@ def _thash(token: str) -> str:
     return hashlib.sha256(token.encode()).hexdigest()
 
 
-async def login(username: str, password: str) -> dict:
+async def login(username: str, password: str, ip: str = "", ua: str = "") -> dict:
     from .security import (check_lock, clear_fail, hash_pwd, record_fail,
                            verify_pwd)
     await check_lock(username)
@@ -94,7 +94,12 @@ async def login(username: str, password: str) -> dict:
                 await write(s, u.username, "session_kick", username,
                             {"kicked": kicked, "max": mx, "reason": "并发上限，挤掉最旧会话"})
         await s.commit()
-        return {"token": token, "user": user_info(u)}
+        # D57：登录入审计链（含来源 IP/UA——审计员核对登录地点的依据；此前从未入链）
+        from .audit import write
+        async with async_session() as s2:
+            await write(s2, u.username, "login", u.display_name or username,
+                        {"ip": ip or "-", "ua": (ua or "")[:60], "kicked": kicked})
+        return {"token": token, "user": user_info(u), "kicked": kicked}
 
 
 def user_info(u: User) -> dict:

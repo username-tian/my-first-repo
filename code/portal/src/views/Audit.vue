@@ -28,6 +28,16 @@
           </template>
         </el-table-column>
         <el-table-column prop="object" label="对象" min-width="180" />
+        <el-table-column label="详情" min-width="170">
+          <template #default="{ row }">
+            <span v-if="row.detail?.ip" class="ip"
+                  title="登录来源（IP · 浏览器标识 · 顶替旧会话数）">
+              {{ row.detail.ip }}<template v-if="row.detail.kicked"> · 顶替 {{ row.detail.kicked }}</template>
+            </span>
+            <span v-else-if="row.detail && Object.keys(row.detail).length" class="dt">{{ detailText(row.detail) }}</span>
+            <span v-else class="dim">—</span>
+          </template>
+        </el-table-column>
         <el-table-column prop="hash" label="哈希" width="130" />
       </el-table>
     </div>
@@ -55,6 +65,12 @@ function qs() {
 async function loadLogs() { logs.value = await api('/api/audit/logs' + qs()) }
 async function verify() { verifyResult.value = await api('/api/audit/verify') }
 
+/** 详情摘要（D57）：登录行显示来源 IP；其他动作显示 detail 关键字段 */
+function detailText(d) {
+  return Object.entries(d).filter(([, v]) => v !== null && v !== '')
+    .map(([k, v]) => `${k}=${String(v).slice(0, 24)}`).join(' · ').slice(0, 60)
+}
+
 /** 导出 CSV（当前筛选条件；导出动作本身写入审计链） */
 async function exportCsv() {
   exporting.value = true
@@ -79,4 +95,7 @@ onMounted(loadLogs)
 .sub { font-size: 12px; color: var(--hh-text3); font-weight: 400; margin-left: 10px; }
 .toolbar { display: flex; align-items: center; gap: 8px; margin-bottom: 12px; flex-wrap: wrap; }
 .panel { background: var(--hh-surface); border: 1px solid var(--hh-border); border-radius: 12px; padding: 16px 18px; }
+.ip { font-size: 12px; font-variant-numeric: tabular-nums; color: var(--hh-primary); font-weight: 500; }
+.dt { font-size: 11.5px; color: var(--hh-text3); }
+.dim { color: var(--hh-text3); }
 </style>

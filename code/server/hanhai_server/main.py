@@ -3,7 +3,7 @@ import asyncio
 import os
 from contextlib import asynccontextmanager
 
-from fastapi import Depends, FastAPI
+from fastapi import Depends, FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 
 from .auth import login as do_login
@@ -104,9 +104,12 @@ async def healthz():
 
 
 @app.post("/api/auth/login")
-async def login(form: dict):
+async def login(form: dict, request: Request):
+    # D57：登录来源（IP/UA）随审计入链——审计员核对登录地点的依据
     return await do_login(form.get("username", ""),
-                          form.get("password", ""))
+                          form.get("password", ""),
+                          ip=(request.client.host if request.client else ""),
+                          ua=request.headers.get("user-agent", ""))
 
 
 @app.get("/api/me")

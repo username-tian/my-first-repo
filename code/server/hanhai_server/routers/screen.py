@@ -22,6 +22,7 @@ _ACT = {
     "chat_doc": "对话转文档", "kb_doc_add": "文档入库",
     "kb_doc_toggle": "启停文档", "kb_doc_test": "检索调试",
     "sec_artifact_inspect": "保密监督", "llm_set": "模型配置", "backup": "数据备份",
+    "session_kick": "顶号下线", "auto_disable": "停用(不活跃)", "session_policy": "会话策略",
     "audit_query": "审计检索", "kb_test": "检索调试", "kb_export": "库导出",
     "agent_add": "建助手", "skill_use": "技能调用",
     "retrieval": "检索调用", "codelab_run": "代码运行", "codelab_ai": "AI 助手",

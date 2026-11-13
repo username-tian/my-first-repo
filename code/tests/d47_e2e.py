@@ -86,8 +86,8 @@ def main():
 
     # ========== S 会话与账号策略（D47b） ==========
     st, pol = call("GET", "/api/session/policy", t=tsec)
-    check("S1 sec 读策略 200（默认上限3/不活跃关）",
-          st == 200 and pol.get("max_sessions") == 3 and pol.get("inactive_days") == 0 and pol.get("active_sessions", 0) >= 1, pol)
+    check("S1 sec 读策略 200（D57 默认单点在线=1/不活跃关）",
+          st == 200 and pol.get("max_sessions") == 1 and pol.get("inactive_days") == 0 and pol.get("active_sessions", 0) >= 1, pol)
     st, r = call("GET", "/api/session/policy", t=tz)
     check("S2 业务账号读策略 403", st == 403, st)
     check("S3a 非法上限 400", call("POST", "/api/session/policy", {"max_sessions": 99, "inactive_days": 0}, t=tsec)[0] == 400)
@@ -102,8 +102,8 @@ def main():
     st3, _ = call("GET", "/api/chat/history", t=t3)
     check("S5 超限最旧会话被顶替（t1 → 401）", st1 == 401, st1)
     check("S6 最新会话可用（t3 → 200）", st3 == 200, st3)
-    # 恢复上限 3；被顶替的 t2 也应已失效，重新登录即恢复
-    call("POST", "/api/session/policy", {"max_sessions": 3, "inactive_days": 0}, t=tsec)
+    # 恢复上限 1（D57 新默认：单点在线互斥）；被顶替的 t2 也应已失效，重新登录即恢复
+    call("POST", "/api/session/policy", {"max_sessions": 1, "inactive_days": 0}, t=tsec)
     tz = login("zhang")
     check("S7 恢复上限后重新登录可用", call("GET", "/api/chat/history", t=tz)[0] == 200)
 

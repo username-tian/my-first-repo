@@ -152,8 +152,10 @@ EMBED_DIM = 2048  # 演示用伪向量（滑窗词袋）维度：256 时哈希�
 
 # 会话与账号策略（D47b）：保密管理员可调，启动从 Settings 恢复。
 # max_sessions：单账号并发登录会话上限（超出挤掉最旧并审计；0=不限制）
+# D57 默认 1＝同账号单点在线互斥（新登录顶掉旧设备）——涉密基线：防账号共用无从察觉；
+# 可用性优先的场景由保密管理员在「用户管理 → 会话策略」放宽到 2-10
 # inactive_days：连续未活跃自动停用天数（0=关闭——演示/交付默认关，避免误伤）
-SESSION_POLICY: dict = {"max_sessions": 3, "inactive_days": 0}
+SESSION_POLICY: dict = {"max_sessions": 1, "inactive_days": 0}
 
 # 是否写入种子演示数据（离线交付/生产置 0，且不再无条件 DROP 业务表）
 SEED = os.environ.get("HANHAI_SEED", "1") == "1"
