@@ -126,7 +126,7 @@ onMounted(load)
 .sub { font-size: 12px; color: var(--hh-text3); font-weight: 400; margin-left: 10px; }
 .toolbar { display: flex; align-items: center; gap: 10px; margin-bottom: 12px; }
 .hint { font-size: 11.5px; color: var(--hh-text3); }
-.panel { background: var(--hh-surface); border: 1px solid var(--hh-border); border-radius: 12px; padding: 16px 18px; margin-bottom: 14px; }
+.panel { background: var(--hh-surface); border: 1px solid var(--hh-border); border-radius: 9px; padding: 16px 18px; margin-bottom: 14px; }
 .panel h3 { font-size: 14px; font-weight: 600; margin-bottom: 10px; }
 .phd { margin-bottom: 10px; }
 .colhd { display: flex; align-items: center; justify-content: center; gap: 6px; }

@@ -76,13 +76,13 @@ onMounted(async () => {
 <style scoped>
 .ph { font-size: 18px; font-weight: 600; margin-bottom: 16px; }
 .cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 14px; }
-.card { background: var(--hh-surface); border: 1px solid var(--hh-border); border-radius: 12px; padding: 14px 16px; }
+.card { background: var(--hh-surface); border: 1px solid var(--hh-border); border-radius: 9px; padding: 14px 16px; }
 .card.link { cursor: pointer; transition: border-color .12s ease; }
 .card.link:hover { border-color: var(--hh-primary); }
 .lb { font-size: 12px; color: var(--hh-text2); }
 .v { font-size: 24px; font-weight: 600; margin: 2px 0; letter-spacing: -.02em; font-variant-numeric: tabular-nums; }
 .z { font-size: 11.5px; color: var(--hh-text3); }
-.panel { background: var(--hh-surface); border: 1px solid var(--hh-border); border-radius: 12px; padding: 16px 18px; }
+.panel { background: var(--hh-surface); border: 1px solid var(--hh-border); border-radius: 9px; padding: 16px 18px; }
 .panel h3 { font-size: 14px; font-weight: 600; margin-bottom: 12px; }
 .duo { display: grid; grid-template-columns: minmax(0, 2.2fr) minmax(260px, 1fr); gap: 14px; margin-top: 14px; align-items: start; }
 @media (max-width: 980px) { .duo { grid-template-columns: 1fr; } }

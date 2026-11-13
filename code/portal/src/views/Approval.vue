@@ -81,7 +81,7 @@ onMounted(load)
 .sub { font-size: 12px; color: var(--hh-text3); font-weight: 400; margin-left: 10px; }
 .empty { font-size: 12.5px; color: var(--hh-text3); text-align: center; padding: 30px 0; line-height: 2; }
 .sub2 { font-size: 11.5px; opacity: .85; }
-.scope { background: var(--hh-surface); border: 1px solid var(--hh-border); border-radius: 12px; padding: 12px 16px; margin-bottom: 14px; }
+.scope { background: var(--hh-surface); border: 1px solid var(--hh-border); border-radius: 9px; padding: 12px 16px; margin-bottom: 14px; }
 .sc-hd { font-size: 12.5px; font-weight: 600; color: var(--hh-ink); margin-bottom: 6px; }
 .sc-row { display: flex; gap: 10px; font-size: 12px; color: var(--hh-text2); line-height: 1.9; align-items: baseline; }
 .sc-row b { color: var(--hh-ink); font-weight: 600; }

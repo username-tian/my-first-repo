@@ -306,7 +306,7 @@ onMounted(() => { load(); loadKbs() })
 .hero-empty .el-icon { color: var(--hh-primary); opacity: .8; }
 .hero-empty h3 { font-family: var(--hh-serif); font-size: 15.5px; font-weight: 600; color: var(--hh-ink); margin: 10px 0 6px; }
 .hero-empty p { font-size: 12.5px; line-height: 1.9; margin-bottom: 14px; }
-.panel { background: var(--hh-surface); border: 1px solid var(--hh-border); border-radius: 12px;
+.panel { background: var(--hh-surface); border: 1px solid var(--hh-border); border-radius: 9px;
   box-shadow: var(--hh-shadow-sm); padding: 6px 6px 2px; }
 .tn { display: flex; align-items: center; gap: 7px; }
 .tn b { font-size: 13px; color: var(--hh-ink); }

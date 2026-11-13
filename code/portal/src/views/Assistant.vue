@@ -339,7 +339,7 @@ onMounted(() => { load(); loadBuiltin() })
 .tabs button.on { color: var(--hh-primary); font-weight: 600; border-bottom-color: var(--hh-primary); }
 .sec { font-size: 13px; font-weight: 600; color: var(--hh-text2); margin: 14px 0 10px; }
 .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(250px, 1fr)); gap: 12px; }
-.card { background: var(--hh-surface); border: 1px solid var(--hh-border); border-radius: 12px; padding: 13px 14px; }
+.card { background: var(--hh-surface); border: 1px solid var(--hh-border); border-radius: 9px; padding: 13px 14px; }
 .card.builtin { background: var(--hh-side); }
 .nm { font-size: 13.5px; font-weight: 600; display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
 .d { font-size: 12px; color: var(--hh-text3); margin-top: 4px; min-height: 18px; }

@@ -292,7 +292,7 @@ onMounted(async () => {
 .ph h2 { font-family: var(--hh-serif); font-size: 19px; font-weight: 600; color: var(--hh-ink); }
 .ph .d { font-size: 12.5px; color: var(--hh-text3); }
 .cl-grid { flex: 1; min-height: 0; display: grid; grid-template-columns: 1.35fr 1fr; gap: 14px; }
-.panel { background: var(--hh-surface); border: 1px solid var(--hh-border); border-radius: 12px;
+.panel { background: var(--hh-surface); border: 1px solid var(--hh-border); border-radius: 9px;
   box-shadow: var(--hh-shadow-sm); padding: 12px 14px; display: flex; flex-direction: column; min-height: 0; }
 .editor-panel { overflow: hidden; }
 .toolbar { display: flex; align-items: center; gap: 8px; margin-bottom: 10px; flex-wrap: wrap; }

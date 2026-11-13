@@ -371,7 +371,7 @@ h1 { font-size: 23px; font-weight: 600; letter-spacing: .14em; margin: 0;
 .grid { position: relative; flex: 1; min-height: 600px; display: grid; grid-template-columns: 1fr 1.15fr 1fr;
   gap: 14px; padding: 12px 28px 16px; }   /* min-height：视口 ≥~835px 一屏装下；更矮则整页滚动，面板不再被裁切 */
 .col { display: flex; flex-direction: column; gap: 14px; min-height: 0; }
-.panel { position: relative; flex: 1; min-height: 0; border: 1px solid rgba(90, 150, 255, .2); border-radius: 12px;
+.panel { position: relative; flex: 1; min-height: 0; border: 1px solid rgba(90, 150, 255, .2); border-radius: 9px;
   background: linear-gradient(180deg, rgba(16, 28, 62, .66), rgba(8, 14, 34, .72));
   box-shadow: inset 0 0 34px rgba(30, 80, 180, .08); padding: 12px 15px 10px; overflow: hidden; }
 .panel::before, .panel::after { content: ''; position: absolute; width: 14px; height: 14px; pointer-events: none; }

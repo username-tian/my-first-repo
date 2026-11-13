@@ -94,7 +94,7 @@ onMounted(loadLogs)
 .ph { font-size: 18px; font-weight: 600; margin-bottom: 16px; }
 .sub { font-size: 12px; color: var(--hh-text3); font-weight: 400; margin-left: 10px; }
 .toolbar { display: flex; align-items: center; gap: 8px; margin-bottom: 12px; flex-wrap: wrap; }
-.panel { background: var(--hh-surface); border: 1px solid var(--hh-border); border-radius: 12px; padding: 16px 18px; }
+.panel { background: var(--hh-surface); border: 1px solid var(--hh-border); border-radius: 9px; padding: 16px 18px; }
 .ip { font-size: 12px; font-variant-numeric: tabular-nums; color: var(--hh-primary); font-weight: 500; }
 .dt { font-size: 11.5px; color: var(--hh-text3); }
 .dim { color: var(--hh-text3); }

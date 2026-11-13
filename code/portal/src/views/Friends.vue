@@ -195,7 +195,7 @@ onMounted(() => { load(); loadTeams() })
 .ph { font-size: 18px; font-weight: 600; margin-bottom: 16px; }
 .sub { font-size: 12px; color: var(--hh-text3); font-weight: 400; margin-left: 10px; }
 .cols { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 14px; align-items: start; }
-.card { background: var(--hh-surface); border: 1px solid var(--hh-border); border-radius: 12px; padding: 14px 16px; }
+.card { background: var(--hh-surface); border: 1px solid var(--hh-border); border-radius: 9px; padding: 14px 16px; }
 .card h3 { font-size: 13.5px; font-weight: 600; margin-bottom: 10px; }
 .srow { display: flex; gap: 8px; margin-bottom: 10px; }
 .results, .flist { display: grid; gap: 6px; }
@@ -205,7 +205,7 @@ onMounted(() => { load(); loadTeams() })
 .uinfo b { display: block; font-size: 13px; }
 .uinfo span { font-size: 11px; color: var(--hh-text3); }
 .empty { font-size: 12px; color: var(--hh-text3); text-align: center; padding: 14px 0; }
-.tcard { background: var(--hh-surface); border: 1px solid var(--hh-border); border-radius: 12px; padding: 14px 16px; margin-bottom: 14px; }
+.tcard { background: var(--hh-surface); border: 1px solid var(--hh-border); border-radius: 9px; padding: 14px 16px; margin-bottom: 14px; }
 .tcard h3 { font-size: 13.5px; font-weight: 600; margin-bottom: 10px; }
 .trow2 { display: flex; align-items: flex-start; gap: 14px; padding: 6px 0; border-top: 1px dashed var(--hh-border); }
 .trow2:first-of-type { border-top: 0; }

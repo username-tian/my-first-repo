@@ -293,7 +293,7 @@ onMounted(() => {
 .fhint { font-size: 11.5px; color: var(--hh-text3); margin: 4px 0 0 76px; }
 .empty { font-size: 12.5px; color: var(--hh-text3); text-align: center; padding: 30px 0; }
 .hby { font-size: 11px; color: var(--hh-text3); }
-.panel.policy { background: var(--hh-surface); border: 1px solid var(--hh-border); border-radius: 12px; padding: 20px 22px 14px; max-width: 720px; }
+.panel.policy { background: var(--hh-surface); border: 1px solid var(--hh-border); border-radius: 9px; padding: 20px 22px 14px; max-width: 720px; }
 .phint { font-size: 11.5px; color: var(--hh-text3); margin-left: 12px; }
 .pfoot { display: flex; align-items: center; justify-content: space-between; border-top: 1px solid var(--hh-border); padding-top: 12px; margin-top: 4px; }
 .pstat { font-size: 12px; color: var(--hh-text2); }

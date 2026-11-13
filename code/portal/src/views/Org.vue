@@ -196,7 +196,7 @@ onMounted(load)
 .ph { font-size: 18px; font-weight: 600; margin-bottom: 16px; overflow: hidden; }
 .sub { font-size: 12px; color: var(--hh-text3); font-weight: 400; margin-left: 10px; }
 .teams { display: grid; grid-template-columns: repeat(auto-fit, minmax(330px, 1fr)); gap: 14px; }
-.team { background: var(--hh-surface); border: 1px solid var(--hh-border); border-radius: 12px; padding: 14px 16px; }
+.team { background: var(--hh-surface); border: 1px solid var(--hh-border); border-radius: 9px; padding: 14px 16px; }
 .hd { display: flex; align-items: center; gap: 8px; font-size: 14px; }
 .hd .ops { margin-left: auto; }
 .mt { font-size: 12px; color: var(--hh-text3); margin: 4px 0 8px; }

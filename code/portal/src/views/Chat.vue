@@ -49,10 +49,10 @@
     <!-- 主区：命令中心空态 / 对话态 -->
     <section class="main-area">
       <div v-if="!started" class="hero-wrap">
-        <h1>瀚海明微，我帮你</h1>
-        <div class="sub">完全离线 · 引用溯源 · 团队授权</div>
+        <h1>瀚海明微</h1>
+        <div class="sub">内网智能问答与公文起草 · 回答附出处 · 按授权与密级过滤</div>
         <div class="chips" v-if="chipsList.length">
-          <span class="clabel">试试<span v-if="sceneName"> · {{ sceneName }}</span></span>
+          <span class="clabel">常用提问</span>
           <button v-for="c in chipsList" :key="c" @click="q = c">{{ c }}</button>
         </div>
         <div class="ask">
@@ -91,9 +91,9 @@
           <CapPanel />
         </div>
         <div class="gallery">
-          <div class="gcard" @click="q = '差旅住宿标准是多少'; send()"><b>制度问答</b><span>差旅标准、会议费定额即问即答</span></div>
-          <div class="gcard" @click="q = '外聘专家住宿怎么报销'; send()"><b>外聘专家</b><span>接待、报销参照依据</span></div>
-          <div class="gcard" @click="useDoc"><b>公文起草</b><span>选「公文起草」技能 + 转文档，一键出稿</span></div>
+          <div class="gcard" @click="q = '差旅住宿标准是多少'; send()"><b>制度问答</b><span>就制度条款提问，回答逐条附出处</span></div>
+          <div class="gcard" @click="q = '外聘专家住宿怎么报销'; send()"><b>外聘专家</b><span>接待与报销的政策依据检索</span></div>
+          <div class="gcard" @click="useDoc"><b>公文起草</b><span>起草通知与报告，可导出 Word</span></div>
         </div>
         <div class="foot">内容由 AI 生成，请核实重要信息 · 检索范围：您被授权的知识库</div>
       </div>
@@ -188,7 +188,7 @@
         </div>
         <CapPanel />
         <div class="inputrow">
-          <el-input ref="chatInput" v-model="q" placeholder="继续提问（回车发送，切换助手即开新对话）" @keydown.enter="onEnter" :disabled="busy" />
+          <el-input ref="chatInput" v-model="q" placeholder="继续提问（回车发送）" @keydown.enter="onEnter" :disabled="busy" />
           <el-button v-if="busy" type="danger" plain @click="stopGen">停止</el-button>
           <el-button v-else type="primary" @click="send">发送</el-button>
         </div>
@@ -294,7 +294,7 @@ const chipsList = computed(() => {
     ? [...base, '总结这个知识库的主要内容', '根据知识库起草一份制度摘要文档'] : base
 })
 const inputPh = computed(() => SCENES[scene.value]?.ph
-  || (customAssistant.value ? `向${customAssistant.value.name}提问…` : '今天帮你做些什么？'))
+  || (customAssistant.value ? `向${customAssistant.value.name}提问…` : '请输入问题或任务'))
 const assistantName = computed(() => scene.value.startsWith('expert_')
   ? SCENES[scene.value].label
   : customAssistant.value ? customAssistant.value.name : '')
@@ -591,7 +591,7 @@ onMounted(async () => {
 </script>
 <style scoped>
 .chat-page { display: grid; grid-template-columns: auto 1fr; gap: 14px; height: calc(100vh - 40px); }
-.convs { width: 216px; background: var(--hh-surface); border: 1px solid var(--hh-border); border-radius: 12px; display: flex; flex-direction: column; min-height: 0; overflow: hidden; box-shadow: var(--hh-shadow-sm); transition: width .18s ease; }
+.convs { width: 216px; background: var(--hh-surface); border: 1px solid var(--hh-border); border-radius: 9px; display: flex; flex-direction: column; min-height: 0; overflow: hidden; box-shadow: var(--hh-shadow-sm); transition: width .18s ease; }
 .convs.collapsed { width: 52px; }
 .side-hd { flex: none; padding: 13px 12px 7px; font-size: 11px; font-weight: 600; letter-spacing: .06em; color: var(--hh-text3); display: flex; align-items: center; justify-content: space-between; gap: 6px; }
 .convs.collapsed .side-hd { justify-content: center; padding: 13px 0 7px; }
@@ -616,8 +616,8 @@ onMounted(async () => {
 .empty { font-size: 12px; color: var(--hh-text3); text-align: center; padding: 20px 0; }
 .main-area { min-width: 0; min-height: 0; overflow-y: auto; }
 .hero-wrap { max-width: 780px; margin: 22px auto 0; text-align: center; padding: 0 8px; }
-h1 { font-family: var(--hh-serif); font-size: 27px; font-weight: 500; letter-spacing: .03em; color: var(--hh-ink); }
-.sub { font-size: 12.5px; color: var(--hh-text2); margin: 7px 0 20px; }
+h1 { font-family: var(--hh-serif); font-size: 22px; font-weight: 600; letter-spacing: .06em; color: var(--hh-ink); }
+.sub { font-size: 12px; color: var(--hh-text3); margin: 6px 0 18px; }
 .segrow { display: flex; justify-content: center; margin-bottom: 14px; }
 .seg { display: inline-flex; gap: 2px; background: var(--hh-raised); border-radius: 10px; padding: 3px; flex-wrap: wrap; justify-content: center; max-width: 100%; }
 .seg button { height: 30px; border: 0; background: transparent; border-radius: 8px; padding: 0 14px; font-size: 12.5px; color: var(--hh-text2); cursor: pointer; transition: color .12s ease, border-color .12s ease, background-color .12s ease; white-space: nowrap; }
@@ -627,7 +627,7 @@ h1 { font-family: var(--hh-serif); font-size: 27px; font-weight: 500; letter-spa
 .clabel { font-size: 11.5px; color: var(--hh-text3); margin-right: 2px; }
 .chips button { height: 30px; border: 1px solid var(--hh-border); background: var(--hh-surface); border-radius: 8px; padding: 0 13px; font-size: 12px; color: var(--hh-text2); cursor: pointer; transition: color .12s ease, border-color .12s ease, background-color .12s ease; }
 .chips button:hover { color: var(--hh-primary); border-color: var(--hh-primary); }
-.ask { background: var(--hh-surface); border: 1px solid var(--hh-border); border-radius: 14px; box-shadow: 0 1px 2px rgba(16,24,40,.04), 0 6px 20px rgba(16,24,40,.06); padding: 14px 16px 12px; text-align: left; transition: border-color .15s ease, box-shadow .15s ease; }
+.ask { background: var(--hh-surface); border: 1px solid var(--hh-border); border-radius: 10px; box-shadow: 0 1px 2px rgba(16,24,40,.04), 0 6px 20px rgba(16,24,40,.06); padding: 14px 16px 12px; text-align: left; transition: border-color .15s ease, box-shadow .15s ease; }
 .ask:focus-within { border-color: rgba(var(--hh-primary-rgb),.45); box-shadow: 0 0 0 3px rgba(var(--hh-primary-rgb),.08), 0 6px 20px rgba(16,24,40,.06); }
 .ask input { width: 100%; border: 0; outline: none; font: inherit; font-size: 14px; padding: 10px 2px 8px; }
 .askrow { display: flex; align-items: center; gap: 8px; margin-top: 8px; border-top: 1px solid var(--hh-border); padding-top: 10px; flex-wrap: wrap; }
@@ -643,12 +643,12 @@ h1 { font-family: var(--hh-serif); font-size: 27px; font-weight: 500; letter-spa
 .clstag { display: inline-flex; align-items: center; gap: 6px; height: 30px; padding: 0 11px; border: 1px solid var(--hh-border); border-radius: 8px; font-size: 11.5px; color: var(--hh-text2); flex: none; background: var(--hh-surface); }
 .clstag i { width: 6px; height: 6px; border-radius: 999px; background: var(--hh-primary); opacity: .75; }
 .gallery { display: grid; grid-template-columns: repeat(auto-fit, minmax(168px, 1fr)); gap: 12px; margin-top: 20px; }
-.gcard { background: var(--hh-surface); border: 1px solid var(--hh-border); border-radius: 12px; padding: 13px 14px; text-align: left; cursor: pointer; transition: color .12s ease, border-color .12s ease, background-color .12s ease; }
+.gcard { background: var(--hh-surface); border: 1px solid var(--hh-border); border-radius: 9px; padding: 13px 14px; text-align: left; cursor: pointer; transition: color .12s ease, border-color .12s ease, background-color .12s ease; }
 .gcard:hover { border-color: var(--hh-primary); }
 .gcard b { display: block; font-family: var(--hh-serif); font-size: 13.5px; font-weight: 500; color: var(--hh-ink); margin-bottom: 4px; }
 .gcard span { font-size: 11.5px; color: var(--hh-text2); line-height: 1.5; display: block; }
 .foot { font-size: 11px; color: var(--hh-text3); margin-top: 24px; }
-.chatbox { background: var(--hh-surface); border: 1px solid var(--hh-border); border-radius: 12px; display: flex; flex-direction: column; height: 100%; min-height: 0; }
+.chatbox { background: var(--hh-surface); border: 1px solid var(--hh-border); border-radius: 9px; display: flex; flex-direction: column; height: 100%; min-height: 0; }
 .hd { flex: none; display: flex; align-items: center; gap: 10px; padding: 10px 14px; border-bottom: 1px solid var(--hh-border); min-height: 48px; }
 .hd b { font-size: 13.5px; color: var(--hh-ink); }
 .schip { height: 22px; line-height: 20px; padding: 0 9px; border-radius: 999px; background: var(--hh-primary-tint); color: var(--hh-primary); font-size: 11px; font-weight: 600; flex: none; }
@@ -656,7 +656,7 @@ h1 { font-family: var(--hh-serif); font-size: 27px; font-weight: 500; letter-spa
 .log { flex: 1; overflow-y: auto; min-height: 0; padding: 16px; display: flex; flex-direction: column; gap: 14px; }
 .msg { display: flex; }
 .msg.user { justify-content: flex-end; }
-.bubble { max-width: 82%; padding: 10px 14px; border-radius: 12px; font-size: 13.5px; }
+.bubble { max-width: 82%; padding: 10px 14px; border-radius: 9px; font-size: 13.5px; }
 .msg.user .bubble { background: var(--hh-primary); color: #fff; border-bottom-right-radius: 4px; }
 .msg.assistant .bubble { background: var(--hh-bubble); border: 1px solid var(--hh-border); border-bottom-left-radius: 4px; }
 .cites { margin-top: 10px; display: grid; gap: 6px; }

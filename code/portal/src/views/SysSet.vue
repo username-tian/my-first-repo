@@ -522,13 +522,13 @@ async function testLlm() {
 .tabs button { border: 0; background: none; padding: 8px 2px 10px; margin-bottom: -1px; font-size: 13.5px; font-weight: 500; color: var(--hh-text2); cursor: pointer; border-bottom: 2px solid transparent; }
 .tabs button.on { color: var(--hh-primary); font-weight: 600; border-bottom-color: var(--hh-primary); }
 .cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 14px; }
-.card { background: var(--hh-surface); border: 1px solid var(--hh-border); border-radius: 12px; padding: 14px 16px; border-left: 3px solid var(--hh-border); }
+.card { background: var(--hh-surface); border: 1px solid var(--hh-border); border-radius: 9px; padding: 14px 16px; border-left: 3px solid var(--hh-border); }
 .card.ok { border-left-color: #30a46c; }
 .card.warn { border-left-color: #d97706; }
 .lb { font-size: 12px; color: var(--hh-text2); }
 .v { font-size: 16px; font-weight: 600; margin: 2px 0; }
 .z { font-size: 11.5px; color: var(--hh-text3); word-break: break-all; }
-.panel { background: var(--hh-surface); border: 1px solid var(--hh-border); border-radius: 12px; padding: 16px 18px; margin-top: 14px; }
+.panel { background: var(--hh-surface); border: 1px solid var(--hh-border); border-radius: 9px; padding: 16px 18px; margin-top: 14px; }
 .panel:first-of-type { margin-top: 0; }
 .panel h3 { font-size: 14px; font-weight: 600; margin-bottom: 10px; }
 .phd { display: flex; align-items: center; gap: 10px; margin-bottom: 14px; }

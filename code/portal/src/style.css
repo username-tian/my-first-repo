@@ -139,9 +139,9 @@ button:focus-visible, a:focus-visible {
 }
 .el-table th.el-table__cell { font-weight: 500; }
 /* 弹层与输入统一圆角 */
-.el-dialog { border-radius: 14px; }
-.el-message-box { border-radius: 12px; }
-.el-drawer { border-radius: 14px 0 0 14px; }
+.el-dialog { border-radius: 10px; }
+.el-message-box { border-radius: 9px; }
+.el-drawer { border-radius: 10px 0 0 14px; }
 .el-input__wrapper, .el-select__wrapper, .el-textarea__inner { border-radius: 8px; }
 .el-radio-group .el-radio-button__inner { font-weight: 500; }
 /* 全局细滚动条（令牌化：黑夜模式随动） */

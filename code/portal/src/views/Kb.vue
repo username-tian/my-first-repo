@@ -631,14 +631,14 @@ onMounted(loadAll)
 .ph { font-size: 18px; font-weight: 600; margin-bottom: 16px; overflow: hidden; }
 .sub { font-size: 12px; color: var(--hh-text3); font-weight: 400; margin-left: 10px; }
 .spaces { display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap: 12px; margin-bottom: 14px; }
-.sp { background: var(--hh-surface); border: 1px solid var(--hh-border); border-radius: 12px; padding: 13px 14px; cursor: pointer; }
+.sp { background: var(--hh-surface); border: 1px solid var(--hh-border); border-radius: 9px; padding: 13px 14px; cursor: pointer; }
 .sp:hover { border-color: var(--hh-primary); }
 .sp.on { border-color: var(--hh-primary); box-shadow: 0 0 0 3px rgba(var(--hh-primary-rgb),.08); }
 .nm { font-size: 13.5px; font-weight: 600; display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
 .mt { font-size: 11px; color: var(--hh-text3); margin-top: 3px; display: flex; align-items: center; }
 .spops { margin-top: 8px; border-top: 1px dashed var(--hh-border); padding-top: 6px; display: flex; gap: 2px; }
 .ronly { font-size: 11px; color: var(--hh-text3); }
-.panel { background: var(--hh-surface); border: 1px solid var(--hh-border); border-radius: 12px; padding: 16px 18px; }
+.panel { background: var(--hh-surface); border: 1px solid var(--hh-border); border-radius: 9px; padding: 16px 18px; }
 .phd { display: flex; align-items: center; justify-content: space-between; margin-bottom: 12px; flex-wrap: wrap; gap: 8px; }
 .phd h3 { font-size: 14px; font-weight: 600; }
 .kt { margin-right: 8px; color: var(--hh-text3); flex: none; }

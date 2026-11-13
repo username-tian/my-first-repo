@@ -115,7 +115,7 @@ function accentLight(hex, t) {
 .ph { display: flex; align-items: baseline; gap: 12px; margin-bottom: 16px; }
 .ph h2 { font-family: var(--hh-serif); font-size: 19px; font-weight: 600; color: var(--hh-ink); }
 .ph .d { font-size: 12.5px; color: var(--hh-text3); }
-.panel { background: var(--hh-surface); border: 1px solid var(--hh-border); border-radius: 12px;
+.panel { background: var(--hh-surface); border: 1px solid var(--hh-border); border-radius: 9px;
   box-shadow: var(--hh-shadow-sm); padding: 16px 18px; margin-bottom: 14px; }
 .panel h3 { font-size: 14px; font-weight: 600; color: var(--hh-ink); margin-bottom: 13px; }
 
