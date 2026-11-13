@@ -191,7 +191,10 @@
       <div v-if="!friends.length" class="fhint" style="margin-bottom:10px">
         还没有好友——先到 <router-link to="/friends">好友</router-link> 页添加，共享只对已确认的好友生效。
       </div>
-      <div class="fhint" style="margin-bottom:10px">只读共享：好友可检索浏览，不能修改。</div>
+      <div class="fhint" style="margin-bottom:10px">
+        只读共享：好友可检索浏览，不能修改——点对点授权<b>即时生效、不走审批</b>（全程留痕可审计）。
+        要开放给<b>组织或全员</b>？请用库卡的「发布」，走 组长内容审 → 保密审 双审。
+      </div>
       <div class="shrlist">
         <div v-for="sh in shares" :key="sh.to_user" class="shr">
           <span>{{ sh.to_user }}</span>
