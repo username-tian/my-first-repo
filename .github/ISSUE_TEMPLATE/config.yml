@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: 📖 决策记录（先读）
+    url: https://github.com/#OWNER#/hanhai/blob/main/docs/decisions.md
+    about: 大部分"为什么做成这样"在 D1–D19 里
+  - name: 🔒 安全漏洞
+    url: https://github.com/#OWNER#/hanhai/security/advisories/new
+    about: 漏洞不要开公开 Issue，走私密安全公告

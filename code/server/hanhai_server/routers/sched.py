@@ -1,0 +1,279 @@
+"""定时任务（借鉴 WorkBuddy）：到点自动跑一条「知识库问答」，结果留痕 + 站内通知 + 审计。
+
+治理约束：
+- 任务以**创建人身份**执行——运行时重新校验知识库授权（授权被收回 → 本次失败并通知，不越权）；
+- 重复规则为结构化三选一（每天 HH:MM / 每周选定星期 / 每隔 N 小时），不做自然语言 cron（防歧义）；
+- 进程内 30s tick 调度循环（单进程部署足够；改多进程需换独立调度器）。
+"""
+import asyncio
+import datetime as dt
+
+import httpx
+from fastapi import APIRouter, Depends, HTTPException
+from pydantic import BaseModel
+from sqlalchemy import delete, select
+
+from .. import config as cfg
+from ..audit import write
+from ..auth import current_user
+from ..config import LLM_API_KEY
+from ..db import (Notification, SchedRun, SchedTask, User, async_session)
+from .kb import _rank, _visible_ids
+
+router = APIRouter(prefix="/api", tags=["sched"])
+
+_WD = "一二三四五六日"
+
+
+# ---------- 规则计算 ----------
+
+def _validate_rule(rule: dict) -> dict:
+    kind = rule.get("kind")
+    if kind == "daily":
+        time = rule.get("time", "")
+        if not (len(time) == 5 and time[2] == ":"):
+            raise HTTPException(400, "每天规则需提供 HH:MM 时间")
+        return {"kind": "daily", "time": time}
+    if kind == "weekly":
+        wd = sorted({int(d) for d in rule.get("weekdays", []) if 1 <= int(d) <= 7})
+        time = rule.get("time", "")
+        if not wd or len(time) != 5:
+            raise HTTPException(400, "每周规则需选择星期并填写 HH:MM 时间")
+        return {"kind": "weekly", "time": time, "weekdays": wd}
+    if kind == "interval":
+        h = int(rule.get("hours", 0))
+        if h < 1 or h > 24 * 30:
+            raise HTTPException(400, "间隔小时数需在 1 ~ 720 之间")
+        return {"kind": "interval", "hours": h}
+    raise HTTPException(400, "重复规则需为 daily / weekly / interval 之一")
+
+
+def _next_run(rule: dict, after: dt.datetime) -> str:
+    """下次运行时刻（'%Y-%m-%d %H:%M'，本地时区；字符串序即时间序）。"""
+    if rule["kind"] == "interval":
+        return (after + dt.timedelta(hours=rule["hours"])).strftime("%Y-%m-%d %H:%M")
+    hh, mm = (int(x) for x in rule["time"].split(":"))
+    if rule["kind"] == "daily":
+        cand = after.replace(hour=hh, minute=mm, second=0, microsecond=0)
+        if cand <= after:
+            cand += dt.timedelta(days=1)
+        return cand.strftime("%Y-%m-%d %H:%M")
+    # weekly：从今天起找下一个命中的星期
+    for i in range(8):
+        d = (after + dt.timedelta(days=i)).replace(hour=hh, minute=mm, second=0, microsecond=0)
+        if d > after and d.isoweekday() in rule["weekdays"]:
+            return d.strftime("%Y-%m-%d %H:%M")
+    return (after + dt.timedelta(days=7)).strftime("%Y-%m-%d %H:%M")
+
+
+def rule_text(rule: dict) -> str:
+    k = rule.get("kind")
+    if k == "daily":
+        return f"每天 {rule['time']}"
+    if k == "weekly":
+        return "每周" + "、".join(_WD[d - 1] for d in rule["weekdays"]) + f" {rule['time']}"
+    if k == "interval":
+        return f"每 {rule['hours']} 小时"
+    return str(rule)
+
+
+# ---------- 执行引擎 ----------
+
+_running: set[int] = set()
+
+
+async def _execute(task_id: int) -> None:
+    """跑一次任务：以创建人身份检索 → 模型回答 → 落 SchedRun → 通知 + 审计 + 推进 next_run。"""
+    if task_id in _running:
+        return
+    _running.add(task_id)
+    try:
+        now = dt.datetime.now().strftime("%Y-%m-%d %H:%M")
+        async with async_session() as s:
+            t = await s.get(SchedTask, task_id)
+            if not t or not t.enabled:
+                return
+            owner = (await s.execute(
+                select(User).where(User.username == t.username))).scalar_one_or_none()
+            ts = dt.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+            run = SchedRun(task_id=t.id, ts=ts, ok=False, answer="", records=[], err="")
+            if owner is None:
+                run.err = "创建人账号已注销，任务停用"
+                t.enabled = False
+            else:
+                vis = await _visible_ids(s, owner)
+                if t.kb_id not in vis:
+                    run.err = "知识库授权已变更（不再对该账号开放），本次未执行——请编辑任务重选库"
+                else:
+                    from ..db import Chunk, Document
+                    rows = (await s.execute(
+                        select(Chunk, Document)
+                        .join(Document, Chunk.doc_id == Document.id)
+                        .where(Document.status == "active",
+                               Document.enabled == True,      # noqa: E712
+                               Document.kb_id == t.kb_id))).all()
+                    hits = _rank(t.query, rows, 5)
+                    ctx = "".join(
+                        f"[{i}] {r['doc_title']} 第 {r['page_no']} 页：{r['content']}\n"
+                        for i, r in enumerate(hits, 1))
+                    run.records = hits
+                    if cfg.LLM_BASE_URL:
+                        prompt = (f"你是涉密内网知识助手，仅依据以下引用内容回答，逐条标注出处；"
+                                  f"没有依据就直说不知道。\n\n引用：\n{ctx or '（无）'}\n\n问题：{t.query}")
+                        headers = {"Authorization": f"Bearer {LLM_API_KEY}"} if LLM_API_KEY else {}
+                        try:
+                            async with httpx.AsyncClient(timeout=90) as cli:
+                                resp = await cli.post(
+                                    f"{cfg.LLM_BASE_URL}/chat/completions", headers=headers,
+                                    json={"model": cfg.LLM_MODEL, "stream": False,
+                                          "messages": [{"role": "user", "content": prompt}]})
+                                resp.raise_for_status()
+                                run.answer = resp.json()["choices"][0]["message"]["content"] or ""
+                                run.ok = True
+                        except Exception as e:
+                            run.err = f"模型调用失败：{str(e)[:120]}"
+                    else:
+                        run.answer = (f"根据现行制度（命中 {len(hits)} 条依据）：\n"
+                                      + "".join(f"[{i}] {r['doc_title']} 第 {r['page_no']} 页："
+                                                f"{r['content']}\n" for i, r in enumerate(hits, 1))
+                                      + f"\n以上为「{t.query}」的依据；未命中依据恕无法作答。（未配置推理端点，模拟模式）")
+                        run.ok = True
+            t.last_run = ts
+            t.last_status = "ok" if run.ok else "failed"
+            t.next_run = _next_run(t.rule, dt.datetime.now())
+            s.add(run)
+            s.add(Notification(
+                username=t.username,
+                title="定时任务完成" if run.ok else "定时任务失败",
+                body=f"{t.name}（{rule_text(t.rule)}）："
+                     f"{'回答已生成，点击「定时任务」查看' if run.ok else (run.err or '未知原因')}",
+                ts=ts))
+            await write(s, t.username, "sched_run",
+                        f"{t.name} {rule_text(t.rule)}", {"ok": run.ok, "err": run.err[:80]})
+            await s.commit()
+    finally:
+        _running.discard(task_id)
+
+
+# ---------- 调度循环（main.lifespan 启动） ----------
+
+async def scheduler_loop() -> None:
+    print("[sched] 定时任务调度循环已启动（30s tick）")
+    while True:
+        try:
+            now = dt.datetime.now().strftime("%Y-%m-%d %H:%M")
+            async with async_session() as s:
+                due = (await s.execute(
+                    select(SchedTask.id).where(
+                        SchedTask.enabled == True,               # noqa: E712
+                        SchedTask.next_run != "",
+                        SchedTask.next_run <= now))).scalars().all()
+            for tid in due:
+                if tid not in _running:
+                    asyncio.create_task(_execute(tid))
+        except Exception as e:      # 单轮异常不终止循环
+            print("[sched] tick error:", e)
+        await asyncio.sleep(30)
+
+
+# ---------- API ----------
+
+class TaskIn(BaseModel):
+    name: str
+    query: str
+    kb_id: int
+    rule: dict
+    enabled: bool = True
+
+
+def _task_out(t: SchedTask, kb_name: str = "") -> dict:
+    return {"id": t.id, "name": t.name, "query": t.query, "kb_id": t.kb_id,
+            "kb_name": kb_name, "rule": t.rule, "rule_text": rule_text(t.rule),
+            "enabled": t.enabled, "next_run": t.next_run,
+            "last_run": t.last_run, "last_status": t.last_status}
+
+
+@router.get("/sched")
+async def list_tasks(u=Depends(current_user)):
+    async with async_session() as s:
+        from ..db import KbSpace
+        tasks = (await s.execute(
+            select(SchedTask).where(SchedTask.username == u.username)
+            .order_by(SchedTask.id.desc()))).scalars().all()
+        names = {k.id: k.name for k in (await s.execute(select(KbSpace))).scalars()}
+        return [_task_out(t, names.get(t.kb_id, f"#{t.kb_id}")) for t in tasks]
+
+
+@router.post("/sched")
+async def create_task(b: TaskIn, u=Depends(current_user)):
+    if not (b.name or "").strip() or not (b.query or "").strip():
+        raise HTTPException(400, "名称与提问内容不能为空")
+    rule = _validate_rule(b.rule)
+    async with async_session() as s:
+        vis = await _visible_ids(s, u)
+        if b.kb_id not in vis:
+            raise HTTPException(403, "只能选择您被授权的知识库")
+        t = SchedTask(username=u.username, name=b.name.strip()[:64], query=b.query.strip()[:500],
+                      kb_id=b.kb_id, rule=rule, enabled=b.enabled,
+                      next_run=_next_run(rule, dt.datetime.now()) if b.enabled else "",
+                      created_at=dt.datetime.now().strftime("%Y-%m-%d %H:%M"))
+        s.add(t)
+        await s.flush()
+        await write(s, u.username, "sched_add", f"{t.name} {rule_text(rule)}")
+        await s.commit()
+        return {"id": t.id}
+
+
+@router.post("/sched/{task_id}/toggle")
+async def toggle(task_id: int, b: dict, u=Depends(current_user)):
+    async with async_session() as s:
+        t = await s.get(SchedTask, task_id)
+        if not t or t.username != u.username:
+            raise HTTPException(404, "任务不存在")
+        t.enabled = bool(b.get("enabled"))
+        t.next_run = _next_run(t.rule, dt.datetime.now()) if t.enabled else ""
+        await write(s, u.username, "sched_toggle", f"{t.name} → {'启用' if t.enabled else '停用'}")
+        await s.commit()
+        return {"ok": True, "next_run": t.next_run}
+
+
+@router.post("/sched/{task_id}/run")
+async def run_now(task_id: int, u=Depends(current_user)):
+    async with async_session() as s:
+        t = await s.get(SchedTask, task_id)
+        if not t or t.username != u.username:
+            raise HTTPException(404, "任务不存在")
+    await _execute(task_id)      # 同步等待本次执行完成（检索+模型 ≤ 90s）
+    async with async_session() as s:
+        run = (await s.execute(
+            select(SchedRun).where(SchedRun.task_id == task_id)
+            .order_by(SchedRun.id.desc()).limit(1))).scalar_one_or_none()
+        return {"ok": run.ok if run else False,
+                "answer": (run.answer or "")[:400] if run else "",
+                "err": run.err if run else "无运行记录"}
+
+
+@router.delete("/sched/{task_id}")
+async def remove(task_id: int, u=Depends(current_user)):
+    async with async_session() as s:
+        t = await s.get(SchedTask, task_id)
+        if not t or t.username != u.username:
+            raise HTTPException(404, "任务不存在")
+        await s.execute(delete(SchedRun).where(SchedRun.task_id == task_id))
+        await s.delete(t)
+        await write(s, u.username, "sched_del", t.name)
+        await s.commit()
+        return {"ok": True}
+
+
+@router.get("/sched/{task_id}/runs")
+async def runs(task_id: int, u=Depends(current_user)):
+    async with async_session() as s:
+        t = await s.get(SchedTask, task_id)
+        if not t or t.username != u.username:
+            raise HTTPException(404, "任务不存在")
+        rows = (await s.execute(
+            select(SchedRun).where(SchedRun.task_id == task_id)
+            .order_by(SchedRun.id.desc()).limit(20))).scalars().all()
+        return [{"id": r.id, "ts": r.ts, "ok": r.ok, "answer": r.answer,
+                 "records": r.records, "err": r.err} for r in rows]

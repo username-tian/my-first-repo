@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 236 64" width="236" height="64">
+  <!-- 方案C 横版组合 -->
+  <defs>
+    <linearGradient id="lc" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#b2357a"/><stop offset="1" stop-color="#8b235f"/>
+    </linearGradient>
+  </defs>
+  <rect x="3.5" y="3.5" width="57" height="57" rx="15" fill="url(#lc)"/>
+  <rect x="9.5" y="9.5" width="45" height="45" rx="10" fill="none" stroke="#ffffff" stroke-opacity=".32" stroke-width="1.4"/>
+  <path d="M32 13.5 Q34.8 29.2 50.5 32 Q34.8 34.8 32 50.5 Q29.2 34.8 13.5 32 Q29.2 29.2 32 13.5 Z" fill="#ffffff"/>
+  <circle cx="32" cy="32" r="2.4" fill="#a02a6e"/>
+  <text x="80" y="37" font-family="'Noto Serif SC','Source Han Serif SC',STZhongsong,SimSun,serif" font-size="23" font-weight="600" letter-spacing="5" fill="#2a2118">瀚海明威</text>
+  <text x="81" y="51" font-family="Georgia,'Times New Roman',serif" font-size="7.5" letter-spacing="3.2" fill="#8a7f72">HANHAI MINGWEI</text>
+</svg>

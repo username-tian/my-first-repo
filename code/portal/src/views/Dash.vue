@@ -1,0 +1,74 @@
+<template>
+  <div>
+    <h2 class="ph">工作台</h2>
+    <div class="cards">
+      <div class="card"><div class="lb">当前身份</div><div class="v">{{ user?.role_label }}</div><div class="z">{{ user?.dept || '无部门' }}</div></div>
+      <div class="card"><div class="lb">系统状态</div><div class="v"><span class="okdot"></span>运行中</div></div>
+    </div>
+    <div class="duo">
+    <div class="panel">
+      <h3>快捷入口</h3>
+      <div class="tiles">
+        <div v-for="t in tiles" :key="t.to" class="tile" @click="$router.push(t.to)">
+          <el-icon :size="18"><component :is="t.icon" /></el-icon>
+          <b>{{ t.t }}</b>
+          <span>{{ t.d }}</span>
+        </div>
+      </div>
+    </div>
+    <div class="panel recent">
+      <h3>最近对话</h3>
+      <div v-for="c in recent" :key="c.id" class="rc" @click="$router.push('/chat')">
+        <span class="rc-t">{{ c.title || '未命名会话' }}</span>
+        <span class="rc-m">{{ c.created_at }}</span>
+      </div>
+      <div v-if="!recent.length" class="rc-empty">还没有对话，从左侧快捷入口开始</div>
+    </div>
+    </div>
+  </div>
+</template>
+<script setup>
+import { computed, onMounted, ref } from 'vue'
+import { ChatLineRound, Collection } from '@element-plus/icons-vue'
+import store from '../store'
+const user = computed(() => store.user)
+const ALL_TILES = [
+  { to: '/chat', t: '开始对话', d: '提问 · 起草 · 查依据', icon: ChatLineRound, menu: 'chat' },
+  { to: '/kb', t: '知识库', d: '制度文档 · 团队授权共享', icon: Collection, menu: 'kb' }
+]
+const tiles = computed(() => ALL_TILES.filter(t => (user.value?.menus || []).includes(t.menu)))
+const recent = ref([])
+onMounted(async () => {
+  try {
+    const { api } = await import('../api')
+    const seen = new Set()
+    recent.value = (await api('/api/chat/history'))
+      .filter(c => { const t = c.title || '未命名会话'; if (seen.has(t)) return false; seen.add(t); return true })
+      .slice(0, 4)
+  } catch (e) { /* */ }
+})
+</script>
+<style scoped>
+.ph { font-size: 18px; font-weight: 600; margin-bottom: 16px; }
+.cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 14px; }
+.card { background: var(--hh-surface); border: 1px solid var(--hh-border); border-radius: 12px; padding: 14px 16px; }
+.lb { font-size: 12px; color: var(--hh-text2); }
+.v { font-size: 24px; font-weight: 600; margin: 2px 0; letter-spacing: -.02em; font-variant-numeric: tabular-nums; }
+.z { font-size: 11.5px; color: var(--hh-text3); }
+.panel { background: var(--hh-surface); border: 1px solid var(--hh-border); border-radius: 12px; padding: 16px 18px; }
+.panel h3 { font-size: 14px; font-weight: 600; margin-bottom: 12px; }
+.duo { display: grid; grid-template-columns: minmax(0, 2.2fr) minmax(260px, 1fr); gap: 14px; margin-top: 14px; align-items: start; }
+@media (max-width: 980px) { .duo { grid-template-columns: 1fr; } }
+.okdot { display: inline-block; width: 8px; height: 8px; border-radius: 999px; background: #12b76a; margin-right: 8px; }
+.tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(104px, 1fr)); gap: 10px; }
+.tile { border: 1px solid var(--hh-border); border-radius: 10px; padding: 12px 14px; cursor: pointer; display: grid; gap: 2px; transition: color .12s ease, border-color .12s ease, background-color .12s ease; }
+.tile:hover { border-color: var(--hh-primary); }
+.tile .el-icon { color: var(--hh-primary); background: rgba(var(--hh-primary-rgb),.08); border-radius: 8px; padding: 7px; width: auto; height: auto; }
+.tile b { font-size: 13px; margin-top: 2px; color: var(--hh-ink); }
+.tile span { font-size: 11px; color: var(--hh-text3); }
+.rc { display: flex; align-items: center; gap: 10px; padding: 9px 10px; border-radius: 8px; cursor: pointer; }
+.rc:hover { background: #f3eee2; }
+.rc-t { flex: 1; min-width: 0; font-size: 12.5px; font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.rc-m { font-size: 11px; color: var(--hh-text3); flex: none; }
+.rc-empty { font-size: 12px; color: var(--hh-text3); text-align: center; padding: 18px 0; }
+</style>

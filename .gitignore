@@ -1,0 +1,59 @@
+# ============================================================
+# 瀚海明威 · 涉密内网项目 —— 以下内容绝不入库
+# ============================================================
+
+# ---- 密钥与凭据（最高优先级） ----
+code/server/.jwt_secret
+code/server/login.json
+**/.env
+**/.env.*
+*.pem
+*.key
+
+# ---- 运行时数据（含业务内容，分保红线） ----
+code/server/*.db
+code/server/*.db-shm
+code/server/*.db-wal
+code/server/*.db.bak*
+code/server/backups/
+code/server/uploads/
+code/server/static/
+code/server/*.log
+tools/*.log
+
+# ---- 本地开发环境同步脚本（内嵌 VM SSH 凭据） ----
+code/tests/sync_vm_*.py
+
+# ---- 前端构建产物与依赖 ----
+code/portal/node_modules/
+code/portal/dist/
+
+# ---- 本地工具链与第三方资产（各自许可/体积过大） ----
+tools/node-v22.14.0-win-x64/
+tools/local-llm/
+tools/linux-images/
+tools/review-skills/
+tools/karpathy-skill/
+
+# ---- 离线部署构建产物 / VM 运行记录 ----
+offline/
+vm/
+
+# ---- Python ----
+__pycache__/
+*.pyc
+*.pyo
+.venv/
+venv/
+
+# ---- 编辑器与系统 ----
+.vscode/
+.idea/
+*.swp
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# 文档生成临时产物
+docs/pdfsrc/__pycache__/
+docs/pdfsrc/_tmp/

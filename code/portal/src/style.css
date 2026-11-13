@@ -1,0 +1,224 @@
+/* 瀚海明威设计令牌 · 公文档案体系（纸墨 + 紫红主色，与平台 PDF 文档品牌同源结构）
+   unslop 方向：庄重、精确、克制 —— 世界=机关公文与档案室 */
+
+/* ---------- 自托管开源字体（SIL OFL，免费商用，涉密内网本地化） ----------
+   Noto Sans/Serif SC = 思源黑体/宋体（Google+Adobe，OFL 1.1）
+   JetBrains Mono = 等宽代码字体（OFL，拉丁字符，中文回退思源黑体） */
+@font-face {
+  font-family: 'Noto Sans SC';
+  src: url('/fonts/NotoSansSC-VF.ttf') format('truetype-variations');
+  font-weight: 100 900;
+  font-display: swap;
+}
+@font-face {
+  font-family: 'Noto Serif SC';
+  src: url('/fonts/NotoSerifSC-VF.ttf') format('truetype-variations');
+  font-weight: 200 900;
+  font-display: swap;
+}
+@font-face {
+  font-family: 'JetBrains Mono';
+  src: url('/fonts/JetBrainsMono-VF.ttf') format('truetype-variations');
+  font-weight: 100 800;
+  font-display: swap;
+}
+
+:root {
+  --hh-primary: #a02a6e;            /* 紫红主色（白字对比 ~7:1） */
+  --hh-primary-rgb: 160, 42, 110;    /* 主色 RGB 三元组（rgba 引用处随皮肤联动） */
+  --hh-primary-hover: #8b235f;
+  --hh-primary-tint: rgba(160, 42, 110, .07);
+  --hh-ink: #171310;                 /* 墨色：激活态与重点标题 */
+  --hh-bg: #f6f3ec;                  /* 暖纸页底 */
+  --hh-surface: #fdfbf6;             /* 纸面卡片 */
+  --hh-raised: #efe9dc;              /* 抬升面（激活行/输入底） */
+  --hh-text: #221c15;                /* 墨字 */
+  --hh-text2: #5e5245;
+  --hh-text3: #867a6a;
+  --hh-border: rgba(34, 28, 21, .09);          /* 发丝线：墨色 9% */
+  --hh-border-strong: rgba(34, 28, 21, .17);
+  --hh-shadow-sm: 0 1px 2px rgba(34, 28, 21, .05);
+  --hh-shadow-md: 0 1px 2px rgba(34, 28, 21, .04), 0 8px 24px rgba(34, 28, 21, .08);
+  --hh-serif: 'Noto Serif SC', 'Source Han Serif SC', serif;  /* 公文衬线：页标题/大标（OFL 自托管） */
+
+  /* Element Plus 主色对齐紫红（开关/单选/复选/分页等组件随动） */
+  --el-color-primary: #a02a6e;
+  --el-color-primary-dark-2: #802258;
+  --el-color-primary-light-3: #bd6d90;
+  --el-color-primary-light-5: #cf94b6;
+  --el-color-primary-light-7: #e2bed4;
+  --el-color-primary-light-8: #eccfe2;
+  --el-color-primary-light-9: #f5dfef;
+}
+* { box-sizing: border-box; margin: 0; }
+body {
+  font: 13.5px/1.7 'Noto Sans SC', 'HarmonyOS Sans SC', 'Source Han Sans SC',
+    system-ui, sans-serif;   /* 全免费可商用字体栈（OFL 自托管优先，不引用微软雅黑/苹方） */
+  color: var(--hh-text);
+  background: var(--hh-bg);
+  -webkit-font-smoothing: antialiased;
+  font-variant-numeric: tabular-nums;      /* 数字全屏等宽同格式 */
+}
+a { color: var(--hh-primary); text-decoration: none; }
+
+/* 聚焦样式：鼠标点击不留聚焦框，键盘导航保留可见焦点 */
+button:focus, a:focus, .el-button:focus { outline: none; }
+button:focus-visible, a:focus-visible {
+  outline: 2px solid rgba(var(--hh-primary-rgb), .4);
+  outline-offset: 2px;
+  border-radius: 6px;
+}
+
+/* ---------- Element Plus 全局降噪 ---------- */
+/* 主按钮：唯一强色入口，去投影 */
+.el-button--primary {
+  --el-button-bg-color: var(--hh-primary);
+  --el-button-border-color: var(--hh-primary);
+  --el-button-hover-bg-color: var(--hh-primary-hover);
+  --el-button-hover-border-color: var(--hh-primary-hover);
+  --el-button-active-bg-color: #7a1e50;
+  box-shadow: none;
+  font-weight: 500;
+}
+/* 次按钮：中性，悬停不染红 */
+.el-button--default {
+  --el-button-text-color: #4c4437;
+  --el-button-border-color: var(--hh-border-strong);
+  --el-button-hover-text-color: var(--hh-ink);
+  --el-button-hover-border-color: rgba(34, 28, 21, .3);
+  --el-button-hover-bg-color: var(--hh-surface);
+  --el-button-active-text-color: var(--hh-ink);
+  font-weight: 500;
+}
+.el-button.is-link {
+  --el-button-link-text-color: #8a3560;
+  --el-button-link-hover-text-color: var(--hh-primary);
+}
+/* 标签：默认中性纸灰；彩色只留给语义状态，全部低饱和 */
+.el-tag {
+  --el-tag-bg-color: #efe9dc;
+  --el-tag-border-color: transparent;
+  --el-tag-text-color: #5e5245;
+  border-radius: 5px;
+  font-weight: 500;
+}
+.el-tag--primary {
+  --el-tag-bg-color: var(--hh-primary-tint);
+  --el-tag-text-color: var(--hh-primary);
+}
+.el-tag--success {
+  --el-tag-bg-color: #e9f2ea;
+  --el-tag-text-color: #2f7d4a;
+}
+.el-tag--warning {
+  --el-tag-bg-color: #f6eeda;
+  --el-tag-text-color: #8a6116;
+}
+.el-tag--danger {
+  --el-tag-bg-color: #f7e7e6;
+  --el-tag-text-color: #a02a3f;
+}
+.el-tag--info {
+  --el-tag-bg-color: #efe9dc;
+  --el-tag-text-color: #6b6152;
+}
+/* 表格：表头纸灰、行悬停暖面、发丝分隔 */
+.el-table {
+  --el-table-border-color: var(--hh-border);
+  --el-table-header-bg-color: #f3efe5;
+  --el-table-header-text-color: #6b6152;
+  --el-table-row-hover-bg-color: #f6f1e6;
+  --el-table-tr-bg-color: var(--hh-surface);
+  --el-fill-color-blank: var(--hh-surface);
+}
+.el-table th.el-table__cell { font-weight: 500; }
+/* 弹层与输入统一圆角 */
+.el-dialog { border-radius: 14px; }
+.el-message-box { border-radius: 12px; }
+.el-drawer { border-radius: 14px 0 0 14px; }
+.el-input__wrapper, .el-select__wrapper, .el-textarea__inner { border-radius: 8px; }
+.el-radio-group .el-radio-button__inner { font-weight: 500; }
+/* 全局细滚动条 */
+::-webkit-scrollbar { width: 8px; height: 8px; }
+::-webkit-scrollbar-thumb {
+  background: #d8d0c0;
+  border-radius: 999px;
+  border: 2px solid transparent;
+  background-clip: content-box;
+}
+::-webkit-scrollbar-thumb:hover { background: #c4baa6; background-clip: content-box; }
+::-webkit-scrollbar-track { background: transparent; }
+
+/* 通知角标：墨灰 */
+.el-badge__content { --el-badge-bg-color: #4c4437; background-color: #4c4437 !important; border: none; font-weight: 500; }
+
+/* ---------- 选择器下拉（对话输入卡等场景） ---------- */
+.el-select__wrapper { border-radius: 8px !important; box-shadow: 0 0 0 1px var(--el-border-color) inset; }
+.el-select__wrapper:hover { box-shadow: 0 0 0 1px #b0a48e inset; }
+.el-select__wrapper.is-focused { box-shadow: 0 0 0 1px var(--hh-primary) inset, 0 0 0 3px rgba(160,42,110,.10) !important; }
+.el-select__dropdown { border-radius: 10px !important; border: 1px solid var(--hh-border); box-shadow: 0 8px 28px rgba(34,28,21,.12) !important; padding: 5px !important; }
+.el-select__dropdown .el-select-dropdown__item { border-radius: 7px; height: 34px; line-height: 34px; margin: 1px 0; font-size: 13px; }
+.el-select__dropdown .el-select-dropdown__item.is-hovering { background: #f3efe5; }
+.el-select__dropdown .el-select-dropdown__item.is-selected { color: var(--hh-primary); font-weight: 500; background: rgba(160,42,110,.06); }
+.el-select__dropdown .el-pipeline-options { padding: 0; }
+
+
+/* ================= 皮肤（主色系）：html[data-hh-skin] ================= */
+/* 每套皮肤覆盖 hh 主色三元组与 Element Plus 主色阶梯（light3-9 为与白混色） */
+html[data-hh-skin="qinghua"] {
+  --hh-primary: #2f5bc7; --hh-primary-hover: #26499f; --hh-primary-rgb: 47, 91, 199;
+  --hh-primary-tint: rgba(47, 91, 199, .08);
+  --el-color-primary: #2f5bc7; --el-color-primary-dark-2: #26499f;
+  --el-color-primary-light-3: #6f84de; --el-color-primary-light-5: #97ade3;
+  --el-color-primary-light-7: #bfcce8; --el-color-primary-light-8: #d3dcee;
+  --el-color-primary-light-9: #e7ecf7;
+}
+html[data-hh-skin="songyan"] {
+  --hh-primary: #2f7d5a; --hh-primary-hover: #266448; --hh-primary-rgb: 47, 125, 90;
+  --hh-primary-tint: rgba(47, 125, 90, .08);
+  --el-color-primary: #2f7d5a; --el-color-primary-dark-2: #266448;
+  --el-color-primary-light-3: #6da48b; --el-color-primary-light-5: #97beac;
+  --el-color-primary-light-7: #c1d8cd; --el-color-primary-light-8: #d5e4dc;
+  --el-color-primary-light-9: #eaf0eb;
+}
+html[data-hh-skin="zhusha"] {
+  --hh-primary: #b03535; --hh-primary-hover: #8d2a2a; --hh-primary-rgb: 176, 53, 53;
+  --hh-primary-tint: rgba(176, 53, 53, .08);
+  --el-color-primary: #b03535; --el-color-primary-dark-2: #8d2a2a;
+  --el-color-primary-light-3: #c67474; --el-color-primary-light-5: #d89a9a;
+  --el-color-primary-light-7: #e9c0c0; --el-color-primary-light-8: #f2d3d3;
+  --el-color-primary-light-9: #fae7e7;
+}
+/* custom 的变量由 theme.js 按行内方式写入 <html style>（优先级高于本节） */
+
+/* ================= 黑夜模式：html[data-hh-mode="dark"] =================
+   基础令牌翻暗 + 少量硬编码浅底的定点覆盖（!important 胜出组件作用域） */
+html[data-hh-mode="dark"] {
+  --hh-ink: #f2ebdf;
+  --hh-bg: #14110d; --hh-surface: #1d1813; --hh-raised: #282017;
+  --hh-text: #ece4d8; --hh-text2: #b6aa99; --hh-text3: #8d8272;
+  --hh-border: rgba(236, 228, 216, .09); --hh-border-strong: rgba(236, 228, 216, .18);
+  --hh-shadow-sm: 0 1px 2px rgba(0, 0, 0, .4);
+  --hh-shadow-md: 0 1px 2px rgba(0, 0, 0, .35), 0 8px 24px rgba(0, 0, 0, .45);
+}
+html[data-hh-mode="dark"] body { background: var(--hh-bg); }
+/* —— 定点覆盖：聊天气泡 / 引用块 / 代码 / 表头 / 卡片白底 —— */
+html[data-hh-mode="dark"] .msg.assistant .bubble { background: #282019 !important; border-color: var(--hh-border) !important; }
+html[data-hh-mode="dark"] .raw { background: #2a231b !important; }
+html[data-hh-mode="dark"] .md code { background: #3a352c !important; }
+html[data-hh-mode="dark"] .md th { background: #2c2720 !important; }
+html[data-hh-mode="dark"] .gcard, html[data-hh-mode="dark"] .stopbtn { background: var(--hh-surface) !important; }
+html[data-hh-mode="dark"] .cappanel { background: #221d16 !important; }
+html[data-hh-mode="dark"] .caprow { background: var(--hh-surface) !important; }
+/* —— 登录页（品牌栏 / 表单区）—— */
+html[data-hh-mode="dark"] .login-wrap { background: var(--hh-bg) !important; }
+html[data-hh-mode="dark"] .brand-side { background: #1d1813 !important; border-color: var(--hh-border) !important; }
+html[data-hh-mode="dark"] .form-side { background: #14110d !important; }
+html[data-hh-mode="dark"] .login-card { background: var(--hh-surface) !important; border-color: var(--hh-border) !important; }
+/* —— 侧栏/滚动条/悬停浅底 —— */
+html[data-hh-mode="dark"] .conv:hover { background: #2a231b !important; }
+html[data-hh-mode="dark"] .cfold:hover, html[data-hh-mode="dark"] .fold:hover { background: #2a231b !important; color: var(--hh-text); }
+html[data-hh-mode="dark"] nav::-webkit-scrollbar-thumb { background: #3a332a !important; }
+html[data-hh-mode="dark"] .list::-webkit-scrollbar-thumb { background: #3a332a !important; }
+html[data-hh-mode="dark"] .op:hover { background: #2a231b !important; }
+html[data-hh-mode="dark"] .uc-mini { background: none !important; }

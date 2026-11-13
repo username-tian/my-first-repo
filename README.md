@@ -1,0 +1,162 @@
+<div align="center">
+
+<img src="docs/brand/concept-b-sun-sea.svg" width="120" alt="瀚海明威标识" />
+
+# 瀚海明威（Hanhai Mingwei）
+
+**完全离线的涉密内网 AI 知识与文档平台**
+
+*Self-hosted AI knowledge & document platform for air-gapped classified intranets.*
+
+![License](https://img.shields.io/badge/license-私有·保留所有权利-red)
+![Python](https://img.shields.io/badge/Python-3.11%2B-3776AB?logo=python&logoColor=white)
+![Vue](https://img.shields.io/badge/Vue-3-4FC08D?logo=vuedotjs&logoColor=white)
+![FastAPI](https://img.shields.io/badge/FastAPI-009688?logo=fastapi&logoColor=white)
+![Element Plus](https://img.shields.io/badge/Element_Plus-2.x-409EFF)
+![模型](https://img.shields.io/badge/LLM-OpenAI%20兼容端点%20%2F%20本地llama.cpp-8A2BE2)
+
+</div>
+
+---
+
+> [!CAUTION]
+> **涉密项目 · 私有仓库**
+> 本仓库面向涉密内网场景设计，**未获仓库所有者书面授权，任何人不得克隆、拉取、分发或二次开发**。
+> 仓库不含任何真实业务数据：数据库、上传产物、密钥文件均已通过 `.gitignore` 排除。
+
+## ✨ 功能特性
+
+| 模块 | 说明 |
+|---|---|
+| 💬 **智能对话** | SSE 流式回答 · 场景分类（制度问答/公文写作/数据问答…）· 知识库范围 / 技能 / 助手三选输入卡 · 引用溯源逐条标注出处 |
+| 📚 **知识库** | 个人库 / 团队库 / 组织库 · 密级强制过滤（SQL 内完成）· 好友只读共享（共享不破密级）· 双审发布（内容审 + 保密审）|
+| 🧮 **数据问答** | 白名单 NL2SQL 真查库，回答直接带 SQL 与结果表——确定性数据不经模型编数 |
+| ⏱️ **定时任务** | 每天/每周/间隔三种结构化规则，到点自动跑知识库问答，结果留痕 + 站内通知；运行时复核授权（授权被收回即失败不越权）|
+| 🧑‍💻 **代码工坊** | Python 沙箱执行（30s 强杀 · 64KB 输出截断 · 路径穿越防护）· 每账号持久工作区 · AI 解释/修复 |
+| 📊 **数据大屏** | 治理视角（仅三员可见）· KPI 较昨日基线 · 治理动作排行 · 审计链滚播 · 安静告警（有事才亮）· 零业务内容 |
+| 🎨 **皮肤与外观** | 4 套内置皮肤 + 自定义主色 · 黑夜/白天双模式 · 全局令牌化（一套变量驱动全站）|
+| 🛡️ **能力授权面板** | 对话页按需授权 8 项 AI 能力（文转图/图转文/视频制作/导航视窗/AI 运维/上下文压缩/PPT 制作/标注审查）|
+| 🤝 **协作** | 好友双向确认 · 开户自助申请 + 保密办审批 · 批量导出阈值审批 · 密级下调双签 |
+| 📝 **文档任务** | 沙箱生成带密级标识与水印的 docx · 回答一键转文档 · AI 修订建议 |
+
+## 🏛️ 治理模型（三员分立 · 分保对齐）
+
+```
+系统管理员 sys   → 运维：备份/恢复/推理端点/技能上架/数据大屏
+安全保密管理员 sec → 账号/密级/审批/开户（不碰业务内容）
+审计员 audit     → 只读审计 + 密级下调复核（不碰业务内容）
+业务角色 user/data/scene → 对话/知识库/任务（无治理页）
+```
+
+- 三员**不接触业务数据**（问题原文、文档内容），业务内容不上大屏——分保红线
+- 审计表只增不改 + **哈希链**（改任何一条即断链可验）；全部敏感操作写审计
+- 一人一账号一员；演示环境一人多账号仅为测试便利
+
+## 🧱 技术栈
+
+| 层 | 技术 |
+|---|---|
+| 后端 | Python 3.11+ · FastAPI · SQLAlchemy(async) · SQLite(WAL)（预留 PG + pgvector）|
+| 前端 | Vue 3 · Vite · Element Plus · ECharts |
+| 推理 | OpenAI 兼容端点（vLLM / Ollama / llama.cpp），环境变量配置，未配置走内置模拟回答 |
+| 字体 | 自托管开源字体：思源黑体/宋体（SIL OFL）+ JetBrains Mono——**零商业字体** |
+| 部署 | 单进程（前后端同体）· systemd 离线安装 · 可选 Docker Compose 拓扑（规划稿）|
+
+## 🚀 快速开始（源码运行 · Windows）
+
+```bat
+:: 1. 后端（FastAPI :8000，删掉 code\server\hanhai.db 即重建种子数据）
+cd code\server
+pip install -r requirements.txt
+python -m hanhai_server.main
+
+:: 2. 前端（Vite :5173，或构建后由后端 :8000 直接服务）
+cd code\portal
+npm install
+npm run dev
+```
+
+或一键启动：`code\deploy\start.bat`（开发调试，每次生成随机 JWT 密钥）。
+
+### 演示账号（密码统一 `hanhai123`，上线第一件事改掉）
+
+| 账号 | 角色 | 可见 |
+|---|---|---|
+| `zhang` / `lizhao` | 普通用户 | 工作台/对话/知识库/任务/外观/定时任务/代码工坊 |
+| `wang` | 场景管理员 · 组长 | 业务页 + 内容审 |
+| `zhaomin` | 安全保密管理员 | 账号/密级/审批/大屏/外观 |
+| `qianjin` | 审计员 | 只读审计 + 复核 + 大屏 |
+| `sunlei` | 系统管理员 | 系统设置/大屏/外观 |
+
+## 📦 离线部署（目标 Linux 服务器）
+
+```
+开发机（Windows）                          目标服务器（Linux，完全离线）
+────────────────────                      ────────────────────────────
+powershell code\deploy\pack-offline.ps1   拷贝 hanhai-offline-<日期>.tar.gz
+  → offline\hanhai-offline-*.tar.gz       sha256sum -c hanhai-offline-*.sha256
+    + .sha256 校验文件                     tar xzf hanhai-offline-*.tar.gz
+                                           sudo bash install.sh
+                                           → systemd 服务 hanhai 自启
+                                           → http://<IP>:8000
+```
+
+- **目标机**：Linux x86_64 · Python 3.11/3.12 · root · tar（离线 wheels 双版本已打包）
+- **install.sh**：环境检查 → `/opt/hanhai` 部署 → venv 离线装依赖 → 随机 JWT 密钥（`/etc/hanhai.env`，600 权限）→ systemd 自启 → 健康检查
+- **上线四件事**：① 改全部演示账号密码 ② 系统设置配真 LLM 端点 ③ 防火墙放行 8000 ④ 生产加 nginx 反代 + TLS
+- **运维**：`systemctl status|restart|stop hanhai`；日志 `journalctl -u hanhai -e`
+- **升级**：备份 `hanhai.db` 与 `uploads/` → 覆盖 `app/` → `systemctl restart hanhai`
+- 已在便携 QEMU + Ubuntu 24.04 全新装机验证（healthz/登录/种子数据全通过）
+
+## 📁 目录结构
+
+```
+hanhai/
+├── code/
+│   ├── server/                # 后端（FastAPI 模块化单体：auth/chat/kb/social/sched/codelab/screen/audit/sandbox…）
+│   │   └── hanhai_server/
+│   ├── portal/                # 前端门户（Vue 3 + Vite + Element Plus）
+│   │   └── src/               #   views/ 17 页 · components/ · 主题引擎 · 能力面板
+│   ├── plugins/               # 插件规划（doc-ops / code-interpreter / bid-check）
+│   ├── tests/                 # 端到端测试（E2E 套件：本地 LLM / 回归 / 越权 / DAP）
+│   └── deploy/                # 部署：start.bat / run-api.cmd / install.sh / pack-offline.ps1 / compose 规划稿
+├── docs/
+│   ├── architecture.md        # 总体架构
+│   ├── portal-design.md       # 门户信息架构与设计系统
+│   ├── business-logic.md      # 业务规则全集（权限矩阵/状态机/测试对照）
+│   ├── decisions.md           # 决策记录 D1–D19 + 待讨论清单（活的文档）
+│   ├── improvements-local-llm.md
+│   ├── brand/                 # 标识系统（SVG 源文件 + 动画 + 规范页）
+│   └── manual/                # 操作手册与界面截图
+└── README.md / LICENSE / CONTRIBUTING.md / CHANGELOG.md / SECURITY.md
+```
+
+## 📚 文档索引
+
+| 文档 | 内容 |
+|---|---|
+| [docs/architecture.md](docs/architecture.md) | 总体架构与技术选型 |
+| [docs/portal-design.md](docs/portal-design.md) | 门户页面、信息架构、设计令牌 |
+| [docs/business-logic.md](docs/business-logic.md) | 权限矩阵、状态机、全部业务规则 |
+| [docs/decisions.md](docs/decisions.md) | **决策记录 D1–D19**（先读这个了解为什么）|
+| [docs/manual/](docs/manual/) | 操作手册 + 界面截图 |
+
+## 🔒 安全基线（摘要）
+
+- PBKDF2(120k) 密码哈希 · 登录失败 5 次锁 10 分钟（落库，重启仍有效）· 防时序枚举
+- token 60 分钟 · 改密即时吊销全部旧会话 · 启动拒绝默认/空 JWT 密钥
+- 越权三防线：路由守卫 / API 403 / 菜单收口；密级过滤在 SQL 内强制
+- 审计哈希链防篡改防并发分叉；沙箱子进程 TTL 强杀 + 产物白名单
+- 详见 [SECURITY.md](SECURITY.md)
+
+## 🤝 参与开发
+
+见 [CONTRIBUTING.md](CONTRIBUTING.md) —— 包含分支规范、提交格式、**决策记录（ADR）机制**与测试要求。
+
+## 📄 许可与访问控制
+
+本仓库为**私有仓库**。代码版权归仓库所有者，**保留所有权利**；克隆、拉取、分发、二次开发均需书面授权。详见 [LICENSE](LICENSE)。
+
+---
+
+<div align="center"><sub>瀚海明威 · 制度问答 · 公文起草 · 知识治理 —— 内网专用，未接入任何外部网络</sub></div>
