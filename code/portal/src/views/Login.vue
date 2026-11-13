@@ -98,7 +98,8 @@ async function doLogin() {
   try {
     const r = await api('/api/auth/login', { method: 'POST', body: { username: username.value, password: password.value } })
     setToken(r.token)
-    if (r.kicked > 0) ElMessage.info(`已登录（同账号单点在线：已顶替 ${r.kicked} 个其他设备的登录）`)
+    // 跳转后由 Layout 落地页显示（这里弹会被 location.href 立即打断，用户看不到）
+    if (r.kicked > 0) sessionStorage.setItem('hh_login_kicked', String(r.kicked))
     store.user = r.user
     localStorage.setItem('hanhai_user', JSON.stringify(r.user))
     location.href = '/'

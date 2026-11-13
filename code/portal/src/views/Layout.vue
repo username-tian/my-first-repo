@@ -132,6 +132,12 @@ const groups = computed(() => {
 onMounted(async () => {
   // 每次进壳都刷新一次用户信息：后端菜单变更（如新增页面）即时同步，避免旧会话菜单缺项
   try { await store.loadMe() } catch (e) { /* 静默：离线时沿用缓存 */ }
+  // 登录顶替提示（D57/D59）：登录页弹 toast 会被跳转打断——落到这里再显示
+  const kicked = sessionStorage.getItem('hh_login_kicked')
+  if (kicked) {
+    sessionStorage.removeItem('hh_login_kicked')
+    ElMessage.info(`已登录（同账号单点在线：已顶替 ${kicked} 个其他设备的登录）`)
+  }
 })
 </script>
 <style scoped>

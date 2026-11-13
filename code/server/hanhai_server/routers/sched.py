@@ -168,9 +168,24 @@ async def _execute(task_id: int) -> None:
 
 async def scheduler_loop() -> None:
     print("[sched] 定时任务调度循环已启动（30s tick）")
+    _usage_cleaned_day = ""     # D59：用量表滚动清理节流（每天一次）
     while True:
         try:
             now = dt.datetime.now().strftime("%Y-%m-%d %H:%M")
+            # D59：usage_logs 只增不减会无限膨胀——每天首个 tick 删 90 天前的计量行
+            # （大屏与统计只看 7 日；90 天足够对账回溯）
+            today = now[:10]
+            if _usage_cleaned_day != today:
+                _usage_cleaned_day = today
+                try:
+                    from sqlalchemy import delete as _del
+                    from ..db import UsageLog
+                    cutoff = (dt.date.today() - dt.timedelta(days=90)).strftime("%Y-%m-%d")
+                    async with async_session() as s:
+                        await s.execute(_del(UsageLog).where(UsageLog.day < cutoff))
+                        await s.commit()
+                except Exception:
+                    pass        # 清理失败不影响调度
             async with async_session() as s:
                 due = (await s.execute(
                     select(SchedTask.id).where(

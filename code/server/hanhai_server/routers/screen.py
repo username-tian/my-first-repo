@@ -107,6 +107,9 @@ async def metrics(u=Depends(current_user)):
         u_api = (await s.execute(
             select(func.sum(UsageLog.total_tokens)).where(
                 UsageLog.day == tkey, UsageLog.source == "api"))).scalar() or 0
+        u_calls = (await s.execute(
+            select(func.count()).select_from(UsageLog).where(
+                UsageLog.day == tkey))).scalar() or 0   # D59：独立计数（by_model 只留 v>0 的行，反推会少计零 token 调用）
 
         return {
             "kpis": {
@@ -151,7 +154,7 @@ async def metrics(u=Depends(current_user)):
                 "today_total": u_days.get(tkey, 0),
                 "yesterday_total": u_days.get((today - dt.timedelta(days=1)).strftime("%Y-%m-%d"), 0),
                 "week_total": sum(u_days.values()),
-                "calls_today": sum(r.n or 0 for r in u_rows),
+                "calls_today": u_calls,
                 "api_ratio": round(u_api / u_days[tkey], 3) if u_days.get(tkey) else 0,
                 "by_model": [{"name": r.m, "v": r.v or 0,
                               "p": r.p or 0, "c": r.c or 0} for r in u_rows if r.v],

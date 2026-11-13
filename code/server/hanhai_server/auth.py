@@ -24,6 +24,36 @@ bearer = HTTPBearer(auto_error=False)
 # 会话登记启用分界（进程启动毫秒）：此前签发的 token 不在登记表，放行（升级不强制全员重登）
 _FEATURE_TS = int(time.time() * 1000)
 
+# 会话策略缓存（D59）：策略真值在 Settings 表——纯内存全局（cfg.SESSION_POLICY）在多 worker
+# 生产部署下其他进程永远看不到 sec 的修改；按请求读库 + 30s 进程内缓存兼顾正确性与开销
+_policy_cache: dict = {"t": 0.0, "v": None}
+
+
+async def session_policy() -> dict:
+    import time as _t
+    now = _t.time()
+    if _policy_cache["v"] is not None and now - _policy_cache["t"] < 30:
+        return _policy_cache["v"]
+    import json as _json
+    from .db import Setting
+    v = dict(cfg.SESSION_POLICY)
+    try:
+        async with async_session() as s:
+            row = await s.get(Setting, "session_policy")
+        if row and row.value:
+            p = _json.loads(row.value)
+            v = {"max_sessions": int(p.get("max_sessions", v["max_sessions"])),
+                 "inactive_days": int(p.get("inactive_days", v["inactive_days"]))}
+    except Exception:
+        pass          # 库读失败退回进程默认（不阻断登录/鉴权）
+    _policy_cache.update(t=now, v=v)
+    return v
+
+
+def invalidate_policy_cache() -> None:
+    """sec 保存策略后由 admin 端点调用：本进程立即生效（其他进程 ≤30s 缓存过期同步）"""
+    _policy_cache["v"] = None
+
 
 def _thash(token: str) -> str:
     return hashlib.sha256(token.encode()).hexdigest()
@@ -51,9 +81,9 @@ async def login(username: str, password: str, ip: str = "", ua: str = "") -> dic
         now = int(time.time())
         now_ms = int(time.time() * 1000)
         # D47b 不活跃自动停用：验密通过后才判（不向未验密者泄露账号状态）
-        # 注意读 cfg.SESSION_POLICY（动态属性）——from-import 旧名会绑死设置时的 dict，
-        # sec 改策略后 auth 侧看不到新值（实测踩坑）
-        idle = int(cfg.SESSION_POLICY.get("inactive_days", 0) or 0)
+        # D59：策略经 session_policy() 按请求读库（多 worker 一致），不再读进程内存全局
+        pol = await session_policy()
+        idle = int(pol.get("inactive_days", 0) or 0)
         if idle and u.last_active and now_ms - u.last_active > idle * 86400_000:
             u.status = "disabled"
             u.last_active = 0
@@ -75,7 +105,7 @@ async def login(username: str, password: str, ip: str = "", ua: str = "") -> dic
                            iat=now_ms, exp=(now + JWT_TTL_MIN * 60) * 1000,
                            ts=dt.datetime.now().strftime("%Y-%m-%d %H:%M:%S")))
         await s.flush()
-        mx = int(cfg.SESSION_POLICY.get("max_sessions", 0) or 0)
+        mx = int(pol.get("max_sessions", 0) or 0)
         kicked = 0
         if mx > 0:
             rows = (await s.execute(
@@ -94,11 +124,22 @@ async def login(username: str, password: str, ip: str = "", ua: str = "") -> dic
                 await write(s, u.username, "session_kick", username,
                             {"kicked": kicked, "max": mx, "reason": "并发上限，挤掉最旧会话"})
         await s.commit()
-        # D57：登录入审计链（含来源 IP/UA——审计员核对登录地点的依据；此前从未入链）
-        from .audit import write
-        async with async_session() as s2:
-            await write(s2, u.username, "login", u.display_name or username,
-                        {"ip": ip or "-", "ua": (ua or "")[:60], "kicked": kicked})
+        # D59：顺手清理本用户 7 天前的撤销/过期登记行（每次登录插一行，不清理会无限膨胀）
+        from sqlalchemy import delete as _del, or_ as _or
+        await s.execute(_del(LoginSession).where(
+            LoginSession.username == u.username,
+            _or(LoginSession.revoked == True,                      # noqa: E712
+                LoginSession.exp < now_ms - 7 * 86400_000)))
+        await s.commit()
+        # D57：登录入审计链（含来源 IP/UA——审计员核对登录地点的依据；此前从未入链）。
+        # 兜底：审计写失败不影响登录本身（登录已生效，响应不该变 500）
+        try:
+            from .audit import write
+            async with async_session() as s2:
+                await write(s2, u.username, "login", u.display_name or username,
+                            {"ip": ip or "-", "ua": (ua or "")[:60], "kicked": kicked})
+        except Exception:
+            pass
         return {"token": token, "user": user_info(u), "kicked": kicked}
 
 
@@ -144,7 +185,7 @@ async def current_user(
         elif sess.revoked:
             raise HTTPException(401, "登录已在别处被顶替（并发会话上限），请重新登录")
         # D47b 不活跃停用（带 token 的静默挂机也覆盖）：活跃节流刷新（≥1h 才写库）
-        idle = int(cfg.SESSION_POLICY.get("inactive_days", 0) or 0)
+        idle = int((await session_policy()).get("inactive_days", 0) or 0)
         if idle and u.last_active and now_ms - u.last_active > idle * 86400_000:
             u.status = "disabled"
             u.last_active = 0

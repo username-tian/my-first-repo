@@ -129,7 +129,7 @@ def main():
     tt2 = login("t_idle47", "hanhai1234")
     check("S13 sec 恢复后可再登录", st == 200 and bool(tt2), st)
     # 清理：策略复位 + 删临时账号
-    call("POST", "/api/session/policy", {"max_sessions": 3, "inactive_days": 0}, t=tsec)
+    call("POST", "/api/session/policy", {"max_sessions": 1, "inactive_days": 0}, t=tsec)
     call("DELETE", "/api/admin/users/t_idle47", t=tsec)
 
     # ========== V 真向量端到端（D47c） ==========

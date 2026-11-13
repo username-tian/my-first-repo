@@ -605,6 +605,8 @@ async def session_policy_set(b: SessionPolicyIn, u=Depends(require_role("sec")))
         raise HTTPException(400, "不活跃停用天数须为 0（关闭）/30/60/90/180")
     cfg.SESSION_POLICY = {"max_sessions": b.max_sessions,
                           "inactive_days": b.inactive_days}
+    from ..auth import invalidate_policy_cache
+    invalidate_policy_cache()   # D59：本进程立即生效（其他进程 ≤30s 缓存过期同步）
     async with async_session() as s:
         row = await s.get(Setting, "session_policy")
         val = _json.dumps(cfg.SESSION_POLICY)
