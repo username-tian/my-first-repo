@@ -25,7 +25,7 @@ from .. import config as cfg
 from ..audit import write
 from ..auth import current_user
 from ..config import LLM_API_KEY
-from ..db import async_session
+from ..db import User, async_session
 from ..sandbox import UPLOADS
 
 router = APIRouter(prefix="/api/codelab", tags=["codelab"])
@@ -135,27 +135,73 @@ def _fence(lang: str) -> str:
 
 class RunIn(BaseModel):
     code: str
-    entry: str = ""        # 工作区入口文件（.py）：先把编辑器内容写回该文件，再以其为入口运行（D35）
+    entry: str = ""        # 工作区入口文件：先把编辑器内容写回该文件，再以其为入口运行（D35）
+    lang: str = ""         # 草稿语言 id（D54：不锁死 Python——python/node/…，缺省 python 兼容旧端）
+
+
+# ---------- 多语言运行时（D54）：注册表 + 自动探测，语言不锁死 ----------
+# 约束对所有语言一致：cwd=个人工作区、TTL 强杀、输出截断（沙箱口径不随语言放宽）。
+def _detect_node() -> str:
+    """便携 node（交付/开发树 tools/）优先，其次 PATH；都没有返回空（该语言不可运行）。
+    路径：…/hanhai/code/server/hanhai_server/routers → 上四级 = 仓库根，tools/node…"""
+    import shutil
+    portable = os.path.normpath(os.path.join(
+        os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))),
+        "..", "..", "tools", "node-v22.14.0-win-x64", "node.exe"))
+    if os.path.isfile(portable):
+        return portable
+    return shutil.which("node") or ""
+
+
+RUNTIMES: dict[str, dict] = {
+    "python": {"label": "Python", "exts": (".py", ".pyw", ".pyi"),
+               "exe": sys.executable, "draft": "_lab_main.py"},
+    "node": {"label": "JavaScript（Node）", "exts": (".js", ".mjs", ".cjs"),
+             "exe": _detect_node(), "draft": "_lab_main.js"},
+}
+
+
+def _rt_for_path(name: str) -> dict | None:
+    low = name.lower()
+    for rt in RUNTIMES.values():
+        if low.endswith(rt["exts"]):
+            return rt
+    return None
+
+
+@router.get("/runtimes")
+async def runtimes(u: User = Depends(current_user)):
+    """可用语言（前端据此显示语言选择器；探测不到运行时的语言置 ready=false 不可选）"""
+    return [{"id": k, "label": v["label"], "ready": bool(v["exe"]),
+             "exts": list(v["exts"])} for k, v in RUNTIMES.items()]
 
 
 @router.post("/run")
-async def run_code(b: RunIn, u=Depends(current_user)):
+async def run_code(b: RunIn, u: User = Depends(current_user)):
     ws = _ws(u.username)
     if b.entry:
         rp = _safe_rel(b.entry)
-        if not rp.endswith(".py"):
-            raise HTTPException(400, "运行入口仅支持 .py 文件")
+        rt = _rt_for_path(rp)
+        if not rt:
+            supported = " / ".join(v["label"] for v in RUNTIMES.values())
+            raise HTTPException(400, f"该文件语言运行时未接入（当前支持：{supported}）")
+        if not rt["exe"]:
+            raise HTTPException(400, f"{rt['label']} 运行时未安装（联系系统管理员）")
         target = os.path.join(ws, *rp.split("/"))
+        os.makedirs(os.path.dirname(target) or ws, exist_ok=True)   # 子目录入口首次写回时目录可能不存在
         with open(target, "w", encoding="utf-8") as f:   # 编辑器内容写回，保证所见即所跑
             f.write(b.code or "")
-        argv = (sys.executable, rp)
+        argv = (rt["exe"], rp)
         label = rp
     else:
-        target = os.path.join(ws, "_lab_main.py")
+        rt = RUNTIMES.get(b.lang) or RUNTIMES["python"]
+        if not rt["exe"]:
+            raise HTTPException(400, f"{rt['label']} 运行时未安装（联系系统管理员）")
+        target = os.path.join(ws, rt["draft"])
         with open(target, "w", encoding="utf-8") as f:
             f.write(b.code or "")
-        argv = (sys.executable, "_lab_main.py")
-        label = "_lab_main.py"
+        argv = (rt["exe"], rt["draft"])
+        label = rt["draft"]
     t0 = time.time()
     proc = await asyncio.create_subprocess_exec(
         *argv, cwd=ws,

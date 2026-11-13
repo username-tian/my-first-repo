@@ -2,7 +2,7 @@
   <div class="cl-page">
     <div class="ph">
       <h2>代码工坊</h2>
-      <span class="d">本地项目导入 · 多语言 AI 助手 · Python 沙箱运行</span>
+      <span class="d">本地项目导入 · 多语言 AI 助手 · 沙箱运行（Python / JavaScript）</span>
     </div>
 
     <div class="cl-grid">
@@ -10,10 +10,14 @@
       <div class="panel editor-panel">
         <div class="toolbar">
           <el-button type="primary" size="small" :loading="running"
-                     :disabled="!!curFile && !isPy" :title="isPy || !curFile ? '' : '沙箱仅支持运行 Python 文件'"
+                     :disabled="!!curFile && !isRunnable" :title="isRunnable || !curFile ? '' : '该文件语言运行时未接入（当前支持 Python / JavaScript）'"
                      @click="run">
             <el-icon><VideoPlay /></el-icon>运行<kbd>Ctrl + 回车</kbd>
           </el-button>
+          <!-- 草稿语言（D54）：编辑器没落在可运行文件上时，选草稿用什么跑 -->
+          <el-select v-if="draftLangs.length > 1 && !isRunnable" v-model="draftLang" size="small" style="width:130px">
+            <el-option v-for="r in draftLangs" :key="r.id" :value="r.id" :label="r.label" />
+          </el-select>
           <el-button size="small" @click="saveAs">保存为文件</el-button>
           <el-button size="small" :loading="importing" @click="pickZip">导入项目</el-button>
           <input ref="zipEl" type="file" accept=".zip" style="display:none" @change="doImport" />
@@ -98,7 +102,8 @@ const TPLS = [
   { name: '你好平台', code: `import sys, platform\nprint("瀚海明微 · 代码工坊")\nprint(sys.version.split()[0], platform.machine())` },
   { name: '写文件', code: `lines = ["第一行：巡检正常", "第二行：数据就绪"]\nwith open("note.txt", "w", encoding="utf-8") as f:\n    f.write("\\n".join(lines))\nprint("已写入工作区 note.txt")` },
   { name: '读文件', code: `try:\n    with open("note.txt", encoding="utf-8") as f:\n        print(f.read())\nexcept FileNotFoundError:\n    print("还没有 note.txt，先跑「写文件」模板")` },
-  { name: '统计计算', code: `import statistics as st\nxs = [88, 92, 79, 95, 84]\nprint("均值", st.mean(xs), "方差", round(st.pvariance(xs), 2))\nprint("达标(>=85)：", [x for x in xs if x >= 85])` }
+  { name: '统计计算', code: `import statistics as st\nxs = [88, 92, 79, 95, 84]\nprint("均值", st.mean(xs), "方差", round(st.pvariance(xs), 2))\nprint("达标(>=85)：", [x for x in xs if x >= 85])` },
+  { name: 'JS·你好', code: `// 代码工坊不止 Python：右下角语言选择器切 JavaScript 后点「运行」\nconst os = require('os')\nconsole.log('瀚海明微 · 代码工坊 (Node)')\nconsole.log(process.version, os.platform())` }
 ]
 
 const code = ref(TPLS[0].code)
@@ -116,6 +121,23 @@ const gutter = computed(() => {
   return Array.from({ length: n }, (_, i) => i + 1).join('\n')
 })
 const isPy = computed(() => (curFile.value || '').toLowerCase().endsWith('.py'))
+
+// 多语言运行时（D54）：语言不锁死——后端探测到的语言才可选/可运行
+const runtimes = ref([]), draftLang = ref('python')
+const runnableExts = computed(() => runtimes.value.flatMap(r => r.ready ? r.exts : []))
+const isRunnable = computed(() => {
+  const f = (curFile.value || '').toLowerCase()
+  return runnableExts.value.some(e => f.endsWith(e))
+})
+const draftLangs = computed(() => runtimes.value.filter(r => r.ready))
+async function loadRuntimes() {
+  try {
+    runtimes.value = await api('/api/codelab/runtimes')
+    if (!runtimes.value.some(r => r.id === draftLang.value && r.ready)) {
+      draftLang.value = (runtimes.value.find(r => r.ready) || {}).id || 'python'
+    }
+  } catch (e) { /* 探测失败按仅 Python 兜底 */ }
+}
 
 // 工作区文件树：目录可折叠，文件按相对路径组织（D35）
 const treeRows = computed(() => {
@@ -152,7 +174,9 @@ async function run() {
   try {
     last.value = await api('/api/codelab/run', {
       method: 'POST',
-      body: { code: code.value, entry: isPy.value ? curFile.value : '' }
+      body: { code: code.value,
+              entry: isRunnable.value ? curFile.value : '',
+              lang: isRunnable.value ? '' : draftLang.value }
     })
     if (last.value.exit === 0 && !last.value.killed) loadFiles()
   } catch (e) { ElMessage.error(String(e.message || e)) }
@@ -253,6 +277,7 @@ function syncScroll(e) {
 }
 onMounted(async () => {
   loadFiles()
+  loadRuntimes()
   try {
     const r = await api('/api/llm/models?type=chat')
     aiModels.value = r.models || []
