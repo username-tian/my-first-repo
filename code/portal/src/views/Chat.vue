@@ -105,14 +105,16 @@
           <div v-for="(m, i) in msgs" :key="i" class="msg" :class="m.role">
             <div class="bubble">
               <div v-if="m.file" class="ufile" :title="m.file"><el-icon :size="12"><Paperclip /></el-icon>{{ m.file }}</div>
-              <!-- 思考过程（推理模型）：思考中实时滚动尾部，正文开始后折叠为可展开块 -->
+              <!-- 思考过程（推理模型）：生成中恒展开实时跟随（D49——glm 思考与正文流式交错，
+                   「正文首字即折叠」会让思考全程不可见）；完成后自动收起为可展开块；
+                   _thinkOpen 三态：null=随自动（生成中开/完成收），true/false=用户手动覆盖 -->
               <div v-if="m.role === 'assistant' && m.think" class="think"
-                   :class="{ open: m._thinkOpen || (busy && i === msgs.length - 1 && !m.text) }">
-                <button class="think-h" type="button" @click="m._thinkOpen = !m._thinkOpen">
-                  <i class="tdot"></i>{{ busy && i === msgs.length - 1 && !m.text ? '深度思考中' : '思考过程' }}
-                  <span class="tn">{{ busy && i === msgs.length - 1 && !m.text ? m.think.length + ' 字' : (m._thinkOpen ? '收起' : '展开') }}</span>
+                   :class="{ open: m._thinkOpen === true || (busy && i === msgs.length - 1 && m._thinkOpen !== false) }">
+                <button class="think-h" type="button" @click="m._thinkOpen = !(m._thinkOpen === true)">
+                  <i class="tdot"></i>{{ busy && i === msgs.length - 1 ? '思考中 · 实时' : '思考过程' }}
+                  <span class="tn">{{ busy && i === msgs.length - 1 ? m.think.length + ' 字' : (m._thinkOpen === true ? '收起' : '展开') }}</span>
                 </button>
-                <div v-if="m._thinkOpen || (busy && i === msgs.length - 1 && !m.text)" class="think-b">{{ m.think.slice(-600) }}</div>
+                <div v-if="m._thinkOpen === true || (busy && i === msgs.length - 1 && m._thinkOpen !== false)" class="think-b">{{ m.think.slice(-600) }}</div>
               </div>
               <div v-if="m.role === 'assistant' && busy && i === msgs.length - 1 && !m.text && !m.think" class="waitdots"><span></span><span></span><span></span></div>
               <div v-if="m.role === 'assistant'" class="md" :class="{ typing: busy && i === msgs.length - 1 }"
@@ -462,7 +464,7 @@ async function send() {
 
 async function stream(question, opts = {}) {
   // reactive：SSE 回调持续写 a.text，必须是响应式代理才能驱动打字机渲染
-  const a = reactive({ role: 'assistant', id: null, text: '', citations: null, filtered_out: 0, artifact: null, think: '', _thinkOpen: false })
+  const a = reactive({ role: 'assistant', id: null, text: '', citations: null, filtered_out: 0, artifact: null, think: '', _thinkOpen: null })
   msgs.value.push(a)
   busy.value = true
   aborter.value = new AbortController()
@@ -471,8 +473,12 @@ async function stream(question, opts = {}) {
     await chatStream(question, ev => {
       if (ev.type === 'meta') { curId.value = ev.conv_id }
       else if (ev.type === 'citations') { a.citations = ev.records; a.filtered_out = ev.filtered_out }
-      else if (ev.type === 'delta') { if (!a.text) a._thinkOpen = false; a.text += ev.text }
-      else if (ev.type === 'think') a.think += ev.text
+      else if (ev.type === 'delta') { a.text += ev.text }
+      else if (ev.type === 'think') {
+        a.think += ev.text
+        // 思考框跟随滚动（D49 实时思考）：贴底显示最新内容
+        nextTick(() => { const el = document.querySelector('.think.open .think-b'); if (el) el.scrollTop = el.scrollHeight })
+      }
       else if (ev.type === 'saved') a.id = ev.msg_id
       else if (ev.type === 'artifact') a.artifact = { id: ev.job_id, name: ev.name, ext: ev.ext || 'docx' }
       nextTick(() => logEl.value?.scrollTo({ top: 1e9 }))

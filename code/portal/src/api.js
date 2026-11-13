@@ -143,6 +143,13 @@ export async function chatStream(query, onEvent, opts = {}) {
     idleTimer = setTimeout(() => { idleOut = true; reader.cancel().catch(() => {}) }, idleMs)
   }
   arm()
+  // 「停止生成」（D49）：fetchT 的 signal 中继只覆盖连接阶段（响应头一到就移除监听），
+  // 流读取阶段的打断必须在这里自己接——abort 时 cancel reader，读循环立即终止。
+  const onAbort = () => reader.cancel().catch(() => {})
+  if (opts.signal) {
+    if (opts.signal.aborted) onAbort()
+    else opts.signal.addEventListener('abort', onAbort)
+  }
   try {
     for (;;) {
       const { done, value } = await reader.read()
@@ -156,8 +163,13 @@ export async function chatStream(query, onEvent, opts = {}) {
         if (line) onEvent(JSON.parse(line.slice(6)))
       }
     }
+  } catch (e) {
+    // 用户主动停止：cancel 后 read() 抛错——归一为 AbortError，前端按「已停止」处理（不追加出错文案）
+    if (opts.signal?.aborted) throw new DOMException('aborted', 'AbortError')
+    throw e
   } finally {
     if (idleTimer) clearTimeout(idleTimer)
+    if (opts.signal) opts.signal.removeEventListener('abort', onAbort)
   }
   if (idleOut) throw new Error('连接空闲超时，回答可能不完整，请重试')
 }
