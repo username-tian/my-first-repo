@@ -130,8 +130,20 @@ def _extract_text(path: str, name: str) -> str:
             from pypdf import PdfReader
             return "\n".join((p.extract_text() or "") for p in PdfReader(path).pages)
         if low.endswith(".docx"):
+            # D55：表格类 docx（调查表/台账）正文段落几乎为空——必须连表格、页眉页脚一起取，
+            # 否则"上传成功但模型读不到内容"（用户实测：市场调查表附件被答「引用为无」）
             from docx import Document
-            return "\n".join(p.text for p in Document(path).paragraphs if p.text.strip())
+            doc = Document(path)
+            parts = [p.text for p in doc.paragraphs if p.text.strip()]
+            for sec in doc.sections:
+                for hf in (sec.header, sec.footer):
+                    parts += [p.text for p in hf.paragraphs if p.text.strip()]
+            for t in doc.tables:
+                for row in t.rows:
+                    cells = [c.text.strip() for c in row.cells]
+                    if any(cells):
+                        parts.append(" | ".join(cells))
+            return "\n".join(parts)
         with open(path, encoding="utf-8", errors="ignore") as f:
             return f.read()
     except Exception:
