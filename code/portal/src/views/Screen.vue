@@ -5,9 +5,9 @@
 
     <header>
       <div class="hl">
-        <LogoMark :size="34" />
+        <LogoMark :size="34" variant="dark" />
         <div>
-          <h1>瀚海明威 · 运营数据大屏</h1>
+          <h1>瀚海明微 · 运营数据大屏</h1>
         </div>
       </div>
       <div class="hr">
@@ -82,12 +82,13 @@
         <div class="panel rowpanel">
           <h3><i></i>沙箱与审批</h3>
           <div class="ringwrap">
-            <svg viewBox="0 0 72 72" class="ring">
-              <circle cx="36" cy="36" r="26" class="bgc" />
-              <circle cx="36" cy="36" r="26" class="fgc" :stroke-dasharray="ringArc" />
-              <text x="36" y="34" class="rv">{{ successRate }}%</text>
-              <text x="36" y="46" class="rl">任务成功率</text>
-            </svg>
+            <div class="ringbox">
+              <svg viewBox="0 0 72 72" class="ring">
+                <circle cx="36" cy="36" r="26" class="bgc" />
+                <circle cx="36" cy="36" r="26" class="fgc" :stroke-dasharray="ringArc" />
+              </svg>
+              <div class="rcenter"><b>{{ successRate }}%</b><span>成功率</span></div>
+            </div>
             <div class="chips">
               <div class="chip ok">沙箱完成<b>{{ m.kpis.jobs_done }}</b></div>
               <div class="chip bad">失败强杀<b>{{ m.kpis.jobs_fail }}</b></div>
@@ -103,13 +104,14 @@
         <div class="panel">
           <h3><i></i>账号构成</h3>
           <div class="donutwrap">
-            <svg viewBox="0 0 96 96" class="donut">
-              <circle cx="48" cy="48" r="34" class="bgc" />
-              <circle v-for="(s, i) in donutSegs" :key="i" cx="48" cy="48" r="34"
-                      :stroke="s.c" :stroke-dasharray="s.len + ' ' + (214 - s.len)" :stroke-dashoffset="s.off" />
-              <text x="48" y="46" class="rv">{{ m.kpis.users }}</text>
-              <text x="48" y="58" class="rl">在册账号</text>
-            </svg>
+            <div class="donutbox">
+              <svg viewBox="0 0 96 96" class="donut">
+                <circle cx="48" cy="48" r="34" class="bgc" />
+                <circle v-for="(s, i) in donutSegs" :key="i" cx="48" cy="48" r="34"
+                        :stroke="s.c" :stroke-dasharray="s.len + ' ' + (214 - s.len)" :stroke-dashoffset="s.off" />
+              </svg>
+              <div class="dcenter"><b>{{ m.kpis.users }}</b><span>在册账号</span></div>
+            </div>
             <div class="legend">
               <div v-for="(s, i) in donutSegs" :key="i"><i :style="{ background: s.c }"></i>{{ s.name }} <b>{{ s.v }}</b></div>
             </div>
@@ -348,14 +350,16 @@ h3 i { width: 4px; height: 15px; background: linear-gradient(#45e6ff, #ff5ca8); 
 .hbar .v, .qrow .v { width: 38px; flex: none; font-size: 12px; color: #eaf6ff; text-align: right; font-variant-numeric: tabular-nums; font-family: 'JetBrains Mono', 'Noto Sans SC', monospace; }
 
 .ringwrap { display: flex; align-items: center; gap: 18px; }
-.ring { width: 128px; height: 128px; flex: none; transform: rotate(-90deg); }
+.ringbox, .donutbox { position: relative; width: 128px; height: 128px; flex: none; }
+.ring, .donut { width: 100%; height: 100%; display: block; transform: rotate(-90deg); }
+.rcenter, .dcenter { position: absolute; inset: 0; display: flex; flex-direction: column;
+  align-items: center; justify-content: center; gap: 2px; pointer-events: none; }
+.rcenter b { font-size: 17px; color: #eaf6ff; font-family: 'JetBrains Mono', 'Noto Sans SC', monospace; }
+.rcenter span { font-size: 9px; color: #7d9cc9; letter-spacing: .1em; }
 .ring .bgc, .ring .fgc, .donut circle { fill: none; stroke-width: 8; }
 .ring .bgc { stroke: rgba(90, 150, 255, .13); }
 .ring .fgc { stroke: #37e6a0; stroke-linecap: round; filter: drop-shadow(0 0 6px rgba(55, 230, 160, .5));
   transition: stroke-dasharray 1s ease; }
-.ring text { transform: rotate(90deg); transform-origin: 36px 36px; }
-.ring .rv { font-size: 15px; fill: #eaf6ff; text-anchor: middle; font-weight: 600; font-family: 'JetBrains Mono', 'Noto Sans SC', monospace; }
-.ring .rl { font-size: 7px; fill: #7d9cc9; text-anchor: middle; letter-spacing: .1em; }
 .chips { flex: 1; display: grid; grid-template-columns: 1fr 1fr; gap: 9px; }
 .chip { border: 1px solid rgba(90, 150, 255, .22); border-radius: 9px; padding: 8px 11px; font-size: 11px;
   color: #9fc3ee; background: rgba(20, 40, 90, .3); display: flex; flex-direction: column; gap: 2px; }
@@ -363,10 +367,11 @@ h3 i { width: 4px; height: 15px; background: linear-gradient(#45e6ff, #ff5ca8); 
 .chip.ok b { color: #5cf2b3; } .chip.bad b { color: #ff8a5c; } .chip.wait b { color: #ffc857; }
 
 .donutwrap { display: flex; align-items: center; gap: 16px; }
-.donut { width: 128px; height: 128px; flex: none; transform: rotate(-90deg); }
 .donut .bgc { stroke: rgba(90, 150, 255, .12); }
 .donut circle:not(.bgc) { transition: stroke-dasharray .9s ease, stroke-dashoffset .9s ease; }
-.donut text { transform: rotate(90deg); transform-origin: 48px 48px; }
+.dcenter b { font-size: 26px; font-weight: 600; color: #eaf6ff; font-family: 'JetBrains Mono', 'Noto Sans SC', monospace;
+  text-shadow: 0 0 14px rgba(69, 230, 255, .4); line-height: 1; }
+.dcenter span { font-size: 10px; color: #7d9cc9; letter-spacing: .14em; line-height: 1; }
 .legend { flex: 1; display: grid; gap: 6px; font-size: 11.5px; color: #b9d4f5; }
 .legend div { display: flex; align-items: center; gap: 7px; }
 .legend i { width: 9px; height: 9px; border-radius: 3px; flex: none; }

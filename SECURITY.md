@@ -14,6 +14,7 @@
 3. **密钥管理**：
    - JWT 密钥：装机时随机生成，落 `/etc/hanhai.env`（600 权限）；开发态由启动脚本生成
    - LLM API Key：仅经环境变量 `HANHAI_LLM_API_KEY` 注入，页面不回显、不落库
+   - 外联模型密钥：`code/server/.llm_keys`（gitignored）由 config.py 启动时 setdefault 注入，不入库、不回显、不进离线交付包
 4. **上线检查单**：改全部演示账号密码 → `HANHAI_SEED=0` 停写种子数据 → 配置真推理端点 → 防火墙最小放行 → 建议加 nginx + TLS
 
 ## 内建安全机制（摘要）

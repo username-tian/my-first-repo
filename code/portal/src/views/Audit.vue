@@ -36,7 +36,7 @@
 <script setup>
 import { onMounted, reactive, ref } from 'vue'
 import { ElMessage } from 'element-plus'
-import { api, getToken } from '../api'
+import { api, fetchT, getToken } from '../api'
 
 const logs = ref([])
 const verifyResult = ref(null)
@@ -59,7 +59,7 @@ async function verify() { verifyResult.value = await api('/api/audit/verify') }
 async function exportCsv() {
   exporting.value = true
   try {
-    const res = await fetch('/api/audit/export' + qs(), {
+    const res = await fetchT('/api/audit/export' + qs(), {
       headers: { Authorization: 'Bearer ' + getToken() }
     })
     if (!res.ok) return ElMessage.error('导出失败：' + res.status)

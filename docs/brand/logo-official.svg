@@ -1,0 +1,47 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 420 190" width="420" height="190"
+     font-family="'Noto Sans SC','Source Han Sans SC',sans-serif">
+  <title>瀚海明微 · 官方徽标（D23 定稿，双变体）</title>
+  <!-- 双 H 连字（外竖笔顶端斜切）+ 四角星光；brand＝紫红·粉白（亮色门户）｜dark＝藏蓝·鎏金（深色物料） -->
+  <defs>
+    <radialGradient id="of-bbg" cx=".5" cy=".42" r=".8">
+      <stop offset="0" stop-color="#7A2549" /><stop offset="1" stop-color="#5A1A3C" />
+    </radialGradient>
+    <linearGradient id="of-blt" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#FFFFFF" /><stop offset="1" stop-color="#F2C9DC" />
+    </linearGradient>
+    <radialGradient id="of-bgl" cx=".5" cy=".5" r=".5">
+      <stop offset="0" stop-color="#FFFFFF" stop-opacity=".85" /><stop offset="1" stop-color="#FFFFFF" stop-opacity="0" />
+    </radialGradient>
+    <radialGradient id="of-dbg" cx=".5" cy=".42" r=".8">
+      <stop offset="0" stop-color="#122A55" /><stop offset="1" stop-color="#0D2145" />
+    </radialGradient>
+    <linearGradient id="of-dlt" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#F5D48A" /><stop offset="1" stop-color="#D89A3E" />
+    </linearGradient>
+    <radialGradient id="of-dgl" cx=".5" cy=".5" r=".5">
+      <stop offset="0" stop-color="#FFF6DC" stop-opacity=".85" /><stop offset="1" stop-color="#FFFFFF" stop-opacity="0" />
+    </radialGradient>
+  </defs>
+
+  <g transform="translate(24,20) scale(1.93) translate(-3.5,-3.5)">
+    <rect x="3.5" y="3.5" width="57" height="57" rx="15" fill="url(#of-bbg)" />
+    <rect x="6.5" y="6.5" width="51" height="51" rx="12" fill="none" stroke="#C98BA8" stroke-opacity=".38" stroke-width="1" />
+    <circle cx="32" cy="14" r="10.5" fill="url(#of-bgl)" />
+    <path d="M32 6 Q33.3 12.7 38 14 Q33.3 15.3 32 22 Q30.7 15.3 26 14 Q30.7 12.7 32 6 Z" fill="#FFFFFF" />
+    <path fill="url(#of-blt)" d="M15 30.5 L19.5 26 V50 H15 Z M24.5 26 H29 V50 H24.5 Z
+             M19.5 35.75 H24.5 V40.25 H19.5 Z M35 26 H39.5 V50 H35 Z
+             M39.5 35.75 H44.5 V40.25 H39.5 Z M44.5 26 L49 30.5 V50 H44.5 Z" />
+  </g>
+  <text x="79" y="166" text-anchor="middle" font-size="13" fill="#8a7f72">紫红变体 · 亮色门户</text>
+
+  <g transform="translate(232,20) scale(1.93) translate(-3.5,-3.5)">
+    <rect x="3.5" y="3.5" width="57" height="57" rx="15" fill="url(#of-dbg)" />
+    <rect x="6.5" y="6.5" width="51" height="51" rx="12" fill="none" stroke="#E0A94F" stroke-opacity=".38" stroke-width="1" />
+    <circle cx="32" cy="14" r="10.5" fill="url(#of-dgl)" />
+    <path d="M32 6 Q33.3 12.7 38 14 Q33.3 15.3 32 22 Q30.7 15.3 26 14 Q30.7 12.7 32 6 Z" fill="#FFF6DC" />
+    <path fill="url(#of-dlt)" d="M15 30.5 L19.5 26 V50 H15 Z M24.5 26 H29 V50 H24.5 Z
+             M19.5 35.75 H24.5 V40.25 H19.5 Z M35 26 H39.5 V50 H35 Z
+             M39.5 35.75 H44.5 V40.25 H39.5 Z M44.5 26 L49 30.5 V50 H44.5 Z" />
+  </g>
+  <text x="287" y="166" text-anchor="middle" font-size="13" fill="#8a7f72">藏蓝金变体 · 深色物料</text>
+</svg>

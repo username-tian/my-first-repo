@@ -1,8 +1,8 @@
 <div align="center">
 
-<img src="docs/brand/concept-b-sun-sea.svg" width="120" alt="瀚海明威标识" />
+<img src="docs/brand/concept-b-sun-sea.svg" width="120" alt="瀚海明微标识" />
 
-# 瀚海明威（Hanhai Mingwei）
+# 瀚海明微（Hanhai Mingwei）
 
 **完全离线的涉密内网 AI 知识与文档平台**
 
@@ -139,6 +139,7 @@ hanhai/
 | [docs/portal-design.md](docs/portal-design.md) | 门户页面、信息架构、设计令牌 |
 | [docs/business-logic.md](docs/business-logic.md) | 权限矩阵、状态机、全部业务规则 |
 | [docs/decisions.md](docs/decisions.md) | **决策记录 D1–D19**（先读这个了解为什么）|
+| [docs/model-sizing.md](docs/model-sizing.md) | 模型选型与算力配置（显存档位/并发/匹配度） |
 | [docs/manual/](docs/manual/) | 操作手册 + 界面截图 |
 
 ## 🔒 安全基线（摘要）
@@ -159,4 +160,4 @@ hanhai/
 
 ---
 
-<div align="center"><sub>瀚海明威 · 制度问答 · 公文起草 · 知识治理 —— 内网专用，未接入任何外部网络</sub></div>
+<div align="center"><sub>瀚海明微 · 制度问答 · 公文起草 · 知识治理 —— 内网专用，未接入任何外部网络</sub></div>

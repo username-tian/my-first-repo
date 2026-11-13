@@ -9,20 +9,20 @@
         <button type="button" :class="{ on: fullAcc }" @click="setMode(true)">完全访问</button>
       </span>
     </div>
-    <div v-for="c in CAPS" :key="c.id" class="caprow" :class="{ off: !caps[c.id] }">
+    <div v-for="c in avail" :key="c.id" class="caprow" :class="{ off: !caps[c.id] }">
       <span class="ci" :style="{ background: c.color }"><el-icon :size="14"><component :is="c.icon" /></el-icon></span>
       <div class="cmeta">
-        <div class="cn">{{ c.name }}<span v-if="c.admin && !isSys" class="lock">仅系统管理员</span></div>
+        <div class="cn">{{ c.name }}</div>
         <div class="cd">{{ c.desc }}</div>
       </div>
-      <el-switch v-if="!c.admin || isSys" :model-value="caps[c.id]" size="small" :aria-label="c.name" @change="toggleCap(c.id)" />
+      <el-switch :model-value="caps[c.id]" size="small" :aria-label="c.name" @change="toggleCap(c.id)" />
     </div>
     <div class="capnote">完全访问＝一键启用全部可用能力；<b>密级过滤与全程审计不因授权豁免</b>。文转图 / 视频制作需在「模型服务」注册对应离线推理端点后生效。</div>
   </div>
 </template>
 <script setup>
 import { useCaps } from '../caps'
-const { CAPS, caps, capsOpen, isSys, fullAcc, setMode, toggleCap } = useCaps()
+const { avail, caps, capsOpen, fullAcc, setMode, toggleCap } = useCaps()
 </script>
 <style scoped>
 .cappanel { margin-top: 10px; border: 1px solid var(--hh-border); border-radius: 10px; background: #f6f1e6; padding: 12px; text-align: left; }
@@ -39,7 +39,6 @@ const { CAPS, caps, capsOpen, isSys, fullAcc, setMode, toggleCap } = useCaps()
 .cmeta { flex: 1; min-width: 0; }
 .cn { font-size: 12.5px; font-weight: 600; color: var(--hh-ink); }
 .caprow.off .cn { color: var(--hh-text2); }
-.lock { font-size: 10.5px; color: var(--hh-text3); border: 1px solid var(--hh-border); border-radius: 999px; padding: 0 7px; margin-left: 6px; font-weight: 400; }
 .cd { font-size: 11px; color: var(--hh-text3); margin-top: 1px; line-height: 1.45; }
 .capnote { font-size: 11px; color: var(--hh-text3); line-height: 1.6; padding: 2px 2px 0; }
 .capnote b { color: var(--hh-text2); font-weight: 600; }

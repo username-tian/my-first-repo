@@ -31,6 +31,7 @@
           <el-tag v-if="s.embed_model" size="small" type="warning" effect="plain">向量 · {{ s.embed_model }}</el-tag>
         </div>
         <div class="mt">{{ s.note }}</div>
+        <div class="spops"><el-button link size="small" type="primary" @click.stop="$router.push('/chat?kb=' + s.id)">在此库提问</el-button></div>
         <div v-if="s.mine" class="spops" @click.stop>
           <el-button link size="small" type="primary" @click="openShare(s)">共享</el-button>
           <el-button v-if="s.pub_status !== 'published'" link size="small" type="primary" @click="openPublish(s)">发布</el-button>
@@ -62,6 +63,7 @@
           <el-radio-button value="link">链接 {{ counts.link }}</el-radio-button>
           <el-radio-button value="file">文件 {{ counts.file }}</el-radio-button>
         </el-radio-group>
+          <el-input v-model="docFilter" size="small" clearable placeholder="按标题过滤" style="width:170px;margin-left:10px" />
       </div>
 
       <el-table :data="shown" size="default" @selection-change="sel = $event">
@@ -69,7 +71,7 @@
         <el-table-column label="标题" min-width="260">
           <template #default="{ row }">
             <el-icon class="kt" :size="15"><component :is="KIND_ICON[row.kind]" /></el-icon>
-            <span class="ttitle">{{ row.title }}</span>
+            <span class="ttitle click" title="点击预览解析内容" @click="previewDoc(row)">{{ row.title }}</span>
             <span v-if="row.kind === 'link' && row.meta?.url" class="lurl" @click.stop>内网链接</span>
           </template>
         </el-table-column>
@@ -102,6 +104,7 @@
                 {{ row.enabled ? '停用' : '启用' }}
               </el-button>
               <el-button v-if="row.kind !== 'link'" link size="small" type="primary" @click="reparse(row)">重解析</el-button>
+              <el-button v-if="row.kind !== 'link'" link size="small" @click="toword(row)">Word</el-button>
               <el-button link size="small" type="danger" @click="delDoc(row)">删除</el-button>
             </template>
           </template>
@@ -131,6 +134,12 @@
       <div v-else class="pvtext">{{ pv.text }}</div>
     </el-drawer>
 
+    <!-- 文档预览抽屉（解析后切片） -->
+    <el-drawer v-model="pvDoc.show" :title="pvDoc.title" size="520px">
+      <div class="pvmeta">共 {{ pvDoc.total }} 个切片{{ pvDoc.total > 80 ? '，预览前 80 片' : '' }}</div>
+      <div v-for="(c, i) in pvDoc.chunks" :key="i" class="pvchunk"><b>{{ i + 1 }}</b>{{ c }}</div>
+    </el-drawer>
+
     <!-- 检索测试抽屉 -->
     <el-drawer v-model="testDlg" :title="`检索测试 · ${spaces.find(s => s.id === cur)?.name || ''}`" size="480px">
       <div class="trow">
@@ -153,18 +162,18 @@
       <el-form label-width="90px">
         <el-form-item label="库名"><el-input v-model="kbForm.name" maxlength="60" placeholder="如：我的项目资料库" /></el-form-item>
         <el-form-item label="导入文件">
-          <label class="batchbox">
-            <input type="file" multiple accept=".pdf,.docx,.txt,.md,.csv,.json" hidden @change="e => { kbFiles = [...e.target.files]; e.target.value = '' }" />
+          <label class="batchbox" @dragover.prevent @drop.prevent="dropFiles($event)">
+            <input type="file" multiple accept=".pdf,.docx,.txt,.md,.csv,.json,.jpg,.jpeg,.png,.bmp,.webp" hidden @change="e => { kbFiles = [...e.target.files]; e.target.value = '' }" />
             <span v-if="!kbFiles.length">选择文件（可选，支持多选）</span>
             <span v-else>已选 {{ kbFiles.length }} 个文件，创建后自动入库</span>
           </label>
         </el-form-item>
-        <el-form-item label="向量化模型">
+        <el-form-item label="检索模型（高级）">
           <el-select v-model="kbForm.embed_model" style="width:100%">
-            <el-option value="" label="系统默认（跟随平台配置）" />
+            <el-option value="" label="系统默认（推荐，跟随平台配置）" />
             <el-option v-for="m in embedModels" :key="m" :value="m" :label="m" />
           </el-select>
-          <div class="fhint">同组各库建议选同一个模型，检索口径一致（DAP 经验）</div>
+          <div class="fhint">由平台在建库与检索时自动调用，不确定就保持系统默认；同组各库选同一模型口径才一致</div>
         </el-form-item>
       </el-form>
       <template #footer>
@@ -246,8 +255,8 @@
             <span class="fhint" v-if="form._fname">已读入 {{ form._fname }}（{{ form.content.length }} 字）</span>
           </div>
           <div class="frow" v-else-if="form.kind === 'file'">
-            <label class="batchbox">
-              <input type="file" multiple accept=".pdf,.docx,.txt,.md,.csv,.json" hidden @change="e => { form._files = [...e.target.files]; e.target.value = '' }" />
+            <label class="batchbox" @dragover.prevent @drop.prevent="dropFiles($event)">
+              <input type="file" multiple accept=".pdf,.docx,.txt,.md,.csv,.json,.jpg,.jpeg,.png,.bmp,.webp" hidden @change="e => { form._files = [...e.target.files]; e.target.value = '' }" />
               <span v-if="!form._files?.length">选择文件（可多选：PDF / Word / 文本 / 数据）</span>
               <span v-else>已选 {{ form._files.length }} 个文件，入库后自动分块检索</span>
             </label>
@@ -264,10 +273,10 @@
   </div>
 </template>
 <script setup>
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, reactive, ref } from 'vue'
 import { Document, Histogram, Link, Paperclip } from '@element-plus/icons-vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { api } from '../api'
+import { api, fetchT, getToken } from '../api'
 import store from '../store'
 
 const KIND_CN = { doc: '文档', table: '表格', link: '链接', file: '文件' }
@@ -283,6 +292,23 @@ const PUB_ST = {
 
 const spaces = ref([])
 const docs = ref([])
+const pvDoc = reactive({ show: false, title: '', chunks: [], total: 0 })
+async function previewDoc(row) {
+  if (row.kind === 'link') return
+  pvDoc.show = true; pvDoc.title = row.title; pvDoc.chunks = []; pvDoc.total = 0
+  try {
+    const arr = await api('/api/kb/documents/' + row.id + '/chunks')
+    pvDoc.total = arr.length
+    pvDoc.chunks = arr.slice(0, 80)
+  } catch (e) { ElMessage.error('读取切片失败') }
+}
+const OK_EXT = /[.](pdf|docx|txt|md|csv|json)$/i
+function dropFiles(e) {
+  const fs = [...(e.dataTransfer?.files || [])].filter(f => OK_EXT.test(f.name))
+  if (!fs.length) return ElMessage.warning('仅支持 PDF / Word / 文本 / 数据 / 图片')
+  if (kbDlg.value) kbFiles.value = fs
+  else form._files = fs
+}
 const cur = ref(null)
 const kind = ref('all')
 const dlg = ref(false), uping = ref(false), fileEl = ref()
@@ -304,7 +330,12 @@ const counts = computed(() => {
   docs.value.forEach(d => { if (c[d.kind] != null) c[d.kind]++ })
   return c
 })
-const shown = computed(() => kind.value === 'all' ? docs.value : docs.value.filter(d => d.kind === kind.value))
+const docFilter = ref('')
+const shown = computed(() => {
+  let a = kind.value === 'all' ? docs.value : docs.value.filter(d => d.kind === kind.value)
+  const k = docFilter.value.trim()
+  return k ? a.filter(d => d.title.includes(k)) : a
+})
 const canPreview = computed(() => docs.value.some(d => d.kind !== 'link'))
 const currentShared = computed(() => spaces.value.find(s => s.id === cur.value)?.shared_to_me)
 const writableSpaces = computed(() => spaces.value.filter(s => s.writable))
@@ -386,6 +417,18 @@ async function toggleDoc(row) {
     ElMessage.success(row.enabled ? '已停用（退出检索，条目保留可审计）' : '已启用（恢复检索）')
     await load(cur.value)
   } catch (e) { ElMessage.error(String(e.message || e)) }
+}
+
+async function toword(row) {
+  const r = await fetchT('/api/kb/documents/' + row.id + '/toword', {
+    method: 'POST', headers: { Authorization: 'Bearer ' + getToken() } })
+  if (!r.ok) { ElMessage.error('转换失败（需库管理权限）'); return }
+  const blob = await r.blob()
+  const a = document.createElement('a')
+  a.href = URL.createObjectURL(blob)
+  a.download = (row.title || '文档').slice(0, 40) + '.docx'
+  a.click(); URL.revokeObjectURL(a.href)
+  ElMessage.success('已生成 Word（文本版，版式不还原）')
 }
 
 async function reparse(row) {
@@ -488,11 +531,11 @@ async function batchUpload(kbId, files) {
   const fd = new FormData()
   fd.append('kb_id', kbId)
   for (const f of files) fd.append('files', f)
-  const res = await fetch('/api/kb/documents/batch', {
+  const res = await fetchT('/api/kb/documents/batch', {
     method: 'POST',
-    headers: { Authorization: 'Bearer ' + localStorage.getItem('hanhai_token') },
+    headers: { Authorization: 'Bearer ' + getToken() },
     body: fd
-  })
+  }, 300_000)
   const r = await res.json().catch(() => ({}))
   if (!res.ok) throw new Error(r.detail || '批量入库失败')
   const bad = (r.results || []).filter(x => !x.ok)
@@ -535,9 +578,9 @@ async function doExport() {
   if (!sel.value.length) return
   exporting.value = true
   try {
-    const res = await fetch('/api/kb/export', {
+    const res = await fetchT('/api/kb/export', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + (await import('../api')).getToken() },
+      headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + getToken() },
       body: JSON.stringify({ doc_ids: sel.value.map(d => d.id) })
     })
     if (res.status === 200) {
@@ -604,6 +647,11 @@ onMounted(loadAll)
 .kmeta { font-size: 12px; color: var(--hh-text3); word-break: break-all; }
 .fhint { font-size: 11.5px; color: var(--hh-text3); margin-top: 4px; }
 .frow { display: flex; align-items: center; gap: 10px; margin-bottom: 8px; width: 100%; }
+.ttitle.click { cursor: pointer; }
+.ttitle.click:hover { color: var(--hh-primary); }
+.pvmeta { font-size: 12px; color: var(--hh-text3); margin-bottom: 10px; }
+.pvchunk { font-size: 12.5px; line-height: 1.8; padding: 8px 10px; border: 1px solid var(--hh-border); border-radius: 8px; margin-bottom: 8px; white-space: pre-wrap; color: var(--hh-text); }
+.pvchunk b { color: var(--hh-primary); margin-right: 8px; font-size: 11px; }
 .batchbox { display: inline-flex; align-items: center; height: 32px; border: 1px dashed var(--hh-border-strong); border-radius: 8px; padding: 0 14px; font-size: 12px; color: var(--hh-text2); cursor: pointer; background: var(--hh-surface); }
 .batchbox:hover { border-color: var(--hh-primary); color: var(--hh-primary); }
 .finput { font-size: 12px; color: var(--hh-text2); }

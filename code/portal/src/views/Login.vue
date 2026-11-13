@@ -2,9 +2,11 @@
   <div class="login-wrap">
     <!-- 左：档案封皮式品牌栏 -->
     <aside class="brand-side">
-      <LogoMark :size="44" class="seal" />
-      <h1 class="brand">瀚海明威</h1>
-      <p class="tagline">完全离线的涉密内网知识平台<br />制度问答 · 公文起草 · 知识治理</p>
+      <LogoMark :size="52" class="seal" />
+      <h1 class="brand">瀚海明微</h1>
+      <div class="py">HANHAI&nbsp;MINGWEI</div>
+      <div class="divline" aria-hidden="true"></div>
+      <p class="tagline">大模型智能体一体机 · 私有化AI专家</p>
       <ul class="ledger">
         <li><span class="k">团队授权</span><span class="v">库授权给团队 · 使用/编辑两维</span></li>
         <li><span class="k">三员分立</span><span class="v">系统 · 保密 · 审计 · 敏感操作双人经手</span></li>
@@ -59,7 +61,7 @@
 <script setup>
 import { ref } from 'vue'
 import { ElMessage } from 'element-plus'
-import { api, setToken } from '../api'
+import { api, fetchT, setToken } from '../api'
 import LogoMark from '../components/LogoMark.vue'
 import store from '../store'
 
@@ -78,7 +80,7 @@ async function doApply() {
     return ElMessage.warning('用户名与姓名必填')
   applying.value = true
   try {
-    const res = await fetch('/api/account-requests', {
+    const res = await fetchT('/api/account-requests', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(ap.value)
@@ -111,8 +113,10 @@ async function doLogin() {
 
 /* 左栏：档案封皮 —— 纸面、衬线、台账条目 */
 .brand-side { background: var(--hh-surface); border-right: 1px solid var(--hh-border); padding: 64px 56px 40px; display: flex; flex-direction: column; }
-.seal { width: 44px; height: 44px; border-radius: 8px; background: var(--hh-primary); color: #fff; display: flex; align-items: center; justify-content: center; font-family: var(--hh-serif); font-size: 22px; margin-bottom: 24px; }
-.brand { font-family: var(--hh-serif); font-size: 30px; font-weight: 500; letter-spacing: .04em; color: var(--hh-ink); }
+.seal { width: 52px; height: 52px; margin-bottom: 22px; }
+.brand { font-family: var(--hh-serif); font-size: 30px; font-weight: 500; letter-spacing: .04em; color: var(--hh-ink); margin-top: 2px; }
+.py { font-size: 11px; letter-spacing: .34em; color: var(--hh-text2); margin-top: 8px; }
+.divline { width: 190px; height: 1px; margin: 14px 0 4px; background: linear-gradient(90deg, var(--hh-border), transparent); }
 .tagline { font-size: 13px; color: var(--hh-text2); margin-top: 10px; line-height: 1.8; }
 .ledger { list-style: none; margin: 48px 0 0; padding: 0; }
 .ledger li { display: grid; grid-template-columns: 76px 1fr; gap: 14px; padding: 13px 0; border-top: 1px solid var(--hh-border); font-size: 12.5px; }

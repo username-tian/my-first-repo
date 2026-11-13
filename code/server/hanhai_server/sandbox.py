@@ -94,7 +94,7 @@ def render(doc, text):
 def std_doc(title):
     doc = Document()
     h = doc.sections[0].header.paragraphs[0]
-    h.text = "瀚海明威 · 自动生成"
+    h.text = "瀚海明微 · 自动生成"
     h.runs[0].font.size = Pt(9)
     wm = doc.add_paragraph()
     r = wm.add_run(f"水印：{owner} / {_today}（操作人水印，导出自动附加）")

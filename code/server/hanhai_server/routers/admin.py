@@ -1,3 +1,4 @@
+import re
 """治理面 API：审批 / 用户管理 / 组织与团队（DAP 式：建组·归属人·成员·库授权）/ 角色权限矩阵 / 通知。"""
 import datetime as dt
 
@@ -691,17 +692,57 @@ def _model_entries(kind: str = "chat", only_enabled: bool = True) -> list[dict]:
 
 @router.get("/llm/config")
 async def llm_config(u=Depends(require_role("sys"))):
+    # 附带账号选项（仅用户名+显示名，信息最小化）供「模型使用名单」选择器
+    async with async_session() as s:
+        user_opts = [{"username": r.username, "display_name": r.display_name}
+                     for r in (await s.execute(
+                         select(User.username, User.display_name)
+                         .where(User.status == "active")
+                         .order_by(User.username))).all()]
+    import os as _os
+    key_status = {m["api_key_env"]: bool(_os.environ.get(m["api_key_env"]))
+                  for m in cfg.LLM_MODEL_ENTRIES if m.get("api_key_env")}
+    models = [{**m, "blocked": cfg.model_blocked_offline(m)}
+              for m in cfg.LLM_MODEL_ENTRIES]
     return {"base_url": cfg.LLM_BASE_URL, "model": cfg.LLM_MODEL,
-            "models": cfg.LLM_MODEL_ENTRIES,
-            "key_set": bool(cfg.LLM_API_KEY)}
+            "models": models,
+            "user_options": user_opts,
+            "key_status": key_status,
+            "key_set": bool(cfg.LLM_API_KEY),
+            "offline": not cfg.ALLOW_EXTERNAL}   # D39 离线基线：外联端点已阻断（前端提示用）
+
+
+class WmIn(BaseModel):
+    on: bool
+
+
+@router.post("/admin/wm")
+async def wm_set(b: WmIn, u=Depends(require_role("sys"))):
+    """全局水印开关（D39，gap#3）：默认开；仅系统管理员可切换，写审计。"""
+    from ..db import Setting
+    async with async_session() as s:
+        row = await s.get(Setting, "wm_on")
+        if not row:
+            row = Setting(key="wm_on", value="1" if b.on else "0")
+            s.add(row)
+        row.value = "1" if b.on else "0"
+        await write(s, u.username, "wm_set", "开" if b.on else "关")
+        await s.commit()
+    return {"ok": True, "wm": b.on}
 
 
 class ModelEntryIn(BaseModel):
     name: str
-    type: str = "chat"            # chat | embedding
+    type: str = "chat"            # D21 模型目录 8 类：见 cfg.MODEL_TYPES
     enabled: bool = True
     is_default: bool = False
     note: str = ""
+    allowed_users: list[str] = []   # 使用名单（D20 按人开放）：空=全员；非空=仅名单内账号可用
+    base_url: str = ""              # 专属端点（D21）：空=平台统一端点；非空=该模型独立调用（联网 API）
+    api_key_env: str = ""           # 密钥环境变量名（不落库不回显，运行时 os.environ 解析）
+    context_len: int = 0            # 上下文窗口（元信息，0=未知）
+    max_tokens: int = 0             # 单次最大输出（>0 时调用透传）
+    fallback: str = ""              # 备用模型（D39，gap#7）：连接失败自动切换；空=无
 
 
 class LlmCfg(BaseModel):
@@ -723,13 +764,36 @@ async def llm_set(c: LlmCfg, u=Depends(require_role("sys"))):
     for m in c.models:
         if not (1 <= len(m.name.strip()) <= 64):
             raise HTTPException(400, f"模型名「{m.name[:32]}」须为 1-64 字")
-        if m.type not in ("chat", "embedding"):
-            raise HTTPException(400, f"模型「{m.name[:32]}」类型非法（chat/embedding）")
+        if m.type not in cfg.MODEL_TYPES:
+            raise HTTPException(400, f"模型「{m.name[:32]}」类型非法（可选：{'/'.join(cfg.MODEL_TYPES)}）")
+        if m.base_url and not (m.base_url.startswith("http://") or m.base_url.startswith("https://")):
+            raise HTTPException(400, f"模型「{m.name[:32]}」专属端点须以 http(s):// 开头")
+        if m.api_key_env and not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]{0,63}", m.api_key_env):
+            raise HTTPException(400, f"模型「{m.name[:32]}」密钥环境变量名非法（字母数字下划线，如 HANHAI_KEY_DEEPSEEK）")
+        if m.context_len < 0 or m.max_tokens < 0 or m.max_tokens > 262144:
+            raise HTTPException(400, f"模型「{m.name[:32]}」参数范围非法（最大输出 ≤ 262144）")
         if m.is_default and m.type != "chat":
             raise HTTPException(400, "仅对话模型可设为默认")
+        if m.fallback:   # D39：备用模型必须是注册表里的另一个条目（不能指向自己）
+            if m.fallback == m.name or m.fallback not in names:
+                raise HTTPException(400, f"模型「{m.name[:32]}」备用模型须为注册表中的其他模型")
     dft = [m for m in c.models if m.type == "chat" and m.is_default]
     if len(dft) > 1:
         raise HTTPException(400, "默认模型只能有一个")
+    # D20：至少保留一个「开放」的对话模型——全关会让全员对话无模型可用
+    if not any(m.type == "chat" and m.enabled for m in c.models):
+        raise HTTPException(400, "至少保留一个开放的对话模型（全部关闭将导致用户无模型可用）")
+    # D20 按人开放：使用名单必须真实存在（防手滑）；去重限长
+    for m in c.models:
+        m.allowed_users = sorted({u.strip() for u in m.allowed_users if u.strip()})[:200]
+    named = {u for m in c.models for u in m.allowed_users}
+    if named:
+        async with async_session() as s:
+            known = set((await s.execute(
+                select(User.username).where(User.username.in_(named)))).scalars().all())
+        unknown = named - known
+        if unknown:
+            raise HTTPException(400, f"使用名单包含不存在的账号：{', '.join(sorted(unknown))[:120]}")
     cfg.LLM_BASE_URL = c.base_url.rstrip("/")
     cfg.LLM_MODEL_ENTRIES = [m.model_dump() for m in c.models]
     cfg.sync_llm_models_from_entries()
@@ -753,13 +817,42 @@ async def llm_set(c: LlmCfg, u=Depends(require_role("sys"))):
 async def llm_models(type: str = "chat", u=Depends(current_user)):
     """模型选择器数据（全员可见；type=chat 对话页 / embedding 建库表单）。
     未配端点时对话模型退化为「内置模拟」；向量化退化为「内置伪向量」。"""
-    if type == "embedding":
-        ms = [m["name"] for m in _model_entries("embedding")]
-        return {"models": ms or ["内置伪向量"], "default": ms[0] if ms else "内置伪向量"}
-    if not cfg.LLM_BASE_URL:
+    # D20 按人开放：仅返回该账号可用的模型；D21 目录 8 类通用过滤
+    if type not in cfg.MODEL_TYPES:
+        type = "chat"
+    ms = cfg.user_model_names(u.username, type)
+    if type != "chat":
+        return {"models": ms, "default": ms[0] if ms else ""}
+    if not cfg.LLM_BASE_URL and not any(
+            m.get("base_url") for m in cfg.LLM_MODEL_ENTRIES
+            if m.get("type") == "chat" and m.get("enabled", True)):
         return {"models": ["内置模拟"], "default": "内置模拟", "live": False}
-    ms = [m["name"] for m in _model_entries("chat")]
-    return {"models": ms or [cfg.LLM_MODEL], "default": cfg.LLM_MODEL, "live": True}
+    ms = cfg.user_model_names(u.username, "chat")
+    return {"models": ms, "default": cfg.user_default_model(u.username), "live": True}
+
+
+class TestModelIn(BaseModel):
+    base_url: str = ""
+    api_key_env: str = ""
+    model: str = ""
+
+
+@router.post("/llm/test_model")
+async def llm_test_model(b: TestModelIn, u=Depends(require_role("sys"))):
+    """测试单个模型连通（弹窗「测试连接」）：专属端点优先，密钥经环境变量解析。"""
+    import httpx
+    import os as _os
+    base = (b.base_url or "").rstrip("/") or cfg.LLM_BASE_URL
+    if not base:
+        return {"ok": False, "msg": "未配置端点（专属端点与平台统一端点均为空）"}
+    key = (_os.environ.get(b.api_key_env) if b.api_key_env else "") or cfg.LLM_API_KEY
+    headers = {"Authorization": f"Bearer {key}"} if key else {}
+    try:
+        async with httpx.AsyncClient(timeout=8) as cli:
+            r = await cli.get(base + "/models", headers=headers)
+        return {"ok": r.status_code < 500, "msg": f"HTTP {r.status_code}"}
+    except Exception as e:
+        return {"ok": False, "msg": str(e)[:120]}
 
 
 @router.post("/llm/test")

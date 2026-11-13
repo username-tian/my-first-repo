@@ -1,3 +1,4 @@
+import asyncio
 """JWT 认证 + 角色守卫（改密后旧 token 按 pwd_changed_at 即时吊销）。"""
 import datetime as dt
 import time
@@ -22,10 +23,11 @@ async def login(username: str, password: str) -> dict:
             select(User).where(User.username == username))).scalar_one_or_none()
         if not u:
             # 防时序侧信道：用户不存在也跑一次同代价的 PBKDF2，无法按耗时枚举用户名
-            verify_pwd(password, hash_pwd("dummy-timing-equalizer"))
+            await asyncio.to_thread(verify_pwd, password,
+                                     await asyncio.to_thread(hash_pwd, "dummy-timing-equalizer"))
             await record_fail(username)
             raise HTTPException(401, "用户名或密码错误")
-        if not verify_pwd(password, u.pwd):
+        if not await asyncio.to_thread(verify_pwd, password, u.pwd):
             await record_fail(username)
             raise HTTPException(401, "用户名或密码错误")
         if u.status != "active":

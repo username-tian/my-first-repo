@@ -244,7 +244,7 @@ st, r = call("POST", f"/api/account-requests/{rq['id']}/verdict",
              {"approve": True, "role": "user", "password": "xl123456"}, tsec)
 check("J", "审批开通建号", st == 200, (st, r))
 st, _, u = login("xlei", "xl123456")
-check("J", "新号可登录且菜单正确", st == 200 and u["menus"] == ["dash", "chat", "kb", "assistant", "friends", "approval"], u)
+check("J", "新号可登录且菜单正确", st == 200 and set(u["menus"]) >= {"dash", "chat", "kb", "assistant", "friends", "approval"}, u)
 st, _ = call("POST", f"/api/account-requests/{rq['id']}/verdict", {"approve": True, "role": "user", "password": "xl123456"}, tsec)
 check("J", "重复审批被拒（404）", st == 404, st)
 

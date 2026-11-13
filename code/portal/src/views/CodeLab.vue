@@ -2,20 +2,25 @@
   <div class="cl-page">
     <div class="ph">
       <h2>代码工坊</h2>
-      <span class="d">Python 沙箱执行 · 工作区跨轮持久 · AI 助手解释 / 修复</span>
+      <span class="d">本地项目导入 · 多语言 AI 助手 · Python 沙箱运行</span>
     </div>
 
     <div class="cl-grid">
       <!-- 左：编辑器 -->
       <div class="panel editor-panel">
         <div class="toolbar">
-          <el-button type="primary" size="small" :loading="running" @click="run">
+          <el-button type="primary" size="small" :loading="running"
+                     :disabled="!!curFile && !isPy" :title="isPy || !curFile ? '' : '沙箱仅支持运行 Python 文件'"
+                     @click="run">
             <el-icon><VideoPlay /></el-icon>运行<kbd>Ctrl + 回车</kbd>
           </el-button>
+          <el-button size="small" @click="saveAs">保存为文件</el-button>
+          <el-button size="small" :loading="importing" @click="pickZip">导入项目</el-button>
+          <input ref="zipEl" type="file" accept=".zip" style="display:none" @change="doImport" />
           <span class="tpl">模板：</span>
-          <button v-for="(t, i) in TPLS" :key="i" class="tplbtn" @click="code = t.code">{{ t.name }}</button>
+          <button v-for="(t, i) in TPLS" :key="i" class="tplbtn" @click="code = t.code; curFile = ''">{{ t.name }}</button>
           <span style="flex:1"></span>
-          <span class="wstip">工作区文件可直接 open() 读写，跨轮保留</span>
+          <span v-if="curFile" class="wstip curinfo">{{ curFile }}<template v-if="curLang"> · {{ curLang }}</template></span>
         </div>
         <div class="editor">
           <pre class="gutter" aria-hidden="true">{{ gutter }}</pre>
@@ -43,21 +48,40 @@
         <div class="panel files-panel">
           <h3><i></i>工作区文件<span class="h3s" @click="loadFiles" role="button">刷新</span></h3>
           <div class="flist">
-            <div v-for="f in files" :key="f.name" class="frow" :title="`${f.name} · ${f.size} 字节 · ${f.ts}（点击载入编辑器）`" @click="loadFile(f.name)">
-              <el-icon><Document /></el-icon>
-              <span class="fn">{{ f.name }}</span>
-              <span class="fs">{{ f.size }} 字节 · {{ f.ts }}</span>
+            <div v-for="r in treeRows" :key="r.path" class="frow"
+                 :class="{ dir: r.dir, cur: !r.dir && r.path === curFile }"
+                 :style="{ paddingLeft: (9 + r.depth * 14) + 'px' }"
+                 :title="r.dir ? r.path : `${r.path} · ${r.size} 字节 · ${r.ts}${r.lang ? ' · ' + r.lang : ''}`"
+                 @click="r.dir ? toggleDir(r.path) : loadFile(r.path)">
+              <el-icon>
+                <FolderOpened v-if="r.dir && expanded.includes(r.path)" />
+                <Folder v-else-if="r.dir" />
+                <Document v-else />
+              </el-icon>
+              <span class="fn">{{ r.name }}</span>
+              <el-tag v-if="!r.dir && r.lang" size="small" effect="plain" class="ftag">{{ r.lang }}</el-tag>
+              <span v-if="!r.dir" class="fs">{{ r.size }} 字节</span>
+              <span v-if="!r.dir" class="dl" title="下载到本机" @click.stop="dlFile(r.path)">下载</span>
             </div>
-            <div v-if="!files.length" class="empty">暂无文件——在代码里 open('xx.txt','w') 写一个试试</div>
+            <div v-if="!files.length" class="empty">暂无文件——保存 / 运行生成 / 导入 zip 项目</div>
           </div>
         </div>
         <div class="panel ai-panel">
-          <h3><i></i>AI 助手</h3>
+          <h3><i></i>AI 助手
+            <el-select v-model="aiModel" size="small" style="width:150px;margin-left:auto" title="AI 助手使用的模型">
+              <el-option v-for="m in aiModels" :key="m" :value="m" :label="m" />
+            </el-select>
+          </h3>
           <div class="airow">
             <el-button size="small" :disabled="!code.trim() || aiLoading" :loading="aiLoading && aiMode === 'explain'" @click="askAi('explain')">解释这段代码</el-button>
             <el-button size="small" type="danger" plain :disabled="!last?.stderr" :loading="aiLoading && aiMode === 'fix'" @click="askAi('fix')">报错了，帮我修</el-button>
           </div>
-          <div v-if="aiOut" class="aiout" :class="{ off: !aiLive }">{{ aiOut }}</div>
+          <el-select v-if="files.length" v-model="aiCtx" multiple collapse-tags collapse-tags-tooltip clearable
+                     size="small" class="ctxsel" placeholder="附加上下文文件（可选 ≤3，AI 一并参考）"
+                     title="把这些工作区文件发给 AI 作参考">
+            <el-option v-for="f in files" :key="f.name" :value="f.name" :label="f.name" />
+          </el-select>
+          <div v-if="aiOut" class="aiout" :class="{ off: !aiLive }">{{ aiOut }}<span v-if="aiUsed" class="aim">—— {{ aiUsed }}</span></div>
         </div>
       </div>
     </div>
@@ -66,12 +90,12 @@
 
 <script setup>
 import { computed, onMounted, ref } from 'vue'
-import { ElMessage } from 'element-plus'
-import { VideoPlay, Document } from '@element-plus/icons-vue'
-import { api } from '../api'
+import { ElMessage, ElMessageBox } from 'element-plus'
+import { VideoPlay, Document, Folder, FolderOpened } from '@element-plus/icons-vue'
+import { api, fetchT, getToken } from '../api'
 
 const TPLS = [
-  { name: '你好平台', code: `import sys, platform\nprint("瀚海明威 · 代码工坊")\nprint(sys.version.split()[0], platform.machine())` },
+  { name: '你好平台', code: `import sys, platform\nprint("瀚海明微 · 代码工坊")\nprint(sys.version.split()[0], platform.machine())` },
   { name: '写文件', code: `lines = ["第一行：巡检正常", "第二行：数据就绪"]\nwith open("note.txt", "w", encoding="utf-8") as f:\n    f.write("\\n".join(lines))\nprint("已写入工作区 note.txt")` },
   { name: '读文件', code: `try:\n    with open("note.txt", encoding="utf-8") as f:\n        print(f.read())\nexcept FileNotFoundError:\n    print("还没有 note.txt，先跑「写文件」模板")` },
   { name: '统计计算', code: `import statistics as st\nxs = [88, 92, 79, 95, 84]\nprint("均值", st.mean(xs), "方差", round(st.pvariance(xs), 2))\nprint("达标(>=85)：", [x for x in xs if x >= 85])` }
@@ -81,30 +105,75 @@ const code = ref(TPLS[0].code)
 const running = ref(false), last = ref(null)
 const files = ref([])
 const aiLoading = ref(false), aiMode = ref(''), aiOut = ref(''), aiLive = ref(true)
+const aiModels = ref([]), aiModel = ref(''), aiUsed = ref(''), curFile = ref(''), curLang = ref('')
+const aiCtx = ref([])
+const expanded = ref([])
+const zipEl = ref(), importing = ref(false)
 const taEl = ref()
 
 const gutter = computed(() => {
   const n = Math.max(code.value.split('\n').length, 1)
   return Array.from({ length: n }, (_, i) => i + 1).join('\n')
 })
+const isPy = computed(() => (curFile.value || '').toLowerCase().endsWith('.py'))
+
+// 工作区文件树：目录可折叠，文件按相对路径组织（D35）
+const treeRows = computed(() => {
+  const dirSet = new Set()
+  for (const f of files.value) {
+    const segs = f.name.split('/')
+    for (let i = 1; i < segs.length; i++) dirSet.add(segs.slice(0, i).join('/'))
+  }
+  const rows = []
+  const walk = (prefix, depth) => {
+    const dirs = [...dirSet].filter(d => d.split('/').length === depth + 1
+      && (prefix ? d.startsWith(prefix + '/') : true)).sort()
+    for (const d of dirs) {
+      if (prefix && !d.startsWith(prefix + '/')) continue
+      rows.push({ path: d, name: d.split('/').pop(), depth, dir: true })
+      if (expanded.value.includes(d)) walk(d, depth + 1)
+    }
+    const fs = files.value.filter(f => f.name.split('/').length === depth + 1
+      && (prefix ? f.name.startsWith(prefix + '/') : true))
+      .sort((a, b) => a.name.split('/').pop().localeCompare(b.name.split('/').pop()))
+    for (const f of fs) rows.push({ ...f, path: f.name, name: f.name.split('/').pop(), depth, dir: false })
+  }
+  walk('', 0)
+  return rows
+})
+function toggleDir(d) {
+  const i = expanded.value.indexOf(d)
+  i < 0 ? expanded.value.push(d) : expanded.value.splice(i, 1)
+}
 
 async function run() {
   if (running.value) return
   running.value = true
   try {
-    last.value = await api('/api/codelab/run', { method: 'POST', body: { code: code.value } })
+    last.value = await api('/api/codelab/run', {
+      method: 'POST',
+      body: { code: code.value, entry: isPy.value ? curFile.value : '' }
+    })
     if (last.value.exit === 0 && !last.value.killed) loadFiles()
   } catch (e) { ElMessage.error(String(e.message || e)) }
   finally { running.value = false }
 }
 async function loadFiles() {
-  try { files.value = await api('/api/codelab/files') } catch (e) { /* */ }
+  try {
+    files.value = await api('/api/codelab/files')
+    for (const f of files.value) {          // 顶层目录默认展开
+      const segs = f.name.split('/')
+      if (segs.length > 1 && !expanded.value.includes(segs[0])) expanded.value.push(segs[0])
+    }
+  } catch (e) { /* */ }
 }
 async function loadFile(name) {
   try {
     const r = await api(`/api/codelab/file?name=${encodeURIComponent(name)}`)
     code.value = r.content
-    ElMessage.success(`已载入 ${name}（${r.content.length} 字）`)
+    curFile.value = name
+    curLang.value = r.lang || files.value.find(f => f.name === name)?.lang || ''
+    ElMessage.success(`已载入 ${name}（${r.content.length} 字${curLang.value ? ' · ' + curLang.value : ''}）`)
   } catch (e) { ElMessage.error(String(e.message || e)) }
 }
 async function askAi(mode) {
@@ -114,12 +183,60 @@ async function askAi(mode) {
   try {
     const r = await api('/api/codelab/ai', {
       method: 'POST',
-      body: { code: code.value, error: mode === 'fix' ? (last.value?.stderr || '') : '' }
+      body: {
+        code: code.value,
+        error: mode === 'fix' ? (last.value?.stderr || '') : '',
+        model: aiModel.value || '',
+        path: curFile.value || '',
+        context: aiCtx.value.slice(0, 3)
+      }
     })
     aiOut.value = r.answer
     aiLive.value = r.live
+    if (r.model) aiUsed.value = r.lang ? `${r.model} · ${r.lang}` : r.model
   } catch (e) { aiOut.value = String(e.message || e); aiLive.value = false }
   finally { aiLoading.value = false }
+}
+async function saveAs() {
+  try {
+    const { value } = await ElMessageBox.prompt('保存到工作区（可用 / 分子目录，跨轮持久）', '保存为文件', {
+      inputValue: curFile.value || 'mycode.py',
+      inputPattern: /^[^\\:*?"<>|]+$/,
+      inputErrorMessage: '不能包含 \\ : * ? " < > |（可用 / 分子目录）'
+    })
+    const r = await api('/api/codelab/save', { method: 'POST', body: { name: value.trim(), content: code.value } })
+    curFile.value = r.name
+    curLang.value = files.value.find(f => f.name === r.name)?.lang || ''
+    loadFiles()
+    ElMessage.success(`已保存 ${r.name}（${r.size} 字节）`)
+  } catch (e) { /* 取消不提示 */ }
+}
+async function dlFile(name) {
+  const r = await fetchT(`/api/codelab/file?name=${encodeURIComponent(name)}&download=1`,
+    { headers: { Authorization: 'Bearer ' + getToken() } })
+  if (!r.ok) return ElMessage.error('下载失败')
+  const blob = await r.blob()
+  const a = document.createElement('a')
+  a.href = URL.createObjectURL(blob); a.download = name.split('/').pop(); a.click(); URL.revokeObjectURL(a.href)
+}
+function pickZip() { zipEl.value?.click() }
+async function doImport(e) {
+  const f = e.target.files?.[0]
+  e.target.value = ''
+  if (!f) return
+  importing.value = true
+  try {
+    const fd = new FormData()
+    fd.append('file', f)
+    const r = await fetchT('/api/codelab/import', {
+      method: 'POST', headers: { Authorization: 'Bearer ' + getToken() }, body: fd
+    })
+    const j = await r.json()
+    if (!r.ok) throw new Error(j.detail || '导入失败')
+    ElMessage.success(`已导入 ${j.project}（${j.files} 个文件${j.skipped ? `，跳过 ${j.skipped} 个` : ''}）`)
+    await loadFiles()
+  } catch (err) { ElMessage.error(String(err.message || err)) }
+  finally { importing.value = false }
 }
 function onKey(e) {
   if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); run() }
@@ -134,7 +251,14 @@ function syncScroll(e) {
   const g = e.target.parentElement.querySelector('.gutter')
   if (g) g.scrollTop = e.target.scrollTop
 }
-onMounted(loadFiles)
+onMounted(async () => {
+  loadFiles()
+  try {
+    const r = await api('/api/llm/models?type=chat')
+    aiModels.value = r.models || []
+    if (r.default) aiModel.value = r.default
+  } catch (e) { /* */ }
+})
 </script>
 
 <style scoped>
@@ -175,10 +299,20 @@ h3 i { width: 4px; height: 14px; background: linear-gradient(var(--hh-primary), 
 .frow { display: flex; align-items: center; gap: 8px; padding: 6px 9px; border: 1px solid var(--hh-border);
   border-radius: 8px; cursor: pointer; font-size: 12px; color: var(--hh-text2); }
 .frow:hover { border-color: var(--hh-primary); color: var(--hh-text); }
-.frow .fn { color: var(--hh-text); font-family: 'JetBrains Mono', 'Noto Sans SC', monospace; }
+.frow.dir { cursor: pointer; color: var(--hh-text2); background: var(--hh-raised); }
+.frow.dir .fn { font-weight: 600; }
+.frow.cur { border-color: var(--hh-primary); color: var(--hh-primary); }
+.frow .fn { color: var(--hh-ink); font-family: 'JetBrains Mono', 'Noto Sans SC', monospace;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .frow .fs { margin-left: auto; font-size: 10.5px; color: var(--hh-text3); flex: none; }
-.ai-panel { flex: none; max-height: 240px; }
+.frow .ftag { flex: none; transform: scale(.9); }
+.ai-panel { flex: none; max-height: 272px; }
+.frow .dl { flex: none; font-size: 11px; color: var(--hh-primary); cursor: pointer; padding: 0 2px; }
+.aim { display: block; margin-top: 6px; font-size: 11px; color: var(--hh-text3); text-align: right; }
 .airow { display: flex; gap: 8px; margin-bottom: 8px; }
+.ctxsel { width: 100%; margin-bottom: 8px; }
+.curinfo { font-family: 'JetBrains Mono', 'Noto Sans SC', monospace; max-width: 40%; overflow: hidden;
+  text-overflow: ellipsis; white-space: nowrap; }
 .aiout { flex: 1; overflow: auto; font-size: 12.5px; line-height: 1.7; white-space: pre-wrap; word-break: break-word;
   background: var(--hh-raised); border-radius: 8px; padding: 9px 11px; color: var(--hh-text); }
 .aiout.off { color: var(--hh-text3); }

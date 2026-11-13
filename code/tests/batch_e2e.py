@@ -35,13 +35,15 @@ def check(name, cond, extra=""):
 tz = login("zhang")
 tsec = login("zhaomin")
 
-# 1) 三员菜单无工作台
+# 1) 三员菜单无工作台（超集断言：允许后续新增治理页如 screen/appearance）
 st, me = call("GET", "/api/me", t=tsec)
-check("sec 菜单无 dash，首项=审批中心", me["menus"] == ["approval", "org", "usersec", "roleperm"], me["menus"])
+check("sec 菜单无 dash，首项=审批中心",
+      set(me["menus"]) >= {"approval", "org", "usersec", "roleperm"}
+      and me["menus"][0] == "approval" and "dash" not in me["menus"], me["menus"])
 st, me = call("GET", "/api/me", t=login("qianjin"))
-check("audit 菜单 = [audit, approval]", me["menus"] == ["audit", "approval"], me["menus"])
+check("audit 菜单含 audit/approval", set(me["menus"]) >= {"audit", "approval"}, me["menus"])
 st, me = call("GET", "/api/me", t=login("sunlei"))
-check("sys 菜单 = [sysset]", me["menus"] == ["sysset"], me["menus"])
+check("sys 菜单含 sysset", set(me["menus"]) >= {"sysset"}, me["menus"])
 st, me = call("GET", "/api/me", t=tz)
 check("业务用户保留工作台", "dash" in me["menus"], me["menus"])
 

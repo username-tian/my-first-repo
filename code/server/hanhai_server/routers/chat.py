@@ -8,7 +8,7 @@ import json
 
 import httpx
 from fastapi import APIRouter, Depends, HTTPException
-from sqlalchemy import select, text
+from sqlalchemy import or_, select, text
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 
@@ -29,6 +29,29 @@ PERSONAS = {
     "expert_guzhang": "你是故障诊断助手，按现象→可能原因→处置步骤的结构回答，安全事项置顶。",
 }
 
+# 平台能力自我认知（D38/D39）：仅当用户问平台功能/怎么用时生效（条件附录，置于知识问答规则之后——
+# 前置会稀释小模型对「仅依据引用」的遵循，实测 A1 漏数字、A2 拿不相关引用硬答）。
+_PLATFORM = (
+    "\n（平台功能附录——仅当用户询问平台功能、能力或怎么用时才使用，此时不需要知识库引用，"
+    "禁止以「无引用/无依据」为由拒绝：你是瀚海明微（涉密内网 AI 知识平台）的助手。"
+    "① 技能＝可复用的提示词模板：本页任意一条回答下方都有「存为技能」按钮，一键把当前对话总结成技能草稿；"
+    "「助手与技能」页可创建并发布技能（发布到团队/全局须经组长与保密管理员审批）；"
+    "输入框输入「/技能名」可直接调用技能。"
+    "② 知识库：上传 PDF/Word/图片入库，回答自动带引用；③ 定时任务：定期自动执行知识库问答；"
+    "④ 代码工坊：Python 沙箱运行＋本地项目 zip 导入＋AI 辅助编程；⑤ 任意回答可一键转 Word 文档。）\n")
+
+
+def _fallback_chain(username: str, want: str = "") -> list[str]:
+    """D39 备用模型调用链：指定模型 → 条目 fallback 字段 → 账号默认；
+    剔除未配置/离线基线阻断的模型，返回可实际调用的有序候选（可能为空 → 走模拟分支）。"""
+    chain, seen = [], set()
+    for cand in (want or "", cfg.model_entry(want or "").get("fallback") or "",
+                 cfg.user_default_model(username)):
+        if cand and cand not in seen and cfg.llm_target(cand)[0]:
+            chain.append(cand)
+            seen.add(cand)
+    return chain
+
 
 class ChatIn(BaseModel):
     query: str
@@ -41,6 +64,7 @@ class ChatIn(BaseModel):
     doc_title: str = ""             # 产物文档名（默认取问题前缀）
     model: str = ""                 # 本次回答使用的模型（空=默认模型）
     regen: bool = False             # 重新生成：复用会话内最后一条提问，删除其后旧答案
+    think: bool = True              # 深度思考（推理模型）：False=请求上游关闭思考段，直出答案
 
     @property
     def valid(self) -> bool:
@@ -100,6 +124,14 @@ async def chat_stream(body: ChatIn, u: User = Depends(current_user)):
     # 助手绑定模型优先（用户未显式选模型时）；DAP：应用绑定模型，点开直接用
     if agent_model and not body.model:
         body.model = agent_model
+    # 模型开放治理（D20 含按人开放）：仅「对该账号开放」的对话模型可被实际调用；
+    # 停用/未知/不在名单/助手绑定后失效的模型一律回退该账号的默认——
+    # 前端选择器隐藏之外，接口直连也无法绕过（管理员调整即时生效）。
+    _my_models = set(cfg.user_model_names(u.username, "chat"))
+    if not _my_models:
+        raise HTTPException(403, "当前账号没有可用的对话模型（模型使用名单未包含你），请联系系统管理员")
+    if body.model and body.model not in _my_models:
+        body.model = ""
 
     file_row = None
     if body.file_id:
@@ -165,11 +197,12 @@ async def chat_stream(body: ChatIn, u: User = Depends(current_user)):
             if txt:
                 file_ctx = (f"附件《{file_row.filename}》内容（节选）：\n"
                             f"{txt[:24000]}\n\n")
-        instr = ("你是涉密内网知识助手，优先依据用户附件内容回答（注明出自附件），"
-                 "制度依据逐条标注出处；没有依据就直说不知道。"
-                 if file_ctx else
-                 "你是涉密内网知识助手，仅依据以下引用内容回答，逐条标注出处；"
-                 "没有依据就直说不知道。")
+        instr = (("本轮知识问答：优先依据用户附件内容回答（注明出自附件），"
+                  "制度依据逐条标注出处；没有依据就直说不知道。"
+                  if file_ctx else
+                  "本轮知识问答：仅依据以下引用内容回答，逐条标注出处；"
+                  "引用与问题无关时不得使用，直接回答不知道。")
+                 + _PLATFORM)
         prompt = (f"{prefix}{instr}结合之前的对话理解本轮问题。\n\n"
                   f"引用：\n{ctx or '（无）'}\n\n{file_ctx}此前对话：\n{hist_txt or '（无）'}\n\n问题：{query}")
         full = ""
@@ -204,20 +237,46 @@ async def chat_stream(body: ChatIn, u: User = Depends(current_user)):
                     full += chunk
                     yield f"data: {json.dumps({'type': 'delta', 'text': chunk}, ensure_ascii=False)}\n\n"
                     await asyncio.sleep(0.02)
-            elif cfg.LLM_BASE_URL:
-                headers = {"Authorization": f"Bearer {LLM_API_KEY}"} if LLM_API_KEY else {}
-                async with httpx.AsyncClient(timeout=60) as cli:
-                    async with cli.stream(
-                            "POST", f"{cfg.LLM_BASE_URL}/chat/completions",
-                            headers=headers,
-                            json={"model": body.model or cfg.LLM_MODEL, "stream": True,
-                                  "messages": [{"role": "user", "content": prompt}]}) as resp:
-                        async for line in resp.aiter_lines():
-                            if line.startswith("data: ") and line[6:] != "[DONE]":
-                                delta = json.loads(line[6:])["choices"][0]["delta"]
-                                if delta.get("content"):
-                                    full += delta["content"]
-                                    yield f"data: {json.dumps({'type': 'delta', 'text': delta['content']}, ensure_ascii=False)}\n\n"
+            elif _fallback_chain(u.username, body.model):
+                # D39 备用模型自动切换：指定模型连接失败 → 条目 fallback → 账号默认，逐个降级
+                chain = _fallback_chain(u.username, body.model)
+                got = False
+                for _name in chain:
+                    _base, _key = cfg.llm_target(_name)
+                    _entry = cfg.model_entry(_name)
+                    headers = {"Authorization": f"Bearer {_key}"} if _key else {}
+                    try:
+                        async with httpx.AsyncClient(
+                                timeout=httpx.Timeout(60, connect=8)) as cli:
+                            async with cli.stream(
+                                    "POST", f"{_base}/chat/completions",
+                                    headers=headers,
+                                    json={"model": _name, "stream": True,
+                                          "thinking": {"type": "enabled" if body.think else "disabled"},
+                                          **({"max_tokens": _entry.get("max_tokens")}
+                                             if _entry.get("max_tokens") else {}),
+                                          "messages": [{"role": "user", "content": prompt}]}) as resp:
+                                async for line in resp.aiter_lines():
+                                    if line.startswith("data: ") and line[6:] != "[DONE]":
+                                        ch = (json.loads(line[6:]).get("choices") or [])
+                                        if not ch:        # 末尾 usage 帧等空 choices：跳过，不当异常
+                                            continue
+                                        delta = ch[0].get("delta") or {}
+                                        if delta.get("content"):
+                                            got = True
+                                            full += delta["content"]
+                                            yield f"data: {json.dumps({'type': 'delta', 'text': delta['content']}, ensure_ascii=False)}\n\n"
+                                        elif delta.get("reasoning_content") or delta.get("reasoning"):
+                                            # 推理模型思考段（GLM 等）：实时透传给前端做「思考中」动效；不并入答案正文
+                                            got = True
+                                            _t = delta.get("reasoning_content") or delta.get("reasoning")
+                                            yield f"data: {json.dumps({'type': 'think', 'text': _t}, ensure_ascii=False)}\n\n"
+                        break
+                    except (httpx.ConnectError, httpx.ConnectTimeout) as e:
+                        if got or _name is chain[-1]:
+                            raise          # 已出内容或已是最后一个：交外层兜底报中断
+                        yield f"data: {json.dumps({'type': 'delta', 'text': f'[端点 {_name} 连接失败，自动切换备用模型]'}, ensure_ascii=False)}\n\n"
+                        continue
             else:
                 ans = (f"根据现行制度（命中 {len(retr['records'])} 条依据）：\n\n"
                        + (f"（已收到附件《{file_row.filename}》，模拟模式未接入真模型；"
@@ -326,14 +385,86 @@ async def chat_todoc(b: ToDocIn, u: User = Depends(current_user)):
         return art
 
 
+class SkillifyIn(BaseModel):
+    conv_id: int
+    msg_id: int | None = None   # 截至哪条回答（空=整段会话）
+
+
+@router.post("/chat/skillify")
+async def chat_skillify(b: SkillifyIn, u=Depends(current_user)):
+    """把一段对话总结成「技能提示词」草稿（存为技能的预填，不落库；走账号可用模型）。"""
+    async with async_session() as s:
+        conv = await s.get(Conversation, b.conv_id)
+        if not conv or conv.username != u.username:
+            raise HTTPException(404, "会话不存在")
+        q = select(Message).where(Message.conv_id == conv.id).order_by(Message.id)
+        if b.msg_id:
+            q = q.where(Message.id <= b.msg_id)
+        msgs = (await s.execute(q)).scalars().all()
+    if not msgs:
+        raise HTTPException(400, "会话没有可总结的内容")
+    transcript = "\n".join(f"{'用户' if m.role == 'user' else '助手'}：{(m.content or '')[:800]}"
+                           for m in msgs)[-6000:]
+    _name = cfg.user_default_model(u.username)
+    _base, _key = cfg.llm_target(_name)
+    if not _base:
+        return {"draft": "", "live": False}
+    prompt = ("把下面这段问答提炼成一条可复用的技能提示词：提炼方法、步骤、口径与注意事项，"
+              "输出为一段第二人称指令（你是……），不超过 200 字，不要解释、不要客套。\n\n对话：\n" + transcript)
+    headers = {"Authorization": f"Bearer {_key}"} if _key else {}
+    try:
+        async with httpx.AsyncClient(timeout=90) as cli:
+            resp = await cli.post(f"{_base}/chat/completions", headers=headers,
+                                  json={"model": _name, "stream": False, "max_tokens": 512,
+                                        "thinking": {"type": "disabled"},
+                                        "messages": [{"role": "user", "content": prompt}]})
+            resp.raise_for_status()
+            draft = (resp.json()["choices"][0]["message"]["content"] or "").strip()
+    except Exception:
+        return {"draft": "", "live": False}
+    from ..audit import write as _w
+    async with async_session() as s:
+        await _w(s, u.username, "skillify", conv.title[:40], {"msgs": len(msgs)})
+        await s.commit()
+    return {"draft": draft, "live": True}
+
+
 @router.get("/chat/history")
 async def history(u: User = Depends(current_user)):
     async with async_session() as s:
         rows = (await s.execute(
             select(Conversation).where(Conversation.username == u.username)
-            .order_by(Conversation.id.desc()).limit(20))).scalars().all()
+            .order_by(Conversation.id.desc()).limit(100))).scalars().all()
         return [{"id": r.id, "title": r.title, "created_at": r.created_at}
                 for r in rows]
+
+
+@router.get("/chat/search")
+async def chat_search(q: str, u: User = Depends(current_user)):
+    """历史会话内容搜索（D39，gap#6）：标题 + 消息正文关键词命中，返回会话与命中片段。"""
+    kw = (q or "").strip()
+    if not kw:
+        return []
+    like = f"%{kw}%"
+    async with async_session() as s:
+        rows = (await s.execute(
+            select(Conversation, Message)
+            .join(Message, Message.conv_id == Conversation.id)
+            .where(Conversation.username == u.username,
+                   or_(Message.content.like(like), Conversation.title.like(like)))
+            .order_by(Conversation.id.desc(), Message.id.desc())
+            .limit(120))).all()
+        out: dict[int, dict] = {}
+        for conv, m in rows:
+            if conv.id in out:
+                continue
+            c = m.content or ""
+            i = c.find(kw)
+            snip = (c[max(0, i - 16):i + 64].replace("\n", " ") if i >= 0
+                    else (conv.title or "")[:64])
+            out[conv.id] = {"id": conv.id, "title": conv.title,
+                            "created_at": conv.created_at, "snippet": snip}
+        return list(out.values())[:30]
 
 
 @router.get("/chat/history/{conv_id}")

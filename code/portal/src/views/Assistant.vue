@@ -58,6 +58,16 @@
     <!-- 新建/编辑 -->
     <el-dialog v-model="dlg" :title="editing ? `编辑${KIND_CN[tab]}` : `新建${KIND_CN[tab]}`" width="560">
       <el-form label-width="86px">
+        <el-form-item label="AI 起草">
+          <div class="aidraft">
+            <el-input v-model="draftNeed" placeholder="一句话说想要什么，如：把周报素材整理成周报" maxlength="200"
+                      @keyup.enter="aiDraft" />
+            <el-button :loading="drafting" :disabled="draftNeed.trim().length < 4" @click="aiDraft">AI 起草</el-button>
+            <el-button :loading="importing" title="导入 SKILL.md 技能包（zip，含 YAML 头与正文提示词）" @click="zipEl?.click()">导入技能包</el-button>
+            <input ref="zipEl" type="file" accept=".zip" style="display:none" @change="doImportSkill" />
+          </div>
+          <div v-if="draftErr" class="fhint derr">{{ draftErr }}</div>
+        </el-form-item>
         <el-form-item label="名称"><el-input v-model="form.name" maxlength="32" placeholder="如：试验调度助手" /></el-form-item>
         <el-form-item label="描述"><el-input v-model="form.desc" maxlength="120" placeholder="一句话说明用途（选择器里可见）" /></el-form-item>
         <el-form-item label="提示词">
@@ -129,7 +139,7 @@
 import { computed, onMounted, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { useRouter } from 'vue-router'
-import { api } from '../api'
+import { api, fetchT, getToken } from '../api'
 import store from '../store'
 
 const router = useRouter()
@@ -151,6 +161,45 @@ const tab = ref('assistant')
 const customs = ref([]), builtinSkills = ref([])
 const dlg = ref(false), saving = ref(false), editing = ref(null)
 const form = ref({ name: '', desc: '', prompt: '', chipsText: '', model: '' })
+const draftNeed = ref(''), drafting = ref(false), draftErr = ref('')
+const zipEl = ref(), importing = ref(false)
+
+/** 导入 SKILL.md 技能包（D39，gap#8）：解析 zip 内 SKILL.md → 回填表单，用户确认后再创建（发布仍走双审） */
+async function doImportSkill(e) {
+  const f = e.target.files?.[0]
+  e.target.value = ''
+  if (!f) return
+  importing.value = true; draftErr.value = ''
+  try {
+    const fd = new FormData()
+    fd.append('file', f)
+    const r = await fetchT('/api/agents/import', {
+      method: 'POST', headers: { Authorization: 'Bearer ' + getToken() }, body: fd
+    })
+    const j = await r.json()
+    if (!r.ok) throw new Error(j.detail || '导入失败')
+    form.value.name = j.name
+    form.value.desc = j.desc
+    form.value.prompt = j.prompt
+    ElMessage.success(`已导入 ${j.name}（${j.files} 个 md），请检查后创建`)
+  } catch (err) { draftErr.value = String(err.message || err) }
+  finally { importing.value = false }
+}
+
+/** AI 起草（D38）：一句话需求 → 自动回填名称/描述/提示词，用户改完再创建（发布仍走审批） */
+async function aiDraft() {
+  if (draftNeed.value.trim().length < 4 || drafting.value) return
+  drafting.value = true; draftErr.value = ''
+  try {
+    const r = await api('/api/agents/draft', { method: 'POST', body: { desc: draftNeed.value.trim() } })
+    if (!r.live) throw new Error(r.error || 'AI 暂不可用')
+    if (r.name) form.value.name = r.name
+    if (r.desc) form.value.desc = r.desc
+    form.value.prompt = r.prompt
+    ElMessage.success('草稿已生成，请检查并按需修改')
+  } catch (e) { draftErr.value = String(e.message || e) }
+  finally { drafting.value = false }
+}
 const chatModels = ref([])
 const shareDlg = ref(false), target = ref(null), shares = ref([]), shareTarget = ref(''), friends = ref([])
 const pubDlg = ref(false), pubForm = ref({ target: 'org', org_id: null }), teams = ref([])
@@ -300,6 +349,9 @@ onMounted(() => { load(); loadBuiltin() })
 .ronly { font-size: 11px; color: var(--hh-text3); }
 .empty { font-size: 12.5px; color: var(--hh-text3); padding: 18px 0; grid-column: 1 / -1; text-align: center; }
 .fhint { font-size: 11.5px; color: var(--hh-text3); margin-top: 4px; }
+.aidraft { display: flex; gap: 8px; width: 100%; }
+.aidraft .el-input { flex: 1; }
+.derr { color: var(--el-color-danger, #d92d20); }
 .shrlist { display: grid; gap: 4px; }
 .shr { display: flex; align-items: center; gap: 10px; font-size: 13px; padding: 6px 10px; border: 1px solid var(--hh-border); border-radius: 8px; }
 .shr .t { flex: 1; font-size: 11px; color: var(--hh-text3); }

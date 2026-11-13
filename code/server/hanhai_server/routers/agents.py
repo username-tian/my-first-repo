@@ -6,11 +6,17 @@
 - 密级不适用于提示词本身，但发布/共享全程写审计；组织发布双审与知识库一致
 """
 import datetime as dt
+import io
+import json
+import zipfile
 
-from fastapi import APIRouter, Depends, HTTPException
+import httpx
+from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
 from pydantic import BaseModel
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
+
+from .. import config as cfg
 
 from ..auth import current_user, require_role
 from ..audit import write
@@ -96,6 +102,112 @@ def _validate(b: AgentIn):
         raise HTTPException(400, "描述不超过 120 字")
     chips = [c.strip()[:40] for c in (b.chips or []) if c.strip()][:5]
     return b.name.strip(), (b.desc or "").strip()[:120], b.prompt.strip(), chips
+
+
+class DraftIn(BaseModel):
+    desc: str               # 一句话需求描述
+
+
+@router.post("/agents/import")
+async def agent_import(file: UploadFile = File(...), u=Depends(current_user)):
+    """导入 SKILL.md 技能包（D39，gap#8）：zip 内须含 SKILL.md（YAML 头 name/description + 正文提示词）。
+    只解析不落库，返回草稿回填创建表单；正式创建/发布仍走既有通道（与 AI 起草同口径）。
+    安全：仅收 .md（≤20 个 / 总 2MB），防 zip-slip，写审计。"""
+    if not (file.filename or "").lower().endswith(".zip"):
+        raise HTTPException(400, "仅支持 .zip 技能包")
+    data = await file.read()
+    if len(data) > 2 * 1024 * 1024:
+        raise HTTPException(400, "技能包过大（>2MB）")
+    try:
+        zf = zipfile.ZipFile(io.BytesIO(data))
+    except Exception:
+        raise HTTPException(400, "zip 解析失败")
+    skill_md, n_md = "", 0
+    for info in zf.infolist():
+        if info.is_dir() or info.file_size > 512 * 1024:
+            continue
+        name = info.filename.replace("\\", "/").lstrip("/")
+        segs = name.split("/")
+        if (not name.lower().endswith(".md") or n_md >= 20
+                or any(s in ("", ".", "..") for s in segs) or ":" in name):
+            continue
+        n_md += 1
+        if segs[-1].lower() == "skill.md":
+            skill_md = zf.read(info).decode("utf-8", "replace")
+    if not skill_md:
+        raise HTTPException(400, "包内未找到 SKILL.md（须含 YAML 头 name/description 与正文提示词）")
+    # 解析 YAML 头（--- 包裹）+ 正文；无头则整文当提示词
+    name, desc, body = "", "", skill_md.strip()
+    if body.startswith("---"):
+        parts = body.split("---", 2)
+        if len(parts) >= 3:
+            head, body = parts[1], parts[2].strip()
+            for ln in head.splitlines():
+                if ":" not in ln:
+                    continue
+                k, v = ln.split(":", 1)
+                k, v = k.strip().lower(), v.strip().strip("\"'")
+                if k == "name" and not name:
+                    name = v[:32]
+                elif k in ("description", "desc") and not desc:
+                    desc = v[:120]
+    prompt = (body or skill_md).strip()[:4000]
+    if not name:
+        name = (file.filename or "导入技能")[:-4][:16].strip() or "导入技能"
+    if not desc:
+        desc = (prompt.splitlines()[0] if prompt else "")[:60]
+    if len(prompt) < 10:
+        raise HTTPException(400, "SKILL.md 正文过短（提示词须 ≥10 字）")
+    async with async_session() as s:
+        await write(s, u.username, "agent_import", f"{name}（{n_md} 个 md）")
+        await s.commit()
+    return {"ok": True, "name": name, "desc": desc, "prompt": prompt, "files": n_md}
+
+
+@router.post("/agents/draft")
+async def agent_draft(b: DraftIn, u=Depends(current_user)):
+    """AI 起草技能（D38）：一句话需求 → {name, desc, prompt} 回填创建表单。
+    只出草稿不落库；正式创建/发布仍走既有通道（发布经组长+保密管理员双审）。"""
+    need = (b.desc or "").strip()[:500]
+    if len(need) < 4:
+        raise HTTPException(400, "请先描述想要的技能（至少 4 个字）")
+    _name = cfg.user_default_model(u.username)
+    _base, _key = cfg.llm_target(_name)
+    if not _base:
+        return {"live": False, "name": "", "desc": "", "prompt": "",
+                "error": "未配置推理端点"}
+    prompt = ("把用户需求写成一条「瀚海明微」平台的技能草稿。技能＝调用大模型时的提示词模板。"
+              '严格只输出 JSON（不要代码块、不要解释）：{"name":"技能名(2-12字)",'
+              '"desc":"一句话用途(10-40字)","prompt":"完整提示词：第二人称（你是……），'
+              '写清角色、适用场景、执行步骤、输出格式与注意事项，150-400字"}\n'
+              f"用户需求：{need}")
+    headers = {"Authorization": f"Bearer {_key}"} if _key else {}
+    try:
+        async with httpx.AsyncClient(timeout=90) as cli:
+            resp = await cli.post(f"{_base}/chat/completions", headers=headers,
+                                  json={"model": _name, "stream": False, "max_tokens": 900,
+                                        "thinking": {"type": "disabled"},
+                                        "messages": [{"role": "user", "content": prompt}]})
+            resp.raise_for_status()
+            raw = (resp.json()["choices"][0]["message"]["content"] or "").strip()
+    except Exception as e:
+        return {"live": False, "name": "", "desc": "", "prompt": "", "error": str(e)[:120]}
+    txt = raw.strip().strip("`")
+    if txt[:4].lower() == "json":
+        txt = txt[4:]
+    try:
+        j = json.loads(txt[txt.find("{"):txt.rfind("}") + 1])
+        name = str(j.get("name", "")).strip()[:32]
+        desc = str(j.get("desc", "")).strip()[:120]
+        pr = str(j.get("prompt", "")).strip()
+    except Exception:
+        name, desc, pr = "", "", ""
+    if not pr:                       # JSON 解析失败：整段输出当提示词兜底，别让用户白等
+        pr, name, desc = raw[:2000], need[:12], need[:40]
+    async with async_session() as s:
+        await write(s, u.username, "agent_draft", need[:40])
+        await s.commit()
+    return {"live": True, "name": name, "desc": desc, "prompt": pr}
 
 
 @router.post("/agents")

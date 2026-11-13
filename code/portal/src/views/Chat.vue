@@ -36,11 +36,12 @@
           <span v-if="convCollapsed" class="ic">{{ (c.title || '未')[0] }}</span>
           <template v-else>
             <div class="t">{{ c.title || '未命名' }}</div>
+            <div v-if="c.snippet" class="s">…{{ c.snippet }}…</div>
             <div class="m">{{ c.created_at }}</div>
           </template>
         </div>
         <div v-if="!convCollapsed && !histView.length" class="empty">
-          {{ histKw ? '没有匹配的对话' : '暂无历史会话' }}
+          {{ histKw ? (searching ? '搜索中…' : '没有匹配的对话') : '暂无历史会话' }}
         </div>
       </div>
     </aside>
@@ -48,7 +49,7 @@
     <!-- 主区：命令中心空态 / 对话态 -->
     <section class="main-area">
       <div v-if="!started" class="hero-wrap">
-        <h1>瀚海明威，我帮你</h1>
+        <h1>瀚海明微，我帮你</h1>
         <div class="sub">完全离线 · 引用溯源 · 团队授权</div>
         <div class="chips" v-if="chipsList.length">
           <span class="clabel">试试<span v-if="sceneName"> · {{ sceneName }}</span></span>
@@ -72,7 +73,7 @@
                 <span class="optag">{{ s.desc.slice(0, 8) }}</span>
               </el-option>
             </el-select>
-            <el-select v-model="modelSel" :disabled="!modelsLive" style="width:140px"
+            <el-select v-model="modelSel" :disabled="!modelsLive" style="width:118px"
                        :title="modelsLive ? '本次回答使用的模型' : '未配置推理端点，当前为内置模拟回答'">
               <el-option v-for="m in models" :key="m" :value="m" :label="m" />
             </el-select>
@@ -104,7 +105,18 @@
           <div v-for="(m, i) in msgs" :key="i" class="msg" :class="m.role">
             <div class="bubble">
               <div v-if="m.file" class="ufile" :title="m.file"><el-icon :size="12"><Paperclip /></el-icon>{{ m.file }}</div>
-              <div v-if="m.role === 'assistant'" class="md" v-html="md(m.text) || '…'"></div>
+              <!-- 思考过程（推理模型）：思考中实时滚动尾部，正文开始后折叠为可展开块 -->
+              <div v-if="m.role === 'assistant' && m.think" class="think"
+                   :class="{ open: m._thinkOpen || (busy && i === msgs.length - 1 && !m.text) }">
+                <button class="think-h" type="button" @click="m._thinkOpen = !m._thinkOpen">
+                  <i class="tdot"></i>{{ busy && i === msgs.length - 1 && !m.text ? '深度思考中' : '思考过程' }}
+                  <span class="tn">{{ busy && i === msgs.length - 1 && !m.text ? m.think.length + ' 字' : (m._thinkOpen ? '收起' : '展开') }}</span>
+                </button>
+                <div v-if="m._thinkOpen || (busy && i === msgs.length - 1 && !m.text)" class="think-b">{{ m.think.slice(-600) }}</div>
+              </div>
+              <div v-if="m.role === 'assistant' && busy && i === msgs.length - 1 && !m.text && !m.think" class="waitdots"><span></span><span></span><span></span></div>
+              <div v-if="m.role === 'assistant'" class="md" :class="{ typing: busy && i === msgs.length - 1 }"
+                   v-html="md(m.text) || (busy && i === msgs.length - 1 ? '' : '…')"></div>
               <span v-else v-html="esc(m.text) || '…'" />
               <div v-if="m.citations?.length" class="cites">
                 <div v-for="(c, j) in m.citations" :key="j" class="cite" :class="{ open: openCite === c.id }"
@@ -130,6 +142,7 @@
                 <button class="op" @click="copyMsg(m)">{{ copied === m ? '已复制 ✓' : '复制' }}</button>
                 <button class="op" :disabled="m._doc" @click="toDocMsg(m)">{{ m._doc ? '生成中…' : '转文档' }}</button>
                 <button class="op" :disabled="m._doc" @click="annoPick(m)">修订文档</button>
+                <button class="op" @click="openSkillify(m)">存为技能</button>
                 <button v-if="i >= msgs.length - 2" class="op" @click="regen">重新生成</button>
               </div>
             </div>
@@ -152,10 +165,11 @@
             <el-option v-for="s in skills" :key="s.key" :value="s.key"
                        :label="s.name + (s.builtin ? '' : ' · 自建')" />
           </el-select>
-          <el-select v-model="modelSel" :disabled="!modelsLive" style="width:140px"
+          <el-select v-model="modelSel" :disabled="!modelsLive" style="width:118px"
                      :title="modelsLive ? '本次回答使用的模型' : '未配置推理端点，当前为内置模拟回答'">
             <el-option v-for="m in models" :key="m" :value="m" :label="m" />
           </el-select>
+          <el-switch v-model="thinkOn" size="small" active-text="深度思考" @change="saveThink" />
           <label class="attach" title="上传 PDF / Word / TXT / MD 作为本轮回答的上下文">
             <input type="file" accept=".pdf,.docx,.txt,.md" hidden @change="onAttach" />
             <span class="attachchip" :class="{ on: attachId }">{{ attachName || '＋ 附件' }}</span>
@@ -171,12 +185,24 @@
           <el-button v-else type="primary" @click="send">发送</el-button>
         </div>
         <input ref="annoInput" type="file" accept=".docx" hidden @change="onAnnoFile" />
+        <!-- 存为技能（D26）：把本条回答为止的对话总结成自建技能 -->
+        <el-dialog v-model="skillDlg" title="存为技能" width="520">
+          <el-input v-model="sk.name" placeholder="技能名（≤32 字）" maxlength="32" style="margin-bottom:10px" />
+          <el-input v-model="sk.desc" placeholder="一句话描述（选填）" maxlength="120" style="margin-bottom:10px" />
+          <el-input v-model="sk.prompt" type="textarea" :rows="7"
+                    :placeholder="sk.loading ? '正在由模型总结本次对话经验…' : '技能提示词（≥10 字）：做什么、怎么做、口径与注意事项'"
+                    :readonly="sk.loading" />
+          <template #footer>
+            <el-button @click="skillDlg = false">取消</el-button>
+            <el-button type="primary" :loading="sk.saving" @click="saveSkill">保存</el-button>
+          </template>
+        </el-dialog>
       </div>
     </section>
   </div>
 </template>
 <script setup>
-import { computed, nextTick, onMounted, reactive, ref } from 'vue'
+import { computed, nextTick, onMounted, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import { Search, Fold, Expand, Paperclip, Document, Plus, EditPen, DataLine, MagicStick, Collection, ChatLineRound } from '@element-plus/icons-vue'
@@ -216,6 +242,8 @@ const kbSel = ref(null), skillSel = ref(null), skills = ref([]), kbOptions = ref
 const customAssistants = ref([])
 const attachId = ref(null), attachName = ref('')
 const models = ref([]), modelSel = ref(''), modelsLive = ref(false)
+const thinkOn = ref(localStorage.getItem('hh_think') !== '0')
+function saveThink(v) { localStorage.setItem('hh_think', v ? '1' : '0') }
 const annoInput = ref(null), annoTarget = ref(null)
 const customAssistant = computed(() =>
   scene.value.startsWith('agent:')
@@ -251,13 +279,25 @@ function toggleConv() {
   convCollapsed.value = !convCollapsed.value
   localStorage.setItem('hh_conv_collapsed', convCollapsed.value ? '1' : '0')
 }
-/** 历史列表按标题去重 + 关键词过滤（同一问题多次提问只留最新一条） */
+/** 历史列表：关键词 ≥1 字触发服务端内容搜索（标题+正文，D39），否则按标题去重展示 */
 const histKw = ref('')
+const hits = ref([]), searching = ref(false)
+let _searchTimer = null
+watch(histKw, kw => {
+  clearTimeout(_searchTimer)
+  const q = kw.trim()
+  if (!q) { hits.value = []; searching.value = false; return }
+  searching.value = true
+  _searchTimer = setTimeout(async () => {
+    try { hits.value = await api(`/api/chat/search?q=${encodeURIComponent(q)}`) }
+    catch (e) { hits.value = [] }
+    finally { searching.value = false }
+  }, 300)
+})
 const histView = computed(() => {
-  const kw = histKw.value.trim().toLowerCase()
+  if (histKw.value.trim()) return hits.value
   const seen = new Map()
   for (const c of history.value) {
-    if (kw && !(c.title || '').toLowerCase().includes(kw)) continue
     if (!seen.has(c.title)) seen.set(c.title, c)
   }
   return [...seen.values()]
@@ -395,7 +435,7 @@ async function send() {
 
 async function stream(question, opts = {}) {
   // reactive：SSE 回调持续写 a.text，必须是响应式代理才能驱动打字机渲染
-  const a = reactive({ role: 'assistant', id: null, text: '', citations: null, filtered_out: 0, artifact: null })
+  const a = reactive({ role: 'assistant', id: null, text: '', citations: null, filtered_out: 0, artifact: null, think: '', _thinkOpen: false })
   msgs.value.push(a)
   busy.value = true
   aborter.value = new AbortController()
@@ -404,7 +444,8 @@ async function stream(question, opts = {}) {
     await chatStream(question, ev => {
       if (ev.type === 'meta') { curId.value = ev.conv_id }
       else if (ev.type === 'citations') { a.citations = ev.records; a.filtered_out = ev.filtered_out }
-      else if (ev.type === 'delta') a.text += ev.text
+      else if (ev.type === 'delta') { if (!a.text) a._thinkOpen = false; a.text += ev.text }
+      else if (ev.type === 'think') a.think += ev.text
       else if (ev.type === 'saved') a.id = ev.msg_id
       else if (ev.type === 'artifact') a.artifact = { id: ev.job_id, name: ev.name }
       nextTick(() => logEl.value?.scrollTo({ top: 1e9 }))
@@ -416,7 +457,8 @@ async function stream(question, opts = {}) {
       fileId: opts.regen ? null : usedFile,
       model: modelsLive.value ? (modelSel.value || '') : '',
       docTitle: question.slice(0, 16),
-      regen: !!opts.regen
+      regen: !!opts.regen,
+      think: thinkOn.value
     })
     await loadHistory()
     if (usedFile && !opts.regen) { attachId.value = null; attachName.value = '' }  // 附件一次性使用
@@ -428,6 +470,36 @@ async function stream(question, opts = {}) {
 }
 
 function stopGen() { aborter.value?.abort() }
+
+// —— 存为技能（D26）：模型总结本次对话 → 自建技能，输入卡「技能」下拉即选即用 ——
+const skillDlg = ref(false)
+const sk = reactive({ name: '', desc: '', prompt: '', loading: false, saving: false })
+async function openSkillify(m) {
+  const lastQ = [...msgs.value].reverse().find(x => x.role === 'user' && x.text)
+  sk.name = (lastQ ? lastQ.text : '对话经验').slice(0, 16)
+  sk.desc = '从对话总结的技能'
+  sk.prompt = ''
+  sk.loading = true; skillDlg.value = true
+  try {
+    const r = await api('/api/chat/skillify', { method: 'POST', body: { conv_id: curId.value, msg_id: m.id } })
+    sk.prompt = r.draft || ''
+  } catch (e) {
+    ElMessage.error('总结失败，可手动填写提示词')
+  } finally { sk.loading = false }
+}
+async function saveSkill() {
+  if (!sk.name.trim()) return ElMessage.warning('请填技能名')
+  if (sk.prompt.trim().length < 10) return ElMessage.warning('提示词至少 10 字')
+  sk.saving = true
+  try {
+    await api('/api/agents', { method: 'POST', body: { kind: 'skill', name: sk.name.trim(), desc: sk.desc.trim(), prompt: sk.prompt.trim() } })
+    ElMessage.success('已存为技能，输入卡「技能」下拉即可选用')
+    skillDlg.value = false
+    skills.value = await api('/api/skills')
+  } catch (e) {
+    ElMessage.error((e && e.detail) || '保存失败')
+  } finally { sk.saving = false }
+}
 
 async function regen() {
   const lastUser = [...msgs.value].reverse().find(m => m.role === 'user')
@@ -453,7 +525,9 @@ async function dlArt(m) {
 
 onMounted(async () => {
   loadHistory()
-  loadSelectors()
+  await loadSelectors()
+  const qk = Number(route.query.kb)
+  if (qk > 0 && kbOptions.value.some(k => k.id === qk)) kbSel.value = qk
   const a = route.query.assistant
   if (a && (SCENES[a] || String(a).startsWith('agent:'))) scene.value = a
   if (route.query.skill) skillSel.value = String(route.query.skill)
@@ -481,6 +555,8 @@ onMounted(async () => {
 .conv .t { font-size: 12.5px; font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: var(--hh-text); }
 .conv.on .t { color: var(--hh-primary); }
 .conv .m { font-size: 10.5px; color: var(--hh-text3); margin-top: 2px; }
+.conv .s { font-size: 10.5px; color: var(--hh-primary); margin-top: 2px; opacity: .8;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .empty { font-size: 12px; color: var(--hh-text3); text-align: center; padding: 20px 0; }
 .main-area { min-width: 0; min-height: 0; overflow-y: auto; }
 .hero-wrap { max-width: 780px; margin: 22px auto 0; text-align: center; padding: 0 8px; }
@@ -579,4 +655,19 @@ h1 { font-family: var(--hh-serif); font-size: 27px; font-weight: 500; letter-spa
 .md :deep(th), .md :deep(td) { border: 1px solid var(--hh-border); padding: 6px 10px; text-align: left; }
 .md :deep(th) { background: #f1f3f8; font-weight: 600; }
 .md :deep(blockquote) { margin: 8px 0; padding: 6px 12px; border-left: 3px solid var(--hh-primary); background: rgba(var(--hh-primary-rgb),.05); border-radius: 0 6px 6px 0; color: var(--hh-text2); }
+
+/* 生成动效（D25）：等待三点 / 思考面板 / 打字光标 —— 小幅低速，沿项目口径不挂 reduced-motion 守卫 */
+.waitdots { display: inline-flex; gap: 5px; padding: 8px 2px 6px; }
+.waitdots span { width: 7px; height: 7px; border-radius: 50%; background: var(--hh-primary); opacity: .3; animation: wdot 1.2s ease-in-out infinite; }
+.waitdots span:nth-child(2) { animation-delay: .18s; }
+.waitdots span:nth-child(3) { animation-delay: .36s; }
+@keyframes wdot { 0%, 60%, 100% { transform: translateY(0); opacity: .3; } 30% { transform: translateY(-5px); opacity: .9; } }
+.think { margin: 0 0 8px; border-left: 3px solid var(--hh-border-strong); border-radius: 4px; background: var(--hh-primary-tint); }
+.think-h { display: flex; align-items: center; gap: 7px; width: 100%; padding: 6px 10px; background: none; border: 0; cursor: pointer; font-size: 12px; color: var(--hh-text2); }
+.think-h .tn { margin-left: auto; opacity: .75; }
+.tdot { width: 7px; height: 7px; border-radius: 50%; background: var(--hh-primary); flex: none; }
+.think.open .tdot { animation: wdot 1.2s ease-in-out infinite; }
+.think-b { padding: 0 10px 8px; font-size: 12px; line-height: 1.7; color: var(--hh-text2); white-space: pre-wrap; max-height: 132px; overflow-y: auto; }
+.md.typing::after { content: ▍; margin-left: 1px; color: var(--hh-primary); animation: blink 1s steps(1) infinite; }
+@keyframes blink { 50% { opacity: 0; } }
 </style>

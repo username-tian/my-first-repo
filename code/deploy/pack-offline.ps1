@@ -1,4 +1,4 @@
-﻿# 汉海平台离线交付包打包脚本（在 Windows 开发机上运行）
+﻿# 瀚海明微离线交付包打包脚本（在 Windows 开发机上运行）
 # 产物：E:\hanhai\offline\hanhai-offline-<日期>.tar.gz（内含后端源码+前端构建产物+Linux wheels+install.sh）
 # 目标服务器上只需：tar xzf + sudo bash install.sh，全程离线。
 $ErrorActionPreference = "Stop"

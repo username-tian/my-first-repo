@@ -1,4 +1,4 @@
-"""瀚海明威后端入口（演示版）。启动：uvicorn hanhai_server.main:app --port 8000"""
+"""瀚海明微后端入口（演示版）。启动：uvicorn hanhai_server.main:app --port 8000"""
 import asyncio
 import os
 from contextlib import asynccontextmanager
@@ -76,7 +76,7 @@ async def lifespan(app: FastAPI):
     await engine.dispose()
 
 
-app = FastAPI(title="瀚海明威 API", version="0.1.0-dev", lifespan=lifespan)
+app = FastAPI(title="瀚海明微 API", version="0.1.0-dev", lifespan=lifespan)
 # CORS 收紧：默认同源（生产单进程托管前端）；开发环境 Vite 5173 代理白名单
 _allowed = os.environ.get("HANHAI_CORS_ORIGINS", "http://localhost:5173,http://127.0.0.1:5173")
 app.add_middleware(CORSMiddleware, allow_origins=[o.strip() for o in _allowed.split(",") if o.strip()],
@@ -109,7 +109,14 @@ async def login(form: dict):
 
 @app.get("/api/me")
 async def me(u=Depends(current_user)):
-    return user_info(u)
+    info = user_info(u)
+    # 全局水印开关（D39，gap#3）：默认开，sys 可在系统设置切换；涉密基线防截屏溯源
+    from sqlalchemy import select as _sel
+    from .db import Setting, async_session as _sess
+    async with _sess() as s:
+        row = await s.get(Setting, "wm_on")
+    info["wm"] = (row.value if row else "1") != "0"
+    return info
 
 
 # ---------- 生产模式：单进程托管前端构建产物（vite build → static/）----------

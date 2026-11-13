@@ -129,12 +129,15 @@ call("DELETE", f"/api/kb/spaces/{kb['id']}", None, tz)
 
 # ===== 8. 三员边界不回归 =====
 st, me = call("GET", "/api/me", t=tsec)
-check("sec 菜单保持四项职能页", me["menus"] == ["approval", "org", "usersec", "roleperm"], me["menus"])
+_m = me.get("menus", me.get("role_menus", [])) if isinstance(me, dict) else []
+check("sec 菜单含四项职能页",
+      all(k in _m for k in ["approval", "org", "usersec", "roleperm"]), _m)
 st, _ = call("GET", "/api/audit/logs", None, tz)
 check("业务用户查审计 403", st == 403, st)
 
 # ===== 9. 模型配置（DAP：注册表 + 库/助手绑定）=====
 tsys = login("sunlei")
+_, _ORIG_CFG = call("GET", "/api/llm/config", None, tsys)  # 快照在产 LLM 配置（结束时还原）
 entries = [
     {"name": "qwen2.5-32b", "type": "chat", "enabled": True, "is_default": True, "note": "日常"},
     {"name": "deepseek-r1", "type": "chat", "enabled": True, "is_default": False, "note": "推理"},
@@ -156,9 +159,11 @@ st, ag_m = call("POST", "/api/agents", {"kind": "assistant", "name": "模型绑�
                                         "prompt": "你是模型绑定回归助手，简洁回答。", "model": "deepseek-r1"}, tz)
 st, ags_m = call("GET", "/api/agents?kind=assistant", t=tz)
 check("助手绑定模型", next(a for a in ags_m if a["id"] == ag_m["id"])["model"] == "deepseek-r1")
-# 还原演示默认注册表
-call("POST", "/api/llm/config", {"base_url": "", "models": [
-    {"name": "chat-main", "type": "chat", "enabled": True, "is_default": True, "note": "内置模拟"}]}, tsys)
+# 还原运行前快照的注册表（此前写死默认 chat-main 会覆盖在产配置——已修）
+if _ORIG_CFG and _ORIG_CFG.get("models"):
+    call("POST", "/api/llm/config",
+         {"base_url": _ORIG_CFG.get("base_url", ""), "model": _ORIG_CFG.get("model", ""),
+          "models": _ORIG_CFG["models"]}, tsys)
 
 print(f"\n{PASS[0]} PASS / {PASS[1]} FAIL")
 exit(1 if PASS[1] else 0)

@@ -1,0 +1,37 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1950 490" width="1950" height="490"
+     font-family="'Noto Sans SC','Source Han Sans SC',sans-serif">
+  <title>瀚海明微 · 官方横幅（D23 定稿）</title>
+  <!-- 官方版式：黑底 · 藏蓝图标卡（鎏金双 H + 星光）· 品牌名 · 拼音 · 银灰渐隐分隔线 · 标语 -->
+  <defs>
+    <radialGradient id="bn-bg" cx=".5" cy=".42" r=".8">
+      <stop offset="0" stop-color="#122A55" /><stop offset="1" stop-color="#0D2145" />
+    </radialGradient>
+    <linearGradient id="bn-lt" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#F5D48A" /><stop offset="1" stop-color="#D89A3E" />
+    </linearGradient>
+    <radialGradient id="bn-gl" cx=".5" cy=".5" r=".5">
+      <stop offset="0" stop-color="#FFF6DC" stop-opacity=".85" /><stop offset="1" stop-color="#FFFFFF" stop-opacity="0" />
+    </radialGradient>
+    <linearGradient id="bn-sv" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#9AA5B1" /><stop offset="1" stop-color="#9AA5B1" stop-opacity="0" />
+    </linearGradient>
+  </defs>
+
+  <rect width="1950" height="490" fill="#000000" />
+
+  <!-- 图标卡（280×280，圆角 64） -->
+  <g transform="translate(90,105) scale(4.912) translate(-3.5,-3.5)">
+    <rect x="3.5" y="3.5" width="57" height="57" rx="15" fill="url(#bn-bg)" />
+    <rect x="6.5" y="6.5" width="51" height="51" rx="12" fill="none" stroke="#E0A94F" stroke-opacity=".38" stroke-width="1" />
+    <circle cx="32" cy="14" r="10.5" fill="url(#bn-gl)" />
+    <path d="M32 6 Q33.3 12.7 38 14 Q33.3 15.3 32 22 Q30.7 15.3 26 14 Q30.7 12.7 32 6 Z" fill="#FFF6DC" />
+    <path fill="url(#bn-lt)" d="M15 30.5 L19.5 26 V50 H15 Z M24.5 26 H29 V50 H24.5 Z
+             M19.5 35.75 H24.5 V40.25 H19.5 Z M35 26 H39.5 V50 H35 Z
+             M39.5 35.75 H44.5 V40.25 H39.5 Z M44.5 26 L49 30.5 V50 H44.5 Z" />
+  </g>
+
+  <text x="430" y="252" font-size="118" font-weight="900" fill="#1B3C88" letter-spacing="8">瀚海明微</text>
+  <text x="436" y="312" font-size="30" fill="#2B5CB8" letter-spacing="17">HANHAI MINGWEI</text>
+  <rect x="436" y="344" width="660" height="2" fill="url(#bn-sv)" />
+  <text x="436" y="398" font-size="26" fill="#C9D4E0" letter-spacing="5">大模型智能体一体机 · 私有化AI专家</text>
+</svg>

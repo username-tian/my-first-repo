@@ -29,14 +29,30 @@ from ..audit import write as audit_write
 router = APIRouter(prefix="/api", tags=["kb"])
 
 # 批量入库支持的文件类型（文本型直读；PDF/DOCX 提取正文）
-BATCH_EXTS = (".pdf", ".docx", ".txt", ".md", ".csv", ".json")
+BATCH_EXTS = (".pdf", ".docx", ".txt", ".md", ".csv", ".json",
+               ".jpg", ".jpeg", ".png", ".bmp", ".webp")
 BATCH_MAX_BYTES = 10 * 1024 * 1024
 
 
+_OCR = None
+
+
+def _ocr(path: str) -> str:
+    """图片 OCR（rapidocr，PP-OCRv4 中文模型内置，CPU 离线）；未安装组件返回空串。"""
+    global _OCR
+    from rapidocr_onnxruntime import RapidOCR
+    if _OCR is None:
+        _OCR = RapidOCR()          # 模型加载约 3-5s，仅首次
+    result, _ = _OCR(path)
+    return "\n".join(t for _, t, _sc in (result or []))
+
+
 def _extract_text(path: str, name: str) -> str:
-    """文件文本提取：pdf（pypdf）· docx（python-docx）· 文本型直读。失败返回空。"""
+    """文件文本提取：pdf（pypdf）· docx（python-docx）· 图片（rapidocr）· 文本型直读。失败返回空。"""
     low = name.lower()
     try:
+        if low.endswith((".jpg", ".jpeg", ".png", ".bmp", ".webp")):
+            return _ocr(path)
         if low.endswith(".pdf"):
             from pypdf import PdfReader
             return "\n".join((p.extract_text() or "") for p in PdfReader(path).pages)
@@ -274,7 +290,7 @@ async def add_documents_batch(kb_id: int = Form(...),
                 os.unlink(tmp.name)
             if not content.strip():
                 results.append({"filename": name, "ok": False,
-                                   "error": "未能提取到文本（扫描件/图片型 PDF 无文字层，请先 OCR 或改传文字版）"})
+                                   "error": "未能提取到文本（扫描件/图片型 PDF 无文字层，请改传文字版或单独上传图片走 OCR）"})
                 continue
             title = os.path.splitext(name)[0][:120] or name[:120]
             doc = Document(kb_id=kb.id, title=title, version=1, enabled=True,
@@ -295,6 +311,39 @@ async def add_documents_batch(kb_id: int = Form(...),
                               {"files": [r["filename"] for r in results if r["ok"]]})
             await s.commit()
         return {"count": ok_count, "total": len(files), "results": results}
+
+
+@router.post("/kb/documents/{doc_id}/toword")
+async def doc_toword(doc_id: int, u: User = Depends(current_user)):
+    """条目正文 → 可编辑 Word（文本版 docx，从已解析切片生成，版式/图片不还原；库管理者可用）。"""
+    from docx import Document as Docx
+    from fastapi.responses import Response
+    from urllib.parse import quote
+    import io as _io
+    async with async_session() as s:
+        d, kb = await _manageable(s, u, doc_id)
+        chunks = (await s.execute(
+            select(Chunk).where(Chunk.doc_id == doc_id)
+            .order_by(Chunk.chunk_no))).scalars().all()
+        if not chunks:
+            raise HTTPException(400, "该条目没有已解析正文，无法转换")
+        title = d.title
+        await audit_write(s, u.username, "kb_doc_toword",
+                          f"doc={d.title}", {"kb": kb.name, "chunks": len(chunks)})
+        await s.commit()
+    doc = Docx()
+    doc.add_heading(title, level=1)
+    for c in chunks:
+        for para in c.content.splitlines():
+            if para.strip():
+                doc.add_paragraph(para.strip())
+    buf = _io.BytesIO()
+    doc.save(buf)
+    fn = quote(f"{title[:40]}.docx")
+    return Response(
+        buf.getvalue(),
+        media_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        headers={"Content-Disposition": f"attachment; filename*=UTF-8''{fn}"})
 
 
 @router.get("/kb/documents/{doc_id}/chunks")
@@ -404,7 +453,7 @@ def _rank(query: str, rows: list, top_k: int) -> list[dict]:
     return [{"score": round(sc, 4),
              "content": ch.content, "page_no": ch.page_no,
              "doc_title": doc.title, "doc_id": doc.id}
-            for sc, ch, doc in scored[:top_k] if sc > 0.05]
+            for sc, ch, doc in scored[:top_k] if sc > 0.02]
 
 
 @router.post("/retrieval")
@@ -473,7 +522,7 @@ def _zip_docs(docs: dict[int, tuple[str, str]]) -> bytes:
             n = used.get(safe, 0)
             used[safe] = n + 1
             name = f"{safe}.txt" if n == 0 else f"{safe}({n}).txt"
-            z.writestr(name, f"{title}\n\n{text}\n\n— 瀚海明威导出 · 已审计 —\n")
+            z.writestr(name, f"{title}\n\n{text}\n\n— 瀚海明微导出 · 已审计 —\n")
     return buf.getvalue()
 
 

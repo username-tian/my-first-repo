@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 汉海平台一键安装（目标 Linux 服务器 · 完全离线）
+# 瀚海明微一键安装（目标 Linux 服务器 · 完全离线）
 # 用法：tar xzf hanhai-offline-*.tar.gz && sudo bash install.sh
 #   可选环境变量：HANHAI_HOME（默认 /opt/hanhai）HANHAI_PORT（默认 8000）
 set -euo pipefail

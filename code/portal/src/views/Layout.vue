@@ -3,7 +3,7 @@
     <aside class="side" :class="{ collapsed }">
       <div class="brand">
         <LogoMark :size="28" style="flex:none" />
-        <span v-if="!collapsed" class="bt">瀚海明威</span>
+        <span v-if="!collapsed" class="bt">瀚海明微</span>
         <button class="fold" :title="collapsed ? '展开侧栏' : '收起侧栏'" @click="toggle">
           <el-icon><Fold v-if="!collapsed" /><Expand v-else /></el-icon>
         </button>
@@ -52,6 +52,8 @@
     <div class="right">
       <main class="main"><router-view /></main>
     </div>
+    <!-- 全局水印（D39，gap#3）：涉密防截屏溯源，账号+姓名平铺；pointer-events:none 不挡操作 -->
+    <div v-if="wmOn" class="gwm" aria-hidden="true" :style="{ backgroundImage: wmImg }"></div>
   </div>
 </template>
 <script setup>
@@ -78,6 +80,16 @@ const route = useRoute()
 const user = computed(() => store.user)
 const pwdDlg = ref(false)
 const pwd = ref({ old: '', new: '' })
+
+/** 全局水印（D39）：SVG 平铺——账号+姓名+内部，低透明度斜排 */
+const wmOn = computed(() => store.user?.wm !== false)
+const wmImg = computed(() => {
+  const t = `${user.value?.display_name || ''}（${user.value?.username || ''}）· 内部`
+  const svg = `<svg xmlns='http://www.w3.org/2000/svg' width='240' height='160'>` +
+    `<text x='20' y='80' font-size='13' fill='rgba(128,134,150,0.10)' ` +
+    `transform='rotate(-22 20 80)' font-family='sans-serif'>${t}</text></svg>`
+  return `url("data:image/svg+xml,${encodeURIComponent(svg)}")`
+})
 /** 侧栏收缩（图标 rail 态），状态本地记忆 */
 const collapsed = ref(localStorage.getItem('hh_side_collapsed') === '1')
 function toggle() {
@@ -152,4 +164,6 @@ nav::-webkit-scrollbar-thumb { background: #d4dae5; border-radius: 999px; }
 .rl { font-size: 10.5px; color: var(--hh-text3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .right { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
 .main { flex: 1; overflow-y: auto; padding: 20px 22px; }
+.gwm { position: fixed; inset: 0; z-index: 2100; pointer-events: none;
+  background-repeat: repeat; background-size: 240px 160px; }
 </style>

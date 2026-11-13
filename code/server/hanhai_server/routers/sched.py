@@ -117,14 +117,15 @@ async def _execute(task_id: int) -> None:
                         f"[{i}] {r['doc_title']} 第 {r['page_no']} 页：{r['content']}\n"
                         for i, r in enumerate(hits, 1))
                     run.records = hits
-                    if cfg.LLM_BASE_URL:
+                    _base, _key = cfg.llm_target(cfg.user_default_model(t.username))
+                    if _base:
                         prompt = (f"你是涉密内网知识助手，仅依据以下引用内容回答，逐条标注出处；"
                                   f"没有依据就直说不知道。\n\n引用：\n{ctx or '（无）'}\n\n问题：{t.query}")
-                        headers = {"Authorization": f"Bearer {LLM_API_KEY}"} if LLM_API_KEY else {}
+                        headers = {"Authorization": f"Bearer {_key}"} if _key else {}
                         try:
                             async with httpx.AsyncClient(timeout=90) as cli:
                                 resp = await cli.post(
-                                    f"{cfg.LLM_BASE_URL}/chat/completions", headers=headers,
+                                    f"{_base}/chat/completions", headers=headers,
                                     json={"model": cfg.LLM_MODEL, "stream": False,
                                           "messages": [{"role": "user", "content": prompt}]})
                                 resp.raise_for_status()
