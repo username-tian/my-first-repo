@@ -58,14 +58,16 @@
         <div class="ask">
           <input ref="heroInput" v-model="q" :placeholder="inputPh" @keydown.enter="onEnter" />
           <div class="askrow">
-            <el-select v-model="assistantVal" placeholder="助手" clearable filterable style="width:140px">
+            <el-select v-model="assistantVal" placeholder="助手" clearable filterable style="width:140px" @change="onAsstPick">
               <el-option v-for="o in assistantOptions" :key="o.value" :value="o.value" :label="o.label" />
+              <el-option value="__goto" label="助手与技能中心 ↗" class="gotopt" />
             </el-select>
-            <el-select v-model="kbSel" placeholder="知识库" clearable style="width:148px">
+            <el-select v-model="kbSel" placeholder="知识库" clearable style="width:148px" @change="onKbPick">
               <el-option v-for="k in kbOptions" :key="k.id" :value="k.id" :label="k.name">
                 <span style="float:left">{{ k.name }}</span>
                 <span class="optag">{{ k.tag }}</span>
               </el-option>
+              <el-option value="__goto" label="进入知识库管理 ↗" class="gotopt" />
             </el-select>
             <el-select v-model="skillSel" placeholder="技能" clearable style="width:132px">
               <el-option v-for="s in skills" :key="s.key" :value="s.key" :label="s.name">
@@ -156,14 +158,16 @@
         <!-- 控制行：助手/知识库/技能/模型 + 附件（切模式 = 开新对话） -->
         <div class="ctrlrow">
           <el-select v-model="assistantVal" placeholder="助手" clearable filterable style="width:140px"
-                     :disabled="busy" @change="onSceneSwitch">
+                     :disabled="busy" @change="onAsstPick">
             <el-option v-for="o in assistantOptions" :key="o.value" :value="o.value" :label="o.label" />
+            <el-option value="__goto" label="助手与技能中心 ↗" class="gotopt" />
           </el-select>
-          <el-select v-model="kbSel" placeholder="知识库" clearable style="width:148px">
+          <el-select v-model="kbSel" placeholder="知识库" clearable style="width:148px" @change="onKbPick">
             <el-option v-for="k in kbOptions" :key="k.id" :value="k.id" :label="k.name">
               <span style="float:left">{{ k.name }}</span>
               <span class="optag">{{ k.tag }}</span>
             </el-option>
+            <el-option value="__goto" label="进入知识库管理 ↗" class="gotopt" />
           </el-select>
           <el-select v-model="skillSel" placeholder="技能" clearable style="width:132px">
             <el-option v-for="s in skills" :key="s.key" :value="s.key"
@@ -385,6 +389,16 @@ function railScene(id) {
   if (started.value) { started.value = false; msgs.value = []; curId.value = null }
 }
 function goPage(path) { router.push(path) }
+
+/** 选择器内的「进入管理」哨兵项（D51）：选择器是选作用域的，但用户心智是「点了就进模块」——
+ *  下拉尾部给一条跳转项，两种意图各得其所 */
+function onKbPick(v) {
+  if (v === '__goto') { kbSel.value = null; router.push('/kb') }
+}
+function onAsstPick(v) {
+  if (v === '__goto') { scene.value = 'qa'; router.push('/assistant'); return }
+  onSceneSwitch()
+}
 
 /** 对话态切换助手/模式 = 直接开新对话（模式即入口，无需单独"新建"按钮） */
 function onSceneSwitch() {
@@ -615,6 +629,7 @@ h1 { font-family: var(--hh-serif); font-size: 27px; font-weight: 500; letter-spa
 .ask input { width: 100%; border: 0; outline: none; font: inherit; font-size: 14px; padding: 10px 2px 8px; }
 .askrow { display: flex; align-items: center; gap: 8px; margin-top: 8px; border-top: 1px solid var(--hh-border); padding-top: 10px; flex-wrap: wrap; }
 .optag { float: right; font-size: 10.5px; color: var(--hh-text3); }
+.gotopt { color: var(--hh-primary); font-weight: 500; }   /* 选择器尾部「进入管理」跳转项（D51） */
 .vdiv { width: 1px; height: 20px; background: var(--hh-border-strong); flex: none; margin: 0 2px; }
 .docbtn { height: 30px; border: 1px solid var(--hh-border); border-radius: 8px; background: var(--hh-surface); color: var(--hh-text2); font-size: 12px; cursor: pointer; padding: 0 12px; flex: none; transition: color .12s ease, border-color .12s ease, background-color .12s ease; }
 .docbtn:hover { border-color: var(--hh-border-strong); color: var(--hh-text); }
