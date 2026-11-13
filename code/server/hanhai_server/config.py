@@ -162,7 +162,10 @@ ROLE_MENUS = {
     # 安全保密管理员不配业务功能菜单（分保要求：不得直接操作业务数据）；
     # 三员不配工作台（业务仪表对其无意义，登录直落各自职能页）
     "sec":   ["approval", "org", "usersec", "roleperm", "screen", "appearance"],
-    "audit": ["audit", "approval", "screen", "appearance"],   # 审计员复核密级下调（监督职能）
+    # D43 三员去交叉：审批单只有组长内容审（业务用户）与保密审/开户（sec）两类，
+    # 从没有任何轮到审计员的单据——不挂审批中心（空页即废弃入口）；
+    # 审计员职能 = 审计链 + 治理大屏（监督视角）
+    "audit": ["audit", "screen", "appearance"],
     "sys":   ["sysset", "screen", "appearance"],
 }
 ROLE_LABELS = {
