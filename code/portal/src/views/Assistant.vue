@@ -58,11 +58,11 @@
     <!-- 新建/编辑 -->
     <el-dialog v-model="dlg" :title="editing ? `编辑${KIND_CN[tab]}` : `新建${KIND_CN[tab]}`" width="560">
       <el-form label-width="86px">
-        <el-form-item label="AI 起草">
+        <el-form-item label="自动起草">
           <div class="aidraft">
             <el-input v-model="draftNeed" placeholder="一句话说想要什么，如：把周报素材整理成周报" maxlength="200"
                       @keyup.enter="aiDraft" />
-            <el-button :loading="drafting" :disabled="draftNeed.trim().length < 4" @click="aiDraft">AI 起草</el-button>
+            <el-button :loading="drafting" :disabled="draftNeed.trim().length < 4" @click="aiDraft">自动起草</el-button>
             <el-button :loading="importing" title="导入 SKILL.md 技能包（zip，含 YAML 头与正文提示词）" @click="zipEl?.click()">导入技能包</el-button>
             <input ref="zipEl" type="file" accept=".zip" style="display:none" @change="doImportSkill" />
           </div>
@@ -192,7 +192,7 @@ async function aiDraft() {
   drafting.value = true; draftErr.value = ''
   try {
     const r = await api('/api/agents/draft', { method: 'POST', body: { desc: draftNeed.value.trim() } })
-    if (!r.live) throw new Error(r.error || 'AI 暂不可用')
+    if (!r.live) throw new Error(r.error || '起草服务暂不可用')
     if (r.name) form.value.name = r.name
     if (r.desc) form.value.desc = r.desc
     form.value.prompt = r.prompt

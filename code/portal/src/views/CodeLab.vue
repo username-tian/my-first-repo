@@ -2,7 +2,7 @@
   <div class="cl-page">
     <div class="ph">
       <h2>代码工坊</h2>
-      <span class="d">本地项目导入 · 多语言 AI 助手 · 沙箱运行（Python / JavaScript）</span>
+      <span class="d">本地项目导入 · 编程助手 · 沙箱运行（Python / JavaScript）</span>
     </div>
 
     <div class="cl-grid">
@@ -71,8 +71,8 @@
           </div>
         </div>
         <div class="panel ai-panel">
-          <h3><i></i>AI 助手
-            <el-select v-model="aiModel" size="small" style="width:150px;margin-left:auto" title="AI 助手使用的模型">
+          <h3><i></i>编程助手
+            <el-select v-model="aiModel" size="small" style="width:150px;margin-left:auto" title="助手使用的模型">
               <el-option v-for="m in aiModels" :key="m" :value="m" :label="m" />
             </el-select>
           </h3>
@@ -81,8 +81,8 @@
             <el-button size="small" type="danger" plain :disabled="!last?.stderr" :loading="aiLoading && aiMode === 'fix'" @click="askAi('fix')">报错了，帮我修</el-button>
           </div>
           <el-select v-if="files.length" v-model="aiCtx" multiple collapse-tags collapse-tags-tooltip clearable
-                     size="small" class="ctxsel" placeholder="附加上下文文件（可选 ≤3，AI 一并参考）"
-                     title="把这些工作区文件发给 AI 作参考">
+                     size="small" class="ctxsel" placeholder="附加上下文文件（可选 ≤3，一并参考）"
+                     title="把这些工作区文件一并作为参考">
             <el-option v-for="f in files" :key="f.name" :value="f.name" :label="f.name" />
           </el-select>
           <div v-if="aiOut" class="aiout" :class="{ off: !aiLive }">{{ aiOut }}<span v-if="aiUsed" class="aim">—— {{ aiUsed }}</span></div>

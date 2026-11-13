@@ -95,7 +95,7 @@
           <div class="gcard" @click="q = '外聘专家住宿怎么报销'; send()"><b>外聘专家</b><span>接待与报销的政策依据检索</span></div>
           <div class="gcard" @click="useDoc"><b>公文起草</b><span>起草通知与报告，可导出 Word</span></div>
         </div>
-        <div class="foot">内容由 AI 生成，请核实重要信息 · 检索范围：您被授权的知识库</div>
+        <div class="foot">回答仅供参考，请以正式文件为准 · 检索范围：您被授权的知识库</div>
       </div>
 
       <div v-else class="chatbox">
@@ -300,7 +300,7 @@ const assistantName = computed(() => scene.value.startsWith('expert_')
   : customAssistant.value ? customAssistant.value.name : '')
 const asDocTip = computed(() => attachId.value
   ? `附件《${attachName.value}》随本会话每轮提供（✕ 移除）`
-  : '内容由 AI 生成 · 请核实重要信息')
+  : '回答仅供参考，请以正式文件为准')
 const currentTitle = computed(() => history.value.find(h => h.id === curId.value)?.title || '新对话')
 /** 历史会话面板收缩（rail 态，本地记忆） */
 const convCollapsed = ref(localStorage.getItem('hh_conv_collapsed') === '1')
