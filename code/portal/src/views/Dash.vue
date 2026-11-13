@@ -23,12 +23,15 @@
       </div>
     </div>
     <div class="panel recent">
-      <h3>最近对话</h3>
-      <div v-for="c in recent" :key="c.id" class="rc" @click="$router.push('/chat')">
-        <span class="rc-t">{{ c.title || '未命名会话' }}</span>
-        <span class="rc-m">{{ c.created_at }}</span>
+      <h3>最近对话<el-button link size="small" class="all" @click="$router.push('/chat')">全部 →</el-button></h3>
+      <div class="rc-list">
+        <div v-for="c in recent" :key="c.id" class="rc" title="打开该会话"
+             @click="$router.push('/chat?conv=' + c.id)">
+          <span class="rc-t">{{ c.title || '未命名会话' }}</span>
+          <span class="rc-m">{{ c.created_at }}</span>
+        </div>
+        <div v-if="!recent.length" class="rc-empty">还没有对话，从左侧快捷入口开始</div>
       </div>
-      <div v-if="!recent.length" class="rc-empty">还没有对话，从左侧快捷入口开始</div>
     </div>
     </div>
   </div>
@@ -66,7 +69,7 @@ onMounted(async () => {
     const seen = new Set()
     recent.value = (await api('/api/chat/history'))
       .filter(c => { const t = c.title || '未命名会话'; if (seen.has(t)) return false; seen.add(t); return true })
-      .slice(0, 4)
+      .slice(0, 12)
   } catch (e) { /* */ }
 })
 </script>
@@ -89,6 +92,11 @@ onMounted(async () => {
 .tile .el-icon { color: var(--hh-primary); background: rgba(var(--hh-primary-rgb),.08); border-radius: 8px; padding: 7px; width: auto; height: auto; }
 .tile b { font-size: 13px; margin-top: 2px; color: var(--hh-ink); }
 .tile span { font-size: 11px; color: var(--hh-text3); }
+.rc-list { max-height: 336px; overflow-y: auto; margin: 0 -6px; padding: 0 6px; }
+.rc-list::-webkit-scrollbar { width: 5px; }
+.rc-list::-webkit-scrollbar-thumb { background: var(--hh-scroll); border-radius: 999px; }
+.rc-list::-webkit-scrollbar-thumb:hover { background: var(--hh-scroll-strong); }
+.panel h3 .all { float: right; font-size: 11.5px; height: auto; padding: 0; }
 .rc { display: flex; align-items: center; gap: 10px; padding: 9px 10px; border-radius: 8px; cursor: pointer; }
 .rc:hover { background: var(--hh-hover); }
 .rc-t { flex: 1; min-width: 0; font-size: 12.5px; font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }

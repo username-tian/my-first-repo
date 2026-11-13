@@ -557,13 +557,16 @@ async function dlArt(m) {
 }
 
 onMounted(async () => {
-  loadHistory()
+  await loadHistory()
   await loadSelectors()
   const qk = Number(route.query.kb)
   if (qk > 0 && kbOptions.value.some(k => k.id === qk)) kbSel.value = qk
   const a = route.query.assistant
   if (a && (SCENES[a] || String(a).startsWith('agent:'))) scene.value = a
   if (route.query.skill) skillSel.value = String(route.query.skill)
+  // 工作台「最近对话」直达（D50）：带 conv 打开该会话本身，而不是新开对话
+  const cv = Number(route.query.conv)
+  if (cv > 0) { await openConv(cv); return }
   // 库卡「总结本库」等入口：带 kb+q 直达即问（只带 q 则仅预填，不自动发送）
   const rq = String(route.query.q || '')
   if (rq) { q.value = rq; if (qk > 0) send() }
