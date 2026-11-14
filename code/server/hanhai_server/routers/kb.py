@@ -15,7 +15,7 @@ import re
 import numpy as np
 from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
 from fastapi.responses import StreamingResponse
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -100,11 +100,19 @@ async def query_vecs_for(query: str, rows: list, model_hint: str = "") -> dict[i
         out[2048] = np.frombuffer(base64.b64decode(pseudo_vec(query)), dtype=np.float32)
     odd = sorted(d for d in dims if d not in out)
     if odd:
-        tv = await true_embed_texts(model_hint or _default_embed_model(), [query])
-        if tv:
-            v = np.frombuffer(base64.b64decode(tv[0]), dtype=np.float32)
-            if len(v) in odd:
-                out[len(v)] = v
+        # hint 模型不可用（混检时 .first() 可能取到无效配置）时回退默认 embedding 模型再试；
+        # 仍只认维度对得上的向量——端点彻底不可达才放弃（宁缺毋错）
+        tried: set[str] = set()
+        for cand in (model_hint, _default_embed_model()):
+            if not cand or cand in tried:
+                continue
+            tried.add(cand)
+            tv = await true_embed_texts(cand, [query])
+            if tv:
+                v = np.frombuffer(base64.b64decode(tv[0]), dtype=np.float32)
+                if len(v) in odd:
+                    out[len(v)] = v
+                    break
     return out
 
 
@@ -144,8 +152,14 @@ def _extract_text(path: str, name: str) -> str:
                     if any(cells):
                         parts.append(" | ".join(cells))
             return "\n".join(parts)
-        with open(path, encoding="utf-8", errors="ignore") as f:
-            return f.read()
+        # 文本型直读：先按 utf-8 严格读，失败回退 GBK（Windows 记事本中文默认编码）——
+        # errors=ignore 会把 GBK 中文毁成乱码且“上传成功”，检索永久命不中（D55 同类）
+        with open(path, "rb") as f:
+            data = f.read()
+        try:
+            return data.decode("utf-8")
+        except UnicodeDecodeError:
+            return data.decode("gbk", errors="ignore")
     except Exception:
         return ""
 
@@ -289,7 +303,7 @@ class DocIn(BaseModel):
     content: str = ""            # doc 正文 / table 的 CSV / file 的正文
     kind: str = "doc"            # doc/table/link/file
     url: str = ""                # link 类型必填
-    chunk_size: int = 500        # 分块字符数
+    chunk_size: int = Field(500, ge=100, le=8000)   # 分块字符数（防负值/0 逐段碎切）
 
 
 @router.post("/kb/documents")
@@ -519,7 +533,7 @@ async def reparse_document(doc_id: int, u: User = Depends(current_user)):
 
 class RetrQuery(BaseModel):
     query: str
-    top_k: int = 4
+    top_k: int = Field(4, ge=1, le=100)   # 负值会让切片倒截（[:-1]），越界值直接 422
     kb_ids: list[int] | None = None   # 对话输入卡的“知识库范围”：None=全部可见库
     wide: bool = False                # D40 归纳模式：按文档平衡取样（总结/生成类任务用）
 
@@ -621,7 +635,7 @@ async def retrieval(q: RetrQuery, u: User = Depends(current_user)):
 
 class TestQuery(BaseModel):
     query: str
-    top_k: int = 5
+    top_k: int = Field(5, ge=1, le=100)
 
 
 @router.post("/kb/spaces/{kb_id}/test")

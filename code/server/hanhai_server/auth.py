@@ -24,6 +24,10 @@ bearer = HTTPBearer(auto_error=False)
 # 会话登记启用分界（进程启动毫秒）：此前签发的 token 不在登记表，放行（升级不强制全员重登）
 _FEATURE_TS = int(time.time() * 1000)
 
+# 防时序枚举用的假哈希（只算一次缓存）：不存在用户也只跑一次 PBKDF2 verify，
+# 与真实路径同代价；若每次现算 hash_pwd 再 verify 是双倍耗时，反而能按时长区分用户是否存在
+_DUMMY_PWD_HASH: list[str] = []
+
 # 会话策略缓存（D59）：策略真值在 Settings 表——纯内存全局（cfg.SESSION_POLICY）在多 worker
 # 生产部署下其他进程永远看不到 sec 的修改；按请求读库 + 30s 进程内缓存兼顾正确性与开销
 _policy_cache: dict = {"t": 0.0, "v": None}
@@ -68,8 +72,10 @@ async def login(username: str, password: str, ip: str = "", ua: str = "") -> dic
             select(User).where(User.username == username))).scalar_one_or_none()
         if not u:
             # 防时序侧信道：用户不存在也跑一次同代价的 PBKDF2，无法按耗时枚举用户名
-            await asyncio.to_thread(verify_pwd, password,
-                                     await asyncio.to_thread(hash_pwd, "dummy-timing-equalizer"))
+            if not _DUMMY_PWD_HASH:
+                _DUMMY_PWD_HASH.append(await asyncio.to_thread(
+                    hash_pwd, "dummy-timing-equalizer"))
+            await asyncio.to_thread(verify_pwd, password, _DUMMY_PWD_HASH[0])
             await record_fail(username)
             raise HTTPException(401, "用户名或密码错误")
         if not await asyncio.to_thread(verify_pwd, password, u.pwd):
@@ -124,12 +130,16 @@ async def login(username: str, password: str, ip: str = "", ua: str = "") -> dic
                 await write(s, u.username, "session_kick", username,
                             {"kicked": kicked, "max": mx, "reason": "并发上限，挤掉最旧会话"})
         await s.commit()
-        # D59：顺手清理本用户 7 天前的撤销/过期登记行（每次登录插一行，不清理会无限膨胀）
+        # D59：顺手清理本用户 7 天前的撤销/过期登记行（每次登录插一行，不清理会无限膨胀）。
+        # 年龄下限按 iat 判且须满 7 天：被顶替会话要靠保留的 revoked 行区分 401 文案
+        # （「已在别处被顶替」），此前 or_ 写法只给 exp 侧加了年龄条件，撤销行即撤即删，
+        # 该专属提示永远不可达
         from sqlalchemy import delete as _del, or_ as _or
         await s.execute(_del(LoginSession).where(
             LoginSession.username == u.username,
             _or(LoginSession.revoked == True,                      # noqa: E712
-                LoginSession.exp < now_ms - 7 * 86400_000)))
+                LoginSession.exp < now_ms),
+            LoginSession.iat < now_ms - 7 * 86400_000))
         await s.commit()
         # D57：登录入审计链（含来源 IP/UA——审计员核对登录地点的依据；此前从未入链）。
         # 兜底：审计写失败不影响登录本身（登录已生效，响应不该变 500）

@@ -1,4 +1,5 @@
 """安全加固：PBKDF2 密码哈希 + 登录失败锁定（落库，多 worker 正确）+ 改密（吊销旧会话）。"""
+import asyncio
 import hashlib
 import hmac
 import os
@@ -83,9 +84,10 @@ async def change_pwd(b: PwdChange, u=Depends(current_user)):
     async with async_session() as s:
         r = (await s.execute(
             select(User).where(User.username == u.username))).scalar_one()
-        if not verify_pwd(b.old_password, r.pwd):
+        # PBKDF2 纯 CPU ~百毫秒级：放线程池执行，同步跑会卡住整个事件循环（同 auth.login）
+        if not await asyncio.to_thread(verify_pwd, b.old_password, r.pwd):
             raise HTTPException(400, "原密码错误")
-        r.pwd = hash_pwd(b.new_password)
+        r.pwd = await asyncio.to_thread(hash_pwd, b.new_password)
         # 毫秒粒度：秒级会与「同一秒内登录→改密」的旧 token iat 相等而漏吊销
         r.pwd_changed_at = int(time.time() * 1000)
         await write(s, u.username, "pwd_change", u.username)

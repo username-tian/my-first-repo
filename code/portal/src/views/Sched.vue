@@ -82,7 +82,8 @@
         <el-table-column label="操作" width="190" fixed="right">
           <template #default="{ row }">
             <el-button link type="primary" size="small" @click="showRuns(row)">记录</el-button>
-            <el-button link size="small" :loading="row._run" @click="runNow(row)">立即运行</el-button>
+            <el-button link size="small" :disabled="!row.enabled" :title="row.enabled ? '' : '任务已停用，启用后可手动运行'"
+                       :loading="row._run" @click="runNow(row)">立即运行</el-button>
             <el-button link type="danger" size="small" @click="del(row)">删除</el-button>
           </template>
         </el-table-column>

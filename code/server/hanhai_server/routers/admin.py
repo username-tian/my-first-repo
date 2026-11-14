@@ -313,7 +313,13 @@ async def verdict(v: Verdict, u=Depends(current_user)):
                                    body=f"{a.obj} 双审通过，现已可见", ts=now))
             else:
                 ent.pub_status = "rejected"
-                await write(s, u.username, f"{prefix}_sec", f"{a.obj} 驳回")
+                # 审计动作按实际环节命名：stage1 组长驳回 = _leader（此前误标 _sec，
+                # 审计口径上把组长内容审记成了保密审）
+                leader_reject = ((a.stage or 1) == 1 and a.assignee
+                                 and not a.assignee.startswith("role:"))
+                await write(s, u.username,
+                            f"{prefix}_leader" if leader_reject else f"{prefix}_sec",
+                            f"{a.obj} {'内容审驳回' if leader_reject else '保密审驳回'}")
                 s.add(Notification(username=a.applicant, title="发布申请被驳回",
                                    body=f"{a.obj} {v.note.strip()[:60]}", ts=now))
         elif a.kind == "account":
@@ -569,7 +575,7 @@ async def load_role_settings() -> None:
         # D47b 会话与账号策略：坏值不覆盖默认（防手改库把并发上限改没）
         try:
             p = _json.loads(stored["session_policy"])
-            cfg.SESSION_POLICY = {"max_sessions": int(p.get("max_sessions", 3)),
+            cfg.SESSION_POLICY = {"max_sessions": int(p.get("max_sessions", 1)),
                                   "inactive_days": int(p.get("inactive_days", 0))}
         except Exception:
             pass
@@ -605,8 +611,6 @@ async def session_policy_set(b: SessionPolicyIn, u=Depends(require_role("sec")))
         raise HTTPException(400, "不活跃停用天数须为 0（关闭）/30/60/90/180")
     cfg.SESSION_POLICY = {"max_sessions": b.max_sessions,
                           "inactive_days": b.inactive_days}
-    from ..auth import invalidate_policy_cache
-    invalidate_policy_cache()   # D59：本进程立即生效（其他进程 ≤30s 缓存过期同步）
     async with async_session() as s:
         row = await s.get(Setting, "session_policy")
         val = _json.dumps(cfg.SESSION_POLICY)
@@ -617,6 +621,9 @@ async def session_policy_set(b: SessionPolicyIn, u=Depends(require_role("sec")))
         await write(s, u.username, "session_policy", "会话与账号策略",
                     cfg.SESSION_POLICY)
         await s.commit()
+    from ..auth import invalidate_policy_cache
+    invalidate_policy_cache()   # D59：提交后再失效本进程缓存——提前失效会让并发请求
+    # 在新值落库前重读旧值并缓存 30s，策略"立即生效"出现静默延迟
     return {"ok": True, **cfg.SESSION_POLICY}
 
 

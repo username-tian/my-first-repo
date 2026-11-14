@@ -112,7 +112,7 @@
                    _thinkOpen 三态：null=随自动（生成中开/完成收），true/false=用户手动覆盖 -->
               <div v-if="m.role === 'assistant' && m.think" class="think"
                    :class="{ open: m._thinkOpen === true || (busy && i === msgs.length - 1 && m._thinkOpen !== false) }">
-                <button class="think-h" type="button" @click="m._thinkOpen = !(m._thinkOpen === true)">
+                <button class="think-h" type="button" @click="toggleThink(m, i)">
                   <i class="tdot"></i>{{ busy && i === msgs.length - 1 ? '思考中 · 实时' : '思考过程' }}
                   <span class="tn">{{ busy && i === msgs.length - 1 ? m.think.length + ' 字' : (m._thinkOpen === true ? '收起' : '展开') }}</span>
                 </button>
@@ -257,6 +257,15 @@ function onEnter(e) {
   send()
 }
 
+/** 思考面板开合（D49 三态 null/true/false）：按「当前是否展开」取反——
+ *  生成中面板处于自动展开态（null），原实现 null→true 首击无效（面板仍开着，
+ *  用户要连点两次才能收起），改为对可见开合状态取反 */
+function toggleThink(m, i) {
+  const open = m._thinkOpen === true
+    || (busy.value && i === msgs.value.length - 1 && m._thinkOpen !== false)
+  m._thinkOpen = !open
+}
+
 /** 移除附件：不再随问提供（会话内其余轮次不受影响）。
  * silent=新建对话/切换会话时的系统清空——没挂附件就不弹提示（点了「新建对话」
  * 却冒出「已移除附件」是无意义打扰，用户实测踩中） */
@@ -366,7 +375,13 @@ async function loadSelectors() {
 
 async function openConv(id) {
   if (busy.value) return ElMessage.warning('回答生成中，请等待完成或先停止')
-  const d = await api('/api/chat/history/' + id)
+  let d
+  try {
+    d = await api('/api/chat/history/' + id)
+  } catch (e) {
+    // ?conv= 直达已被删除/无权的会话：不让它变成未处理 rejection 白屏干等
+    return ElMessage.error('打开会话失败：它可能已被删除或不在你的名下')
+  }
   curId.value = id
   started.value = true
   clearAttach(true)      // 切换会话：上个会话的附件不带入（静默）
@@ -514,6 +529,7 @@ async function stream(question, opts = {}) {
     // 附件不再「一次性」：保持挂载直到用户点 ✕ 或开新会话——多轮追问同一文件（D41）
   } catch (e) {
     if (e.name !== 'AbortError') a.text += `\n\n[出错] ${e.message || e}`
+    else loadHistory()   // 停止生成：会话与半截回答服务端已落库，侧栏历史及时可见
   } finally {
     busy.value = false; aborter.value = null
   }

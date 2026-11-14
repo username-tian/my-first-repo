@@ -1,0 +1,26 @@
+PASS U1 对话 SSE 完整跑完（saved 帧）
+PASS U2 大屏 usage 聚合出现/增长
+PASS U3 计量口径字段在位（api_ratio 0-1 / 调用数>0）
+PASS U4 按模型分布非空且只含合法字段
+PASS U5 usage_logs 落库（source=api/est，total>0）
+PASS S1 sec 读策略 200（D57 默认单点在线=1/不活跃关）
+PASS S2 业务账号读策略 403
+PASS S3a 非法上限 400
+PASS S3b 非法天数 400
+PASS S4 设置并发上限=2 成功
+PASS S5 超限最旧会话被顶替（t1 → 401）
+PASS S6 最新会话可用（t3 → 200）
+PASS S7 恢复上限后重新登录可用
+PASS S8 sec 建临时账号
+PASS S9 临时账号可登录
+PASS S10 连续40天未活跃 → 登录 403 自动停用
+PASS S11 旧 token 同步失效（401/403）
+PASS S12 账号状态已停用（disabled）
+PASS S13 sec 恢复后可再登录
+     （embedding 端点在线：True）
+PASS V1 伪向量库检索命中
+PASS V2 真向量库端到端命中（入库+检索维度对齐）
+PASS V3 伪向量库维度 2048
+PASS V4 真向量库维度非 2048（走真端点）
+
+==== D47: 23 通过, 0 失败 ====

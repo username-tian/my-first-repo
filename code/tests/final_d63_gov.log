@@ -1,0 +1,124 @@
+
+========== A 审批中心（开户申请流） ==========
+PASS A1 sec 可读待审申请列表
+PASS A2 提交开户申请（公开端点）
+PASS A3 申请进入 sec 待审列表（pending）
+PASS A4 弱初始密码审批 400
+PASS A5 sec 审批通过（status=approved）
+PASS A6 开通新号可登录
+PASS A7 已处理单再审批 404
+PASS A8 第二笔申请进入待审
+PASS A9 sec 拒绝（status=rejected）
+PASS A10 被拒用户名未开通（登录 401）
+PASS A11 已审状态与经手人正确
+
+========== B D58 口径（共享只读不走审批 / 发布走双审） ==========
+PASS B0 zhang 建 3 个临时个人库
+PASS B1 知识库共享给好友（只读即时生效）
+PASS B1b 共享记录可见
+PASS B2 共享只读不产生审批单（D58：列表不出现 + 计数不变）
+PASS B3 发起组织发布（pending_leader）
+PASS B4 stage1 出现在组长待审、不在 sec 待审（轮次正确）
+PASS B5 组长内容审通过 → pending_sec
+PASS B5b 库状态 pending_sec
+PASS B6 stage2 保密审出现在 sec 待审
+PASS B7 双审未完成前组内不可见
+PASS B8 sec 保密审通过 → published
+PASS B8b 库状态 published 且挂到组织
+PASS B9 双审通过后组内可见
+PASS B10 已审单从待审列表消失
+PASS B11 第二库发起发布
+PASS B12 组长驳回内容审
+PASS B12b 一票不通过即不生效（rejected/未挂组织）
+PASS B13 驳回后无 stage2 单产生
+PASS B14 stage1 驳回审计动作记为组长环节（kb_publish_leader）
+PASS B15 建临时二号 sec（收尾用）
+PASS B15b sec 个人库全局发布直达保密审（跳过内容审）
+PASS B16 不得自审自批（403）
+PASS B17 二号 sec 驳回收尾（不悬挂 pending）
+
+========== C 审计（D57） ==========
+PASS C1 旧会话被顶替（t1 → 401 顶替文案）
+PASS C1b 新会话可用
+PASS C2 审计员可见 zhang 的 login 事件
+PASS C3 登录详情含来源 IP 与顶替数（kicked=1）
+PASS C4 分页 limit=3 生效且按 id 倒序
+PASS C5 按类型筛选（audit_query 全同类型）
+PASS C6 哈希链校验通过
+PASS C7 CSV 导出（UTF-8 BOM + 表头）
+PASS C8 审计员只读（治理写操作 6 项全 403）
+
+========== D 好友/团队（D62 组长直管） ==========
+PASS D1 组长即选即加入组（无审批即时生效）
+PASS D2 加人后组内立即可见（组长视角）
+PASS D3 组内其他成员也可见（zhang 视角）
+PASS D4 组长加人无需审批单
+PASS D5 非组长不能加人（403）
+PASS D6 非组长不能移除成员（403）
+PASS D7 组长移除成员即时生效
+PASS D7b 移除后组内不可见
+
+========== E 用户安全（sec） ==========
+PASS E1 用户列表可读（字段齐备）
+PASS E2 用户搜索（通讯录 directory）
+PASS E3 sec 建临时用户（挂部门）
+PASS E3b 列表回显部门
+PASS E4 临时用户可登录
+PASS E5 停用账号
+PASS E5b 停用后登录 403
+PASS E5c 停用后旧会话即时失效
+PASS E6 启用后可再登录
+PASS E7 重置密码
+PASS E7b 旧密码登录 401
+PASS E7c 新密码可登录
+PASS E8 删除临时用户
+PASS E8b 删除后登录 401
+PASS E9 sec 不能停用自己（403）
+
+========== F 组织（团队 CRUD + 用户挂部门） ==========
+PASS F1 sec 建团队
+PASS F2 重名建组 400
+PASS F3 换归属人/备注（PUT）
+PASS F3b 归属人已流转到 zhang
+PASS F4 归属人流转后新组长可加成员
+PASS F5 解散团队（成员授权一并回收）
+PASS F5b 团队已消失
+
+========== G 角色菜单 ==========
+PASS G1 读角色菜单矩阵
+PASS G2 建临时自定义角色
+PASS G3 建该角色临时用户
+PASS G3b 初始菜单仅工作台
+PASS G4 sec 调整角色菜单（非法菜单项被滤掉）
+PASS G5 该角色 fresh login 后 menus 生效
+PASS G6 矩阵回读该角色 kb 菜单为开
+PASS G7 三员菜单锁定（403）
+PASS G8 不存在的角色 404
+
+========== H 系统设置（sys） ==========
+PASS H1 sys 读模型配置
+PASS H2 密钥不回明文（仅 key_set/key_status 布尔与变量名）
+PASS H3 临时改无关键（模型备注）
+PASS H3b 改动生效（备注回读）
+PASS H4 还原模型配置
+PASS H5 sys 读系统状态（counts）
+
+========== I 越权矩阵（zhang 调治理接口） ==========
+PASS I1 zhang 调 12 个治理接口全 403
+
+========== 清理临时数据 ==========
+     PASS 删临时库 kb=11
+     PASS 删临时库 kb=12
+     PASS 删临时库 kb=13
+     PASS 删临时库 kb=14
+     PASS 删 sec 自审验证库
+     PASS 删 t63gov_a
+     PASS 删 t63gov_e
+     PASS 删 t63gov_m
+     PASS 删 t63gov_s2
+     PASS 删自定义角色 t63gov_r
+     PASS sqlite 清残留申请/团队/孤儿共享
+     PASS role_menus settings 行恢复原值
+     PASS 无 t63gov/D63 残留
+
+==== D63 治理域: 89 通过, 0 失败 ====

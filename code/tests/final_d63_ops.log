@@ -1,0 +1,84 @@
+
+===== A 数据大屏 /api/screen/metrics =====
+PASS A1 大屏 metrics 200（audit 角色可见）
+PASS A2 models 列表非空且每项字段完整（name/type/enabled/blocked/live/limited/dft）
+PASS A3 脱敏口径：响应全文无端点/密钥字样
+PASS A4 usage 段字段齐（today/yesterday/week/calls/api_ratio）
+PASS A5 api_ratio ∈ [0,1]
+PASS A6 by_model 每项恰为 {name,v,p,c}
+PASS A7 治理排行（actions）非空
+PASS A8 事件流（audit_recent）非空且脱敏（ts/user/act）
+PASS A9 账号构成（roles）非空
+PASS A10 7日趋势恰 7 点 / 知识库TOP5 ≤5 / kpis 字段齐
+PASS A11 业务账号（scene）访问大屏 403（治理视角口径）
+PASS A13 知识文档 KPI = 在库 active 数（软删除不计数）
+PASS A14 kb_top 各库计数 = active 数（软删除不入榜）
+PASS A12 sec 角色亦可见大屏（三员口径）
+
+===== B 大屏 usage 与对话联动 =====
+PASS B1 对话 SSE 完整跑完（saved 帧）
+PASS B2 today_total 增长
+PASS B3 calls_today +1（并发他人只增不减，≥b+1 即过）
+PASS B4 by_model 含所用模型（wang 默认 qwen2.5-1.5b）
+
+===== C 工作台（Dash.vue）数据接口 =====
+PASS C1 kb/spaces 200 且条目含 mine/shared 标记（资产卡数据源）
+PASS C2 agents?kind=skill 200 且条目含 mine（技能卡数据源）
+PASS C3 agents?kind=assistant 200（助手接口在位）
+PASS C4 chat/history 200 且每条含 id/title/created_at（最近会话数据源）
+PASS C5 Dash 侧切片 ≤12 条（接口返回 ≤100，取前 12 展示）
+PASS C6 history 仅返回本人会话（口径：username 过滤）
+
+===== D/E 定时任务 CRUD · next_run · 聚合 =====
+PASS D1 创建 daily 任务 200
+PASS D2 daily next_run 正确（下一次 HH:MM）
+PASS D3 interval next_run ≈ now+2h（118~121 分钟）
+PASS D4 weekly next_run = 明天 18:42
+PASS D5a 非法规则 400
+PASS D5b 空名 400
+PASS D5c 未授权知识库 403
+PASS D5d 建后停用的任务 next_run 为空
+PASS D6a 停用后 enabled=false 且 next_run 清空
+PASS D6b 停用任务手动运行被明确拒绝 400（不回放旧结果）
+PASS D6c 重新启用返回未来 next_run
+PASS D7 立即运行返回 200 且 ok
+PASS E1 列表项含 runs_count/ok_count/last_answer（D56）
+PASS E2 手动触发后 runs_count≥1 且 ok_count≥1
+PASS E3 last_answer 有摘要（≤80 字）
+PASS E4 规则文本与运行记录接口
+PASS D9a 他人任务 toggle 404（按创建人隔离）
+PASS D9b 不存在任务 run 404
+PASS D8 删除后列表不含临时任务且运行记录同删
+
+===== F 代码工坊 =====
+PASS F1 runtimes 列出 python+node 且均 ready
+PASS F2 python 运行 stdout 正确（独特标记）
+PASS F3 node 运行 stdout 正确（便携 node）
+PASS F4 lang 缺省回落 python
+PASS F5 子目录入口 dir63/main.py 按 python 路由
+PASS F6 同目录 main.js 按 node 路由（编辑器内容写回后真跑）
+PASS F6b 入口写回：dir63/main.py 内容即编辑器内容
+PASS F7 超长输出截断 ≤65536 字节
+PASS F8 超时治理在源码在位（TTL=30 / wait_for / kill）
+PASS F9a save 返回 ok+name+size
+PASS F9b files 列出保存文件与子目录文件且带 lang
+PASS F9c 草稿文件（_lab 前缀）不上文件列表
+PASS F10a 不支持语言的入口 400（列出当前支持）
+PASS F10b 路径穿越（..）被拒 400
+PASS F10c 盘符绝对路径被拒 400
+     （工坊临时文件已清理）
+
+===== G Vue 静态审查 =====
+PASS G1 Screen .panel flex:1 0 auto 修复仍在（无回归）
+PASS G2 模型服务面板绑定字段与后端一致（name/type/enabled/blocked/live/limited/dft）
+PASS G3 模型用量面板绑定字段与后端一致
+PASS G4 Sched TABS 四档筛选（all/on/off/fail）
+PASS G5 rulePreview 三类规则文案逻辑在位
+PASS G6 relNext 相对时间分支（负值/天/小时/分钟）
+PASS G7 CodeLab isRunnable（按运行时后缀）/draftLang 在位
+PASS G8 run 请求 entry/lang 二选一随 isRunnable
+PASS G9 Dash 资产卡（我的技能/我的知识库）按 mine 计数
+PASS G10 最近会话点击带 conv 参数（/chat?conv=）
+PASS G11 最近会话 ≤12 条（slice(0, 12)）
+
+==== D63 运营域: 69 通过, 0 失败（9s）====

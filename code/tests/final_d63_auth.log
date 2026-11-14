@@ -1,0 +1,71 @@
+PASS A1 正确登录 200（token/user/menus）
+PASS A2 错误密码 401
+PASS A3 不存在的用户 401
+PASS A4 篡改 token 401
+PASS B1 首次登录 kicked=0
+PASS B2 二次登录顶掉旧会话 kicked=1
+PASS B3 被顶替的旧 token 调 API → 401
+PASS B4 新 token 可用 → 200
+PASS B5 三次登录仍 kicked=1（只顶最旧一个）
+PASS B6 顶替链正确（上一次 token 401 / 最新 200）
+PASS C1 login 事件入审计链（detail 含 ip 与 kicked）
+PASS C2 login 审计 ip 非空（来源 127.0.0.1）
+PASS C3 login 审计 kicked 计数入链（B 段产生 kicked=1 的记录）
+PASS C4 审计哈希链校验 ok（login 入链未分叉）
+PASS D1 弱密码（<8位）400
+PASS D2 弱密码（无数字）400
+PASS D3 原密码错误 400
+PASS D4 合法改密 200
+PASS D5 改密后旧 token 即时失效 401
+PASS D6 旧密码登录 401
+PASS D7 新密码登录 200
+PASS D8 新密码 token 可用
+PASS D9 恢复 hanhai123 200
+PASS D10 恢复后 hanhai123 可登录
+PASS E1 提交开户申请 200
+PASS E2 sec 看到待审批申请
+PASS E3 sec 审批通过 200
+PASS E4 新账号可登录 200
+PASS E5 提交第二个申请 200
+PASS E6 sec 拒绝 200（rejected）
+PASS E7 已处理单再审批 404
+PASS E8 被拒账号无法登录 401
+PASS F1 sec 读策略 200（1/0/活跃会话>=1）
+PASS F2 业务账号读策略 403
+PASS F3 非法上限 max_sessions=99 → 400
+PASS F4 非法天数 inactive_days=45 → 400
+PASS F5 合法 POST {3,0} 200
+PASS F6 POST 后 GET 生效 max_sessions=3
+PASS F7 合法 POST {1,30} 200
+PASS F8 POST 后 GET 生效 inactive_days=30
+PASS F9 上限=2：前两次登录 kicked=0
+PASS F10 第 3 次登录 kicked=1（挤最旧）
+PASS F11 顶替结果（t1 401 / t2 200 / t3 200）
+PASS G1 sec 建临时账号 200
+PASS G2 临时账号可登录
+PASS G3 策略设为 {1,30}
+PASS G4 40 天未活跃登录 → 403 自动停用
+PASS G5 停用后旧 token 失效（401/403）
+PASS G6 账号状态 disabled
+PASS G7 sec 恢复账号 200
+PASS G8 恢复后可再登录
+PASS G9 挂机 40 天后带 token 调 API → 403 自动停用
+PASS G10 token 路径停用后账号 disabled
+PASS G11 再次恢复并可登录
+PASS H1 带 token 调 API 200
+PASS H2 last_active 已刷新（旧 2h 前 → 当前）
+PASS I1 业务账号 GET /api/admin/users → 403
+PASS I2 业务账号 POST /api/session/policy → 403
+PASS I3 业务账号 GET /api/audit/logs → 403
+PASS I4 业务账号审批开户 → 403
+PASS I5 业务账号查看开户申请列表 → 403
+PASS I6 未登录调 API → 401
+PASS Z1 删除临时账号 t63auth_appr
+PASS Z2 删除临时账号 t63auth_idle
+PASS Z3 临时数据清理干净
+PASS Z4 会话策略已复位 {1,0}
+PASS Z5 演示账号 zhang 密码仍为 hanhai123
+PASS J1 不存在用户与错密码耗时同量级（比值<1.4，修复前≈1.85）
+PASS Z6 时序探测后 zhang 未被锁定
+
+==== D63 auth: 69 通过, 0 失败 ====

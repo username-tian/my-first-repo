@@ -1,0 +1,75 @@
+     （embedding 端点在线：True）
+PASS A1 建库（embed_model 空=伪向量）200 返回 id
+PASS A2 列表可见 mine=True/writable=True/embed_model 空
+PASS A3 改名/改描述：产品未提供更新接口（PATCH/PUT 均 405，无 5xx）
+NOTE A3 空间改名/改描述接口不存在（social.py 仅 POST/DELETE，Kb.vue 亦无改名入口）
+PASS A4a 建库空名 400
+PASS A4b 建库 65 字名 400
+PASS A5 删除后列表不可见
+PASS B1 kind=doc 手工内容入库 200 且 chunks>=1
+PASS B2 伪向量维度恒 2048（直查 DB）
+PASS B3 文档列表可见且切片数一致 kind=doc
+PASS C1 .txt 上传 ok 且入库成 doc
+PASS C2 表格 docx（正文段落极少）上传 ok 且提取到表格文本
+PASS C3 docx 切片内容含表格单元格 7321.50（直读切片）
+PASS C4 .xlsx 不在支持列表 → 逐文件 ok=False（无 5xx）
+PASS C5 /test 用 7321.50 命中调查表文档
+PASS C6 /test 用 txt 独有词命中 txt 文档
+PASS D1 相关 query top1 命中差旅文档且分数非平凡
+PASS D2 分数降序 + top_k 生效
+PASS D3 无关 query 分数显著更低（top < 相关 top 的一半）
+PASS D4 /api/retrieval 定向 kb_ids 命中奖金文档
+PASS D5 wide 归纳模式：跨文档覆盖且不带 score 字段
+PASS D6 kb_ids=[] 自由对话口径：records 为空不报错
+PASS D7 /test 空 query 400
+PASS E6 不存在的 embed_model：入库不崩溃、回退伪向量 2048、检索仍命中（宁缺毋错-回退口径）
+PASS E1 建真向量库 200
+PASS E2 真向量库入库后 chunk 1536 维（直查 DB）
+PASS E3 真向量库 /test 命中（查询维度对齐）
+PASS E4 真向量库 /api/retrieval（hint 取库配置）命中
+PASS E5 伪+真混库同轮检索不报错且两类库均可出分
+PASS E7 混检含坏模型库（id 更小抢占 hint）：真向量文档仍命中（hint 回退默认模型）
+PASS G1 未共享：wang 空间列表看不到 zhang 的库
+PASS G2 未共享：wang 拉该库文档列表 403
+PASS G3 未共享：wang /test 该库 403/404
+PASS G4 未共享：wang 读文档切片 403
+PASS G5 未共享：wang 导出该文档 403（不部分导出）
+PASS G6 未共享：wang 删 zhang 文档 403
+PASS F1 zhang 共享给 wang 200（好友已确认，立即生效无审批）
+PASS F1b 重复共享 400
+PASS F1c 共享给非好友 400
+PASS F2 wang 列表立即可见：shared_to_me=True 且 writable=False
+PASS F3 wang 可检索共享库（只读可用）
+PASS F4 wang 可读共享库文档列表
+PASS F5 wang 加文档被拒 403
+PASS F6 wang 批量上传被拒 403
+PASS F7 wang 删文档 403
+PASS F8a wang toggle 403
+PASS F8b wang reparse 403
+PASS F8c wang 删库 404（非 owner 视为不存在）
+PASS F8d wang 对共享库发起共享（转授）被拒
+PASS F9 取消共享后 wang 即不可见不可检索
+PASS H1 空内容文档 400
+PASS H2 纯空白内容 400
+PASS H3 link 缺 URL 400
+PASS H4 link 带 URL 入库 1 切片
+PASS H5a 非法 kind 400
+PASS H5b 空标题 400
+PASS H6 超长文档多切片入库（>10 片）且单片不超块长上限（<=500）
+PASS H7 超长文档尾部内容仍可检索（未截断丢尾）
+PASS H8 重复上传同名文件：两次均 ok、生成两条独立文档
+PASS H9 GBK 编码 txt：入库成功且中文可检索（utf-8 失败回退 GBK）
+PASS H10 top_k=0 非法值 422（防负值倒截切片）
+PASS H11 chunk_size 负值 422（防逐段碎切）
+PASS I1 删文档：列表即隐、DB chunks 清零、status=deleted
+PASS I2 删库：space/document/chunk/share/grant 全清无残留
+PASS X1 停用条目不进检索
+PASS X2 重新启用后恢复可检索
+PASS X3 reparse：version+1 且切片数稳定
+PASS X4 toword 200 返回 docx 流
+PASS X5 export 200 返回 zip 流
+PASS X6 导出留痕可在 /kb/exports 回读
+PASS Z1 收尾：所有 D63 库及其数据全清
+
+==== D63: 70 通过, 0 失败, 1 备注 ====
+  note: A3 空间改名/改描述接口不存在（social.py 仅 POST/DELETE，Kb.vue 亦无改名入口）

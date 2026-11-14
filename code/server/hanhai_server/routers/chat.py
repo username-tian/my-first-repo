@@ -46,7 +46,8 @@ _PLATFORM = (
 # 实测要么总结残缺要么漂移成谈论平台——这是「框架限制模型」的主要来源。
 _SUMMARY_KW = ("总结", "归纳", "概览", "摘要", "梳理", "大纲", "目录", "都有哪", "包含哪",
                "包含什么", "有哪些内容", "包含哪些制度", "介绍一下")
-_KB_KW = ("知识库", "这个库", "该库", "所选库", "库内", "所有文档", "全部文档", "这套制度")
+_KB_KW = ("知识库", "这个库", "该库", "所选库", "库内", "所有文档", "全部文档", "这套制度",
+          "这篇文档", "该文档", "这份文档", "本篇文档")
 _GEN_KW = ("起草", "生成", "填写", "填好", "填入", "输出一份", "做一份", "列一份", "写一份",
            "制作一份", "拟一份", "套用", "套填", "模板")
 
@@ -125,10 +126,13 @@ async def chat_stream(body: ChatIn, u: User = Depends(current_user)):
                                          wide=kb_task == "summary",
                                          top_k=8 if kb_task == "gen" else 4), u)
         if kb_task != "summary" and retr["records"]:
-            # D40 相关性闸门：伪向量分数 <0.10 视为噪声（实测无关问 top≈0.06、相关问 ≥0.13），
-            # 低相关引用不喂给模型——1.5B 对「无关引用不得使用」遵循不稳，服务端直接挡；
-            # 归纳宽取样不设闸（等距取样分数本就不代表相关性）
-            _kept = [r for r in retr["records"] if r.get("score", 0) >= 0.10]
+            # D40 相关性闸门：伪向量分数过低视为噪声，低相关引用不喂给模型——
+            # 1.5B 对「无关引用不得使用」遵循不稳，服务端直接挡；
+            # 归纳宽取样不设闸（等距取样分数本就不代表相关性）。
+            # 阈值标定（D63 复测）：无关问 top≈0.06（功能词偶合）/完全无重叠≈0，
+            # 但短自然问对整段制度仅 0.088（"差旅住宿标准是多少"×整篇差旅制度，
+            # 原阈值 0.10 误杀 → 选库点问被答"没有检索到"）——取 0.075：噪声挡住、短问放行
+            _kept = [r for r in retr["records"] if r.get("score", 0) >= 0.075]
             retr = {"records": _kept, "filtered_out": len(retr["records"]) - len(_kept)}
 
     # 解析自建技能（db:{id}）与自建助手人格（agent:{id}）：仅对本人可见者生效
@@ -238,7 +242,10 @@ async def chat_stream(body: ChatIn, u: User = Depends(current_user)):
         elif not body.kb_ids:
             base_instr = ("本轮为自由对话（用户未选知识库）：你是瀚海明微平台的 AI 助手，"
                           "直接回答问题、完成写作/起草/总结等任务；"
-                          "涉及事实尽量准确，没有把握的明确说明，不要编造具体数字、条款或文件编号。")
+                          "涉及事实尽量准确，没有把握的明确说明，不要编造具体数字、条款或文件编号；"
+                          "若问的是某单位/公司的具体制度数字或条款而上下文未提供，必须直接回答"
+                          "「未提供相关制度依据，无法核实」，禁止给出任何具体金额、标准或条款号"
+                          "（实测不加此句时 1.5B 会编「报销上限500元」这类假条款）。")
         elif kb_task == "summary" and retr["records"]:
             _ndocs = len({r["doc_title"] for r in retr["records"]})
             base_instr = (f"本轮任务：综合归纳以下知识库摘录（覆盖 {_ndocs} 篇文档）。"
@@ -255,6 +262,7 @@ async def chat_stream(body: ChatIn, u: User = Depends(current_user)):
         prompt = (f"{prefix}{instr}结合之前的对话理解本轮问题。\n\n"
                   f"引用：\n{ctx or '（无）'}\n\n{file_ctx}此前对话：\n{hist_txt or '（无）'}\n\n问题：{query}")
         full = ""
+        _cancelled = False     # D54：客户端断开（停止生成/断网）——不再产文档/发结束帧
         _api_usage = None      # D47a：流末尾 usage 帧（OpenAI 兼容；llama.cpp/GLM 均在最后回）
         _used_model = ""       # 实际服务的模型（备用链切换后与用户所选可能不同）
         try:
@@ -365,28 +373,47 @@ async def chat_stream(body: ChatIn, u: User = Depends(current_user)):
             # 流中途异常：保底把已生成内容落库并告知前端，不留半截会话
             yield f"data: {json.dumps({'type': 'delta', 'text': chr(10)*2 + f'[生成中断：{str(e)[:60]}]'}, ensure_ascii=False)}\n\n"
         finally:
-            async with async_session() as s:
-                m = Message(conv_id=conv_id, role="assistant",
-                            content=full or "（生成中断，无内容）")
-                s.add(m)
-                await s.commit()
-                from ..audit import write
-                await write(s, u.username, "chat_qa", query[:48],
-                            {"conv_id": conv_id, "hits": len(retr["records"]),
-                             "skill": body.skill or None,
-                             "regen": body.regen or None,
-                             "as_doc": body.as_doc})
-                await s.commit()
-            # D47a 用量计量：只记真实发生过模型调用的轮次（拒答/数据场景/模拟模式不冒充用量）；
-            # API 回执优先，端点未回 usage 则按字符估算并标 est
-            if _used_model or _api_usage:
-                from ..usage import log_usage_mixed
-                await log_usage_mixed(
-                    u.username,
-                    _used_model or body.model or cfg.user_default_model(u.username),
-                    _api_usage, prompt, full, scene="chat", conv_id=conv_id)
-            # 回答已落库：把消息 id 发给前端（供「转文档/修订文档」按条操作）
-            yield f"data: {json.dumps({'type': 'saved', 'msg_id': m.id}, ensure_ascii=False)}\n\n"
+            # 回答落库+审计+计量收进一个独立任务再 shield 等待（D54 修复）：
+            # SpaCacheControl（BaseHTTPMiddleware）在客户端断开时用 anyio cancel scope
+            # 硬取消整个下游——此前 finally 里的 await 被连带取消，半截回答丢失
+            # （实测：用户点「停止」后会话只剩 user 行，与「保底落库」注释矛盾）。
+            # shield 之外的独立任务不受取消影响，照常完成落库；取消来临时不再发帧。
+            async def _persist():
+                async with async_session() as s:
+                    m = Message(conv_id=conv_id, role="assistant",
+                                content=full or "（生成中断，无内容）")
+                    s.add(m)
+                    await s.commit()
+                    from ..audit import write
+                    await write(s, u.username, "chat_qa", query[:48],
+                                {"conv_id": conv_id, "hits": len(retr["records"]),
+                                 "skill": body.skill or None,
+                                 "regen": body.regen or None,
+                                 "as_doc": body.as_doc})
+                    await s.commit()
+                # D47a 用量计量：只记真实发生过模型调用的轮次（拒答/数据场景/模拟模式不冒充用量）；
+                # API 回执优先，端点未回 usage 则按字符估算并标 est
+                if _used_model or _api_usage:
+                    from ..usage import log_usage_mixed
+                    await log_usage_mixed(
+                        u.username,
+                        _used_model or body.model or cfg.user_default_model(u.username),
+                        _api_usage, prompt, full, scene="chat", conv_id=conv_id)
+                return m
+            _pt = asyncio.create_task(_persist())
+            _m = None
+            try:
+                _m = await asyncio.shield(_pt)
+            except asyncio.CancelledError:
+                _cancelled = True       # 客户端已断开：落库任务在取消之外继续完成
+            except Exception:
+                pass                    # 落库/计量失败不再打断响应（尽力而为）
+            if _m is not None:
+                # 回答已落库：把消息 id 发给前端（供「转文档/修订文档」按条操作）
+                yield f"data: {json.dumps({'type': 'saved', 'msg_id': _m.id}, ensure_ascii=False)}\n\n"
+
+        if _cancelled:
+            return      # 客户端已断开：不产文档、不发 done——半截回答已由 _persist 落库
 
         # 转文档（沙箱）：正常完成的回答才生成；中止/异常不产文档。
         # D42 产物直出：归纳/依库起草任务（summary/gen）自动出 Word 卡——用户不再「每次手动转档」；

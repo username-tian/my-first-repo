@@ -6,7 +6,7 @@
 import datetime as dt
 
 from fastapi import APIRouter, Depends, HTTPException
-from sqlalchemy import func, select
+from sqlalchemy import and_, func, select
 
 from .. import config as cfg
 from ..auth import current_user
@@ -58,10 +58,11 @@ async def metrics(u=Depends(current_user)):
         by_day = {r.d: r.v for r in rows}
         trend = [{"d": k, "v": by_day.get(k, 0)} for k in keys]
 
-        # —— 知识库文档 TOP5 ——
+        # —— 知识库文档 TOP5（只数在库 active 文档：软删除条目不入榜，口径与检索一致）——
         kb_top = (await s.execute(
             select(KbSpace.name.label("n"), func.count(Document.id).label("v"))
-            .outerjoin(Document, Document.kb_id == KbSpace.id)
+            .outerjoin(Document, and_(Document.kb_id == KbSpace.id,
+                                      Document.status == "active"))
             .group_by(KbSpace.id).order_by(func.count(Document.id).desc())
             .limit(5))).all()
 
@@ -114,7 +115,7 @@ async def metrics(u=Depends(current_user)):
         return {
             "kpis": {
                 "users": await _cnt(s, User),
-                "docs": await _cnt(s, Document),
+                "docs": await _cnt(s, Document, Document.status == "active"),
                 "convs": await _cnt(s, Conversation),
                 "convs_today": by_day.get(keys[-1], 0),
                 "convs_yesterday": by_day.get(keys[-2], 0),

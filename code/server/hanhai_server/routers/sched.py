@@ -287,6 +287,8 @@ async def run_now(task_id: int, u=Depends(current_user)):
         t = await s.get(SchedTask, task_id)
         if not t or t.username != u.username:
             raise HTTPException(404, "任务不存在")
+        if not t.enabled:        # 停用任务 _execute 会直接跳过——明确拒绝，不回放旧结果误导
+            raise HTTPException(400, "任务已停用，请先启用再手动运行")
     await _execute(task_id)      # 同步等待本次执行完成（检索+模型 ≤ 90s）
     async with async_session() as s:
         run = (await s.execute(

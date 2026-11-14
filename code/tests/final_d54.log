@@ -1,0 +1,10 @@
+PASS R1 runtimes 探测：python 恒可用
+     （node 运行时：在线）
+PASS R2 Python 草稿回归
+PASS R3 Node 草稿运行
+PASS R4 Node 文件入口（子目录 + 写回即跑）
+PASS R5 Node 同受 TTL 强杀（沙箱约束不随语言放宽）
+PASS R6 未接入语言 400 且文案讲清支持范围
+PASS R7 未知草稿语言回落 Python（不炸）
+
+==== D54: 7 通过, 0 失败 ====
