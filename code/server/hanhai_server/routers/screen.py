@@ -10,8 +10,9 @@ from sqlalchemy import and_, func, select
 
 from .. import config as cfg
 from ..auth import current_user
-from ..db import (Approval, AuditLog, Conversation, DocJob, Document,
-                  KbSpace, User, UsageLog, async_session)
+from ..db import (Approval, AuditLog, BidTask, Conversation, DocJob, Document,
+                  GenJob, KbSpace, ResearchTask, User, UsageLog, async_session)
+from ..sandbox import JOB_TYPES
 
 router = APIRouter(prefix="/api", tags=["screen"])
 
@@ -25,8 +26,9 @@ _ACT = {
     "session_kick": "顶号下线", "auto_disable": "停用(不活跃)", "session_policy": "会话策略",
     "audit_query": "审计检索", "kb_test": "检索调试", "kb_export": "库导出",
     "agent_add": "建助手", "skill_use": "技能调用",
-    "retrieval": "检索调用", "codelab_run": "代码运行", "codelab_ai": "AI 助手",
+    "retrieval": "检索调用", "codelab_run": "代码运行", "codelab_ai": "AI 助手",   # codelab 两键随 D79 模块下线，保留供历史审计展示
     "sched_add": "建定时任务", "sched_run": "定时运行", "sched_toggle": "任务启停", "sched_del": "删定时任务",
+    "bid_review": "标书审查", "bid_draft": "标书制作", "bid_export": "标书导出",
 }
 
 
@@ -82,9 +84,35 @@ async def metrics(u=Depends(current_user)):
         roles = (await s.execute(
             select(User.role.label("r"), func.count().label("v"))
             .group_by(User.role))).all()
-        jobs = {r.status: r.v for r in (await s.execute(
-            select(DocJob.status.label("status"), func.count().label("v"))
-            .group_by(DocJob.status))).all()}
+        # —— 任务面板覆盖全任务域（D123）：沙箱 DocJob + 标书 BidTask + 科研
+        #    ResearchTask + 生成 GenJob——此前只数 DocJob，标书/科研/生成失败在大屏
+        #    不可见（用户下钻只见沙箱任务），失败告警同样漏报
+        _today = dt.datetime.now().strftime("%m-%d")
+        _TASK_SOURCES = (   # (表, 类型列, 名称列, 类型中文名映射, 时间是否带日期前缀)
+            (DocJob, "job_type", "input_name", JOB_TYPES, False),   # DocJob 时间只有 %H:%M（当日钟）
+            (BidTask, "kind", "input_name",
+             {"review": "标书审查", "draft": "标书制作"}, True),
+            (ResearchTask, "kind", "input_name",
+             {"lixiang": "立项审查", "jieti": "结题审查", "chengce": "申报成册"}, True),
+            (GenJob, "kind", "prompt",                  # GenJob 无 input_name，用提示词代位
+             {"t2i": "文转图", "vid": "视频制作"}, True),
+        )
+        jobs, failed_all = {}, []
+        for _m, _kcol, _ncol, _kmap, _has_date in _TASK_SOURCES:
+            for r in (await s.execute(select(_m.status.label("s"), func.count().label("v"))
+                                      .group_by(_m.status))).all():
+                jobs[r.s] = jobs.get(r.s, 0) + r.v
+            rows = (await s.execute(
+                select(_m.id, getattr(_m, _kcol).label("k"),
+                       getattr(_m, _ncol).label("n"), _m.owner, _m.created_at)
+                .where(_m.status == "failed")
+                .order_by(_m.id.desc()).limit(20))).all()
+            failed_all += [{"_id": f"{_m.__tablename__}-{r.id}",
+                            "_sort": (r.created_at if _has_date
+                                      else f"{_today} {r.created_at}"),
+                            "kind": _kmap.get(r.k, r.k), "name": (r.n or "")[:60],
+                            "user": r.owner, "ts": r.created_at} for r in rows]
+        failed = sorted(failed_all, key=lambda x: str(x["_sort"]), reverse=True)[:20]
         appr_pending = await _cnt(s, Approval, Approval.status == "pending")
 
         # —— 审计链 ——
@@ -128,8 +156,17 @@ async def metrics(u=Depends(current_user)):
             # 告警位（skill 铁律：安静直到有事——健康时为空，前端显示安静绿点）
             "alerts": [
                 *( [{"level": "warn", "label": f"待审单 {appr_pending}"}] if appr_pending else [] ),
-                *( [{"level": "bad", "label": f"任务失败 {jobs.get('failed', 0)}"}] if jobs.get("failed", 0) else [] ),
+                # D114：任务失败告警带 jobs 标记——前端可点击下钻 failed_jobs 明细
+                *( [{"level": "bad", "label": f"任务失败 {jobs.get('failed', 0)}", "jobs": True}]
+                   if jobs.get("failed", 0) else [] ),
                 *( [{"level": "bad", "label": "模型端点离线"}] if not cfg.LLM_BASE_URL else [] ),
+            ],
+            # 失败任务明细（D114+D123 全任务域）：元数据级（类型中文名/输入文件名/
+            # 操作人/时间），供告警位下钻；不含产物内容与错误堆栈（分保口径不变）
+            "failed_jobs": [
+                {"id": r["_id"], "kind": r["kind"], "name": r["name"],
+                 "user": r["user"], "ts": r["ts"]}
+                for r in failed
             ],
             "trend": trend,
             "kb_top": [{"name": r.n, "v": r.v} for r in kb_top],

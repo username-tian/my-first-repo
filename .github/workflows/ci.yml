@@ -6,22 +6,48 @@ on:
   pull_request:
     branches: [main]
 
+# D129：此前这份 CI 实际跑不起来——安装的依赖与 requirements.txt 对不上，导入检查不设开发模式
+# （config 的启动闸直接抛错），且不跑任何测试。现在三件事：静态检查、单元测试、导入检查，
+# 全程只连临时 SQLite，不需要 PostgreSQL / 模型 / 任何密钥。
+env:
+  HANHAI_ALLOW_DEV: "1"        # 仅放行 SQLite 回落；不放种子数据（HANHAI_SEED 保持关）
+  HANHAI_FORCE_SQLITE: "1"
+  HANHAI_DB_PATH: ${{ github.workspace }}/.ci/ci.db
+
 jobs:
-  build:
+  backend:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          # 按 README 口径的下限版本跑：3.12 专属语法（如 f-string 替换字段内换行）在这里就会暴露
+          python-version: "3.11"
 
-      - name: 后端语法与导入检查
+      - name: 安装依赖（运行时 + 开发工具，与 requirements 一致）
         run: |
           python -m pip install --quiet --upgrade pip
-          pip install --quiet fastapi uvicorn sqlalchemy httpx pydantic pydantic-settings python-multipart passlib aiofiles paramiko
+          pip install --quiet -r code/server/requirements.txt -r code/server/requirements-dev.txt
+
+      - name: 静态检查（ruff，按 code/server/ruff.toml）
+        run: ruff check code/server/hanhai_server code/tests/unit --config code/server/ruff.toml
+
+      - name: 单元测试（临时 SQLite，不连任何真实库）
+        run: |
+          cd code/tests
+          python -m pytest
+
+      - name: 语法与导入检查
+        run: |
           cd code/server
           python -m compileall -q hanhai_server
-          python -c "import sys; sys.path.insert(0,'.'); import hanhai_server.main as m; print('后端导入 OK ·', m.app.title)"
+          python -c "import sys; sys.path.insert(0,'.'); import hanhai_server.main as m; import hanhai_server.db as db; assert not db.IS_PG, 'CI 不得连接 PostgreSQL'; print('后端导入 OK ·', m.app.title)"
 
-      - name: 安装 Node
-        uses: actions/setup-node@v4
+  frontend:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
         with:
           node-version: 22
 

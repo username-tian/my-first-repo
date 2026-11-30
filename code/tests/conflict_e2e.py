@@ -1,11 +1,13 @@
 # -*- coding: utf-8 -*-
 """业务逻辑冲突修复验证：删号级联 / 发布锁+撤回 / owner 密级孤儿清库。"""
+import os
 import json
 import sqlite3
+from _db import db_conn as _db_db_conn  # D80 双库路由
 import urllib.request
 import urllib.error
 
-BASE = "http://127.0.0.1:8000"
+BASE = os.environ.get("BASE", "http://127.0.0.1:8000")     # D129：环境变量化，可指向隔离实例
 R = []
 
 
@@ -82,7 +84,7 @@ check("共享授权回收（wang 看不到库）", not any(k["name"] == "级联�
       [k["name"] for k in kbs])
 ags = call("GET", "/api/agents?kind=assistant", t=tsec)[1]
 check("助手回收", not any(a["name"] == "级联助手" for a in ags))
-c = sqlite3.connect(r"E:\hanhai\code\server\hanhai.db", timeout=10)
+c = _db_db_conn()
 check("库/文档/切片/共享物理清除",
       c.execute("SELECT COUNT(*) FROM kb_spaces WHERE owner='xdel1'").fetchone()[0] == 0
       and c.execute("SELECT COUNT(*) FROM kb_shares WHERE to_user='xdel1' OR granted_by='xdel1'").fetchone()[0] == 0

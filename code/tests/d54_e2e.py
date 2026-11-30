@@ -2,12 +2,14 @@
 """D54 专项 E2E：代码工坊多语言运行时——语言不锁死。
 ① /runtimes 自动探测（python 恒在，node 探测便携/PATH）；
 ② Node 草稿与文件入口真跑（console.log 输出）；③ Python 回归不动；
-④ 未接入语言（如 .go）400 且文案讲清当前支持范围；⑤ 沙箱约束（TTL/工作区）不随语言放宽。"""
+④ 未接入语言（如 .go）400 且文案讲清当前支持范围；⑤ 沙箱约束（TTL/工作区）不随语言放宽。
+D120 恢复适配：账号改 chateval（D57 护栏）；菜单受控开关（sec 快照-开-测-还原，d87 范式）。"""
+import os
 import json
 import urllib.error
 import urllib.request
 
-BASE = "http://127.0.0.1:8000"
+BASE = os.environ.get("BASE", "http://127.0.0.1:8000")     # D129：环境变量化，可指向隔离实例
 OK, FAIL = [], []
 
 
@@ -33,8 +35,24 @@ def check(name, cond, extra=""):
 
 
 def main():
-    st, r = call("POST", "/api/auth/login", {"username": "zhang", "password": "hanhai123"})
-    tok = r["token"]
+    import os
+    PWD_SEC = os.environ.get("PWD_SEC", "hanhai123")
+    t_sec = call("POST", "/api/auth/login", {"username": "zhaomin", "password": PWD_SEC})[1]["token"]
+    st, mx = call("GET", "/api/roleperm/matrix", t=t_sec)
+    user_menus = [r_["menu"] for r_ in mx["rows"] if r_["cells"].get("user")]
+    check("T0 codelab 默认不对 user 开放", "codelab" not in user_menus, user_menus)
+    st, r = call("POST", "/api/roleperm/menus",
+                 {"role": "user", "menus": user_menus + ["codelab"]}, t=t_sec)
+    assert st == 200, ("菜单开通失败", st, r)
+    try:
+        _suite(call("POST", "/api/auth/login",
+                    {"username": "chateval", "password": "Eval#Chat123"})[1]["token"])
+    finally:
+        call("POST", "/api/roleperm/menus", {"role": "user", "menus": user_menus}, t=t_sec)
+        print("  [restore] user 菜单已还原")
+
+
+def _suite(tok):
 
     st, rts = call("GET", "/api/codelab/runtimes", t=tok)
     ids = {x["id"]: x for x in rts}

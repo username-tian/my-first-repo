@@ -29,12 +29,38 @@ code/tests/sync_vm_*.py
 code/portal/node_modules/
 code/portal/dist/
 
-# ---- 本地工具链与第三方资产（各自许可/体积过大） ----
+# ---- 本地工具链与第三方资产（各自许可/体积过大，严禁入库） ----
+weights-hf/
 tools/node-v22.14.0-win-x64/
 tools/local-llm/
 tools/linux-images/
 tools/review-skills/
 tools/karpathy-skill/
+tools/winscp/
+tools/pg-install/pg16.exe
+tools/pg-install/vs_BuildTools.exe
+tools/pg-install/pg16-binaries.zip
+tools/pg-install/pgvector.zip
+tools/pg-install/pgvector-master/
+tools/pg-install/build.log
+tools/pg-install/install.log
+tools/tunnel/
+tools/imgserve/
+tools/vidstub/
+
+# ---- PostgreSQL（D80 模拟生产：本地发行版/安装器/编译产物不入库；bat 脚本保留） ----
+tools/pgsql/
+tools/pg-install/pg16.exe
+tools/pg-install/pg16-binaries.zip
+tools/pg-install/pgvector.zip
+tools/pg-install/pgvector-master/
+tools/pg-install/build.log
+tools/pg-install/install.log
+code/server/.pg_super.tmp
+
+# ---- nginx 反向代理（静态分离 + SSE：官方发行二进制与 zip 安装包不入库） ----
+tools/nginx/
+tools/pkg/
 
 # ---- 离线部署构建产物 / VM 运行记录 ----
 offline/
@@ -59,3 +85,8 @@ desktop.ini
 docs/pdfsrc/__pycache__/
 docs/pdfsrc/_tmp/
 _tmp/
+.pytest_cache/
+.ci/
+
+# ---- 运行日志（全局兜底：任何 .log 都是运行产物，不得入库） ----
+*.log

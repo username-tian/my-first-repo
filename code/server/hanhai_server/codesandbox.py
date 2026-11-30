@@ -1,0 +1,467 @@
+# -*- coding: utf-8 -*-
+"""代码工坊隔离执行器（执行域；D129）。
+
+用户代码在个人工作区里运行，权限必须止于工作区。四层措施：
+- 环境净化：子进程只拿到白名单变量（运行时目录 / 系统目录 / 临时目录 / 编码），服务进程的
+  JWT 密钥、PG 连接串、模型密钥一概不继承——此前整份 os.environ 直接下发给用户代码；
+- 资源限额：墙钟 TTL、内存、进程数、单文件大小、输出字节；超时或结束后杀整棵进程树
+  （此前只杀直接子进程，脚本再派生的进程留作孤儿）；
+- Linux 完整隔离（isolated）：装有 bubblewrap 时，用户代码跑在独立的用户 / 挂载 / PID /
+  网络命名空间里——断网、系统目录只读、只挂工作区与运行时目录（upgrade-roadmap P2 的
+  既定选型：rlimit + bubblewrap，Windows 开发机降级）；
+- 无 bubblewrap 的 Linux 与 Windows 为受限模式（restricted）：净化环境 + 限额 + 杀进程树，
+  但文件系统与网络未隔离。等级随 /api/codelab/run 与 /api/codelab/sandbox 如实返回，
+  前端如实标注——受限模式不冒充完整隔离。
+
+生产开关 HANHAI_CODELAB_REQUIRE_ISOLATION=1：达不到完整隔离就拒绝执行（fail-closed）。
+"""
+import asyncio
+import os
+import shutil
+import sys
+import time
+
+TTL = 30                 # 单次运行墙钟上限（秒）
+OUT_CAP = 64 * 1024      # stdout / stderr 各自保留的字节上限；超出部分照常读走后丢弃，不占内存
+_GRACE = 2.0             # 主进程退出后留给后台子进程收尾的时间，之后杀树（脚本留后台进程不至于空等满 TTL）
+MAX_CONCURRENT = 4       # 全进程同时运行的用户代码份数（内存上限 × 份数 = 用户代码可占用的内存硬顶）
+LIMITS = {"mem_mb": 1024, "procs": 128, "fsize_mb": 64}      # 每次运行：提交内存 / 进程数 / 单文件大小
+
+LEVEL_FULL = "isolated"
+LEVEL_RESTRICTED = "restricted"
+_LABEL = {LEVEL_FULL: "隔离运行", LEVEL_RESTRICTED: "受限运行"}
+REQUIRE_ISOLATION = os.environ.get("HANHAI_CODELAB_REQUIRE_ISOLATION") == "1"
+
+_slots: asyncio.Semaphore | None = None
+_status: dict | None = None
+_status_at = 0.0
+_STATUS_TTL = 300.0
+
+
+class SandboxUnavailable(Exception):
+    """按策略拒绝执行（要求完整隔离而本机达不到），参数是给用户看的原因。"""
+
+
+# ---------- Linux 启动壳：先设资源限额再 exec 用户程序 ----------
+# 不用 preexec_fn：服务进程是多线程的，fork 与 exec 之间跑 Python 代码有死锁风险
+# （subprocess 文档明示）。这里另起一个干净的解释器做这件事。
+_LINUX_BOOT = r'''
+import ctypes, os, resource, sys
+mem, procs, fsize = (int(x) for x in os.environ.pop("HH_SANDBOX_LIMITS").split(","))
+_MB = 1048576
+failed = []
+for name, lim in (("RLIMIT_AS", (mem * 2 * _MB, -1)), ("RLIMIT_DATA", (mem * _MB, -1)),
+                  ("RLIMIT_CPU", (60, 65)), ("RLIMIT_NPROC", (procs, procs)),
+                  ("RLIMIT_FSIZE", (fsize * _MB, fsize * _MB))):
+    res = getattr(resource, name, None)
+    if res is None:
+        failed.append(name + " 不支持")
+        continue
+    try:
+        resource.setrlimit(res, lim)
+    except (ValueError, OSError) as e:
+        failed.append(name + " " + str(e))
+if failed:                                     # 限额设不上就不运行：不能对用户报「已限额」
+    sys.stderr.write("沙箱限额未能全部生效，本次拒绝运行：" + "；".join(failed) + "\n")
+    sys.exit(125)
+try:
+    libc = ctypes.CDLL(None, use_errno=True)
+    libc.prctl(38, 1, 0, 0, 0)                         # PR_SET_NO_NEW_PRIVS
+    if os.environ.pop("HH_SANDBOX_PDEATH", ""):
+        libc.prctl(1, 9, 0, 0, 0)                      # PR_SET_PDEATHSIG = SIGKILL
+        if os.getppid() == 1:                           # 服务进程在信号设好之前就已退出
+            sys.exit(125)
+except Exception:
+    pass
+os.execvpe(sys.argv[1], sys.argv[1:], os.environ)
+'''
+
+# 沙箱内只读放行的 /etc 条目：动态库解析、证书、时区、账号解析需要的几项；
+# /etc 整体不进沙箱——/etc/hanhai.env 这类平台配置（含 JWT 密钥）不能被用户代码读到。
+# 证书只放 certs：/etc/ssl/private 是宿主机私钥目录
+_ETC_RO = ("/etc/alternatives", "/etc/ld.so.cache", "/etc/ld.so.conf", "/etc/ld.so.conf.d",
+           "/etc/localtime", "/etc/timezone", "/etc/ssl/certs", "/etc/ca-certificates",
+           "/etc/passwd", "/etc/group", "/etc/nsswitch.conf", "/etc/hosts", "/etc/fonts",
+           "/etc/python3", "/etc/python", "/etc/matplotlibrc")
+
+
+def sandbox_env(ws: str, exe: str) -> dict[str, str]:
+    """用户代码能看到的环境：从零构造，只放运行必需项。HOME / TEMP 指向工作区内的隐藏目录
+    （_lab_ 前缀，文件树不显示），库的缓存与临时文件不会写进服务账号的真实用户目录。"""
+    home, tmp = os.path.join(ws, "_lab_home"), os.path.join(ws, "_lab_tmp")
+    os.makedirs(home, exist_ok=True)
+    os.makedirs(tmp, exist_ok=True)
+    env = {"PYTHONIOENCODING": "utf-8", "PYTHONUTF8": "1", "PYTHONUNBUFFERED": "1"}
+    if os.name == "nt":
+        root = os.environ.get("SystemRoot") or os.environ.get("WINDIR") or r"C:\Windows"
+        sys32 = os.path.join(root, "System32")
+        env.update({
+            "SYSTEMROOT": root, "WINDIR": root, "COMSPEC": os.path.join(sys32, "cmd.exe"),
+            "PATH": os.pathsep.join(dict.fromkeys([
+                os.path.dirname(os.path.abspath(exe)), sys32, root,
+                os.path.join(sys32, "Wbem"), os.path.join(sys32, "WindowsPowerShell", "v1.0")])),
+            "PATHEXT": ".COM;.EXE;.BAT;.CMD",
+            "TEMP": tmp, "TMP": tmp,
+            "USERPROFILE": home, "HOME": home, "USERNAME": "codelab",
+            "APPDATA": os.path.join(home, "AppData", "Roaming"),
+            "LOCALAPPDATA": os.path.join(home, "AppData", "Local"),
+        })
+        for k in ("NUMBER_OF_PROCESSORS", "PROCESSOR_ARCHITECTURE", "PROCESSOR_IDENTIFIER"):   # 个别科学计算库会读
+            if k in os.environ:
+                env[k] = os.environ[k]
+    else:
+        env.update({
+            "PATH": os.pathsep.join(dict.fromkeys([
+                os.path.dirname(os.path.abspath(exe)), "/usr/local/bin", "/usr/bin", "/bin"])),
+            "HOME": home, "TMPDIR": tmp, "LANG": "C.UTF-8", "LC_ALL": "C.UTF-8",
+            "USER": "codelab", "SHELL": "/bin/sh",
+        })
+    return env
+
+
+# ---------- Linux：bubblewrap 命令 ----------
+def _runtime_dirs() -> list[str]:
+    """Python 运行环境所在路径（按真实路径去重）：解释器、虚拟环境根、基础解释器根。
+    虚拟环境必须整个挂——依赖装在它的 lib/pythonX.Y/site-packages 下，只挂 bin 时解释器
+    找不到 pyvenv.cfg，回落成系统 Python，用户代码 import 不到平台已装的库。"""
+    dirs: list[str] = []
+    for p in (sys.executable, os.path.join(sys.prefix, "bin"), sys.prefix, sys.base_prefix):
+        rp = os.path.realpath(os.path.abspath(p))
+        if os.path.exists(rp) and not _covered(rp, dirs):
+            dirs.append(rp)
+    return dirs
+
+
+def _covered(path: str, by: list[str]) -> bool:
+    return any(path == b or path.startswith(b.rstrip("/") + "/") for b in by)
+
+
+# --disable-userns（bubblewrap 0.6+）：禁止沙箱内再建用户命名空间，收窄用户代码可触达的内核面。
+# 探测时确定本机版本是否支持；None = 尚未探测
+_disable_userns: bool | None = None
+
+
+def bwrap_command(ws: str, tails: list[str], extra_ro: list[str] = ()) -> list[str]:
+    """拼 bubblewrap 命令行：--unshare-all（用户 / 挂载 / PID / 网络 / IPC / UTS 全隔离），
+    系统与运行时目录只读挂载，工作区可写，/tmp 为 tmpfs，父进程退出即整体消亡。
+    extra_ro：用户程序自身所在、不在上述目录里的路径（如便携 Node 的目录）。"""
+    args = ["bwrap", "--unshare-all", "--die-with-parent", "--new-session", "--cap-drop", "ALL"]
+    if _disable_userns:
+        args.append("--disable-userns")
+    bound: list[str] = []
+    for d in ("/usr", "/bin", "/sbin", "/lib", "/lib64", "/libx32"):
+        if os.path.islink(d) or not os.path.isdir(d):
+            continue
+        args += ["--ro-bind-try", d, d]
+        bound.append(d)
+    for d in ("/bin", "/sbin", "/lib", "/lib64", "/libx32"):       # 合并式 usr（/bin → usr/bin）
+        if os.path.islink(d):
+            args += ["--symlink", os.path.relpath(os.path.realpath(d), "/"), d]
+    for d in [*_runtime_dirs(), *(os.path.realpath(os.path.abspath(x)) for x in extra_ro)]:
+        if not _covered(d, bound):
+            args += ["--ro-bind-try", d, d]
+            bound.append(d)
+    for f in _ETC_RO:
+        args += ["--ro-bind-try", f, f]
+    args += ["--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp"]
+    args += ["--bind", ws, ws, "--chdir", ws]
+    return args + ["--"] + list(tails)
+
+
+async def _bwrap_exec(cmd: list[str], ttl: float) -> tuple[int | None, bytes]:
+    """跑一条 bwrap 命令，返回 (退出码, stderr)。超时或起不来返回 (None, 原因)。"""
+    try:
+        proc = await asyncio.create_subprocess_exec(
+            *cmd, stdin=asyncio.subprocess.DEVNULL,
+            stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.PIPE)
+    except OSError as e:
+        return None, f"bubblewrap 无法启动（{e.strerror or e}）".encode()
+    try:
+        _out, err = await asyncio.wait_for(proc.communicate(), timeout=ttl)
+    except asyncio.TimeoutError:
+        proc.kill()
+        await proc.wait()
+        return None, b"bubblewrap probe timeout"
+    return proc.returncode, err
+
+
+async def _probe_bwrap() -> str:
+    """实测 bwrap 能否在本机建立完整沙箱；成功返回空串，失败返回首行原因。"""
+    global _disable_userns
+    probe = ["/usr/bin/env", "true"]
+    _disable_userns = True                    # 先按「支持 --disable-userns」试；旧版本不认这个选项再退回
+    rc, err = await _bwrap_exec(bwrap_command(os.getcwd(), probe), 20)
+    if rc is None:
+        _disable_userns = None
+        return err.decode("utf-8", "replace")[:160]
+    if rc == 0:
+        return ""
+    text = err.decode("utf-8", "replace")
+    if "disable-userns" in text:              # 不认该选项（版本过旧）：去掉重试，并在本次进程内记住
+        _disable_userns = False
+        rc, err = await _bwrap_exec(bwrap_command(os.getcwd(), probe), 20)
+        if rc == 0:
+            return ""
+        if rc is None:
+            return err.decode("utf-8", "replace")[:160]
+        text = err.decode("utf-8", "replace")
+    lines = [ln.strip() for ln in text.splitlines() if ln.strip()]
+    return lines[-1][:160] if lines else f"bubblewrap 退出码 {rc}"
+
+
+async def status(force: bool = False) -> dict:
+    """本机当前的隔离能力（探测结果缓存 _STATUS_TTL 秒）。"""
+    global _status, _status_at
+    if _status is not None and not force and time.time() - _status_at < _STATUS_TTL:
+        return _status
+    if sys.platform == "linux" and shutil.which("bwrap"):
+        why = await _probe_bwrap()
+        level, detail = (LEVEL_FULL, "bubblewrap：断网 · 系统目录只读 · 独立 PID / 用户命名空间") if not why \
+            else (LEVEL_RESTRICTED, f"已安装 bubblewrap 但本机无法建立完整沙箱：{why}")
+    elif sys.platform == "linux":
+        level, detail = LEVEL_RESTRICTED, "未安装 bubblewrap：文件系统与网络未隔离"
+    else:
+        level, detail = LEVEL_RESTRICTED, f"{sys.platform} 开发机：文件系统与网络未隔离（完整隔离需 Linux + bubblewrap）"
+    _status = {"level": level, "label": _LABEL[level], "detail": detail,
+               "guards": ["环境净化", "资源限额", "超时杀进程树"]
+               + (["断网", "文件系统隔离"] if level == LEVEL_FULL else []),
+               "limits": {"ttl_s": TTL, "mem_mb": LIMITS["mem_mb"], "procs": LIMITS["procs"],
+                          "fsize_mb": LIMITS["fsize_mb"], "out_bytes": OUT_CAP,
+                          "max_concurrent": MAX_CONCURRENT},
+               "required": REQUIRE_ISOLATION}
+    _status_at = time.time()
+    return _status
+
+
+# ---------- Windows：Job Object（整棵进程树的内存 / 进程数限额 + 超时整树终止） ----------
+if os.name == "nt":
+    import ctypes
+    from ctypes import wintypes
+
+    class _IoCounters(ctypes.Structure):
+        _fields_ = [(n, ctypes.c_uint64) for n in (
+            "ReadOperationCount", "WriteOperationCount", "OtherOperationCount",
+            "ReadTransferCount", "WriteTransferCount", "OtherTransferCount")]
+
+    class _BasicLimit(ctypes.Structure):
+        _fields_ = [("PerProcessUserTimeLimit", ctypes.c_int64), ("PerJobUserTimeLimit", ctypes.c_int64),
+                    ("LimitFlags", wintypes.DWORD), ("MinimumWorkingSetSize", ctypes.c_size_t),
+                    ("MaximumWorkingSetSize", ctypes.c_size_t), ("ActiveProcessLimit", wintypes.DWORD),
+                    ("Affinity", ctypes.c_size_t), ("PriorityClass", wintypes.DWORD),
+                    ("SchedulingClass", wintypes.DWORD)]
+
+    class _ExtLimit(ctypes.Structure):
+        _fields_ = [("BasicLimitInformation", _BasicLimit), ("IoInfo", _IoCounters),
+                    ("ProcessMemoryLimit", ctypes.c_size_t), ("JobMemoryLimit", ctypes.c_size_t),
+                    ("PeakProcessMemoryUsed", ctypes.c_size_t), ("PeakJobMemoryUsed", ctypes.c_size_t)]
+
+    _K32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    _K32.CreateJobObjectW.restype = wintypes.HANDLE
+    _K32.CreateJobObjectW.argtypes = [wintypes.LPVOID, wintypes.LPCWSTR]
+    _K32.SetInformationJobObject.argtypes = [wintypes.HANDLE, ctypes.c_int, wintypes.LPVOID, wintypes.DWORD]
+    _K32.OpenProcess.restype = wintypes.HANDLE
+    _K32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+    _K32.AssignProcessToJobObject.argtypes = [wintypes.HANDLE, wintypes.HANDLE]
+    _K32.TerminateJobObject.argtypes = [wintypes.HANDLE, wintypes.UINT]
+    _K32.CloseHandle.argtypes = [wintypes.HANDLE]
+    _JOB_OBJECT_EXTENDED_LIMIT_INFORMATION = 9
+    _LIMIT_ACTIVE_PROCESS, _LIMIT_JOB_MEMORY, _LIMIT_KILL_ON_JOB_CLOSE = 0x0008, 0x0200, 0x2000
+    _PROCESS_SET_QUOTA, _PROCESS_TERMINATE = 0x0100, 0x0001
+
+    class _WinJob:
+        """把一次运行派生的全部进程装进同一个 Job：整树共享内存上限、进程数上限；
+        句柄关闭（含服务进程自身退出）时整树立即终止，不留孤儿。建不出 Job 时 ok=False。"""
+
+        def __init__(self, mem_mb: int, procs: int):
+            self.ok, self.error, self._h = False, "", None
+            h = _K32.CreateJobObjectW(None, None)
+            if not h:
+                self.error = f"CreateJobObject 失败（{ctypes.get_last_error()}）"
+                return
+            info = _ExtLimit()
+            info.BasicLimitInformation.LimitFlags = (_LIMIT_ACTIVE_PROCESS | _LIMIT_JOB_MEMORY
+                                                     | _LIMIT_KILL_ON_JOB_CLOSE)
+            info.BasicLimitInformation.ActiveProcessLimit = procs
+            info.JobMemoryLimit = mem_mb * 1048576
+            if not _K32.SetInformationJobObject(h, _JOB_OBJECT_EXTENDED_LIMIT_INFORMATION,
+                                                ctypes.byref(info), ctypes.sizeof(info)):
+                self.error = f"SetInformationJobObject 失败（{ctypes.get_last_error()}）"
+                _K32.CloseHandle(h)
+                return
+            self._h, self.ok = h, True
+
+        def assign(self, pid: int) -> bool:
+            """把已启动的进程放进 Job。紧随进程创建调用：解释器启动要几十毫秒，用户代码
+            来不及在此之前派生进程。"""
+            if not self.ok:
+                return False
+            hp = _K32.OpenProcess(_PROCESS_SET_QUOTA | _PROCESS_TERMINATE, False, pid)
+            if not hp:
+                self.error = f"OpenProcess 失败（{ctypes.get_last_error()}）"
+                return False
+            try:
+                if not _K32.AssignProcessToJobObject(self._h, hp):
+                    self.error = f"AssignProcessToJobObject 失败（{ctypes.get_last_error()}）"
+                    return False
+            finally:
+                _K32.CloseHandle(hp)
+            return True
+
+        def terminate(self) -> None:
+            if self.ok:
+                _K32.TerminateJobObject(self._h, 1)
+
+        def close(self) -> None:
+            if self._h:
+                _K32.CloseHandle(self._h)
+                self._h = None
+
+
+async def _drain(stream, cap: int) -> tuple[bytes, int]:
+    """读到底：保留前 cap 字节，其余丢弃并计数。"""
+    buf, dropped = bytearray(), 0
+    while True:
+        chunk = await stream.read(65536)
+        if not chunk:
+            return bytes(buf), dropped
+        take = min(len(chunk), max(cap - len(buf), 0))
+        buf += chunk[:take]
+        dropped += len(chunk) - take
+
+
+async def _wait_exit(proc, ttl: float) -> bool:
+    """等主进程退出，返回是否超时。
+    Windows 下轮询 Popen 句柄：asyncio 的 wait() 要等输出管道全部关闭才返回，而脚本留下的
+    后台进程会一直占着管道（实测被拖到满 TTL）。POSIX 下必须走 proc.wait()——子进程只能被
+    回收一次，抢先 poll() 会让 asyncio 的子进程监视器拿不到退出事件、wait() 永远挂起。"""
+    if sys.platform != "win32":
+        try:
+            await asyncio.wait_for(proc.wait(), ttl)
+            return False
+        except asyncio.TimeoutError:
+            return True
+    popen = proc._transport.get_extra_info("subprocess")
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + ttl
+    while popen.poll() is None:
+        if loop.time() >= deadline:
+            return True
+        await asyncio.sleep(0.1)
+    return False
+
+
+async def _kill_tree(proc, job) -> None:
+    """终止整棵进程树：有 Job 用 Job，否则 Windows 退回 taskkill /T，POSIX 杀进程组。"""
+    if job is not None and getattr(job, "ok", False):
+        job.terminate()
+    elif sys.platform == "win32":
+        killer = await asyncio.create_subprocess_exec(
+            "taskkill", "/PID", str(proc.pid), "/T", "/F",
+            stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.DEVNULL,
+            stderr=asyncio.subprocess.DEVNULL)
+        await killer.wait()
+    else:
+        try:
+            os.killpg(proc.pid, 9)
+        except (ProcessLookupError, PermissionError):
+            pass
+    try:
+        proc.kill()
+    except ProcessLookupError:
+        pass
+    try:                                   # 收尸并拿到退出码；杀不掉（理论上有 Job 不会发生）也不卡住请求
+        await asyncio.wait_for(proc.wait(), 5)
+    except asyncio.TimeoutError:
+        pass
+
+
+async def _collect(*tasks) -> list:
+    """等输出读取结束并取回结果。清树之后仍有残余进程占着管道时，5 秒后放弃等待。"""
+    try:
+        return list(await asyncio.wait_for(asyncio.gather(*tasks), 5))
+    except asyncio.TimeoutError:
+        for t in tasks:
+            t.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+        return [(b"", 0)] * len(tasks)
+
+
+def _exe_dirs(exe: str, ws: str) -> list[str]:
+    """用户程序自身所在、要只读带进沙箱的目录（系统目录 / Python 运行时目录里的不返回）——
+    如便携 Node 的目录（取 bin 的上一级：全局模块在其 lib/node_modules 下）。
+    相对路径的 argv[0] 一律不带：它相对哪个目录解析说不清，带错等于把服务端目录挂进沙箱。
+    目录层级不足两级（/opt、/ 这类）也不带——把根或一级目录挂进去，等于把整台主机只读交给用户代码。"""
+    if not os.path.isabs(exe):
+        return []
+    bin_dir = os.path.dirname(os.path.realpath(exe))
+    root = os.path.dirname(bin_dir) if os.path.basename(bin_dir) == "bin" else bin_dir
+    if len([p for p in os.path.splitdrive(root)[1].split(os.sep) if p]) < 2:
+        root = bin_dir
+    return [] if _covered(root, [os.path.realpath(ws)]) else [root]
+
+
+async def run(argv: list[str], ws: str, ttl: float = TTL, out_cap: int = OUT_CAP) -> dict:
+    """在工作区 ws 内运行 argv，等它结束。返回：
+    exit / killed（是否被强制终止）/ stdout / stderr / dropped（被截断的输出字节数）/
+    elapsed_ms / level（本次运行的隔离等级）/ limits（资源限额；None=本机未套上）。
+    策略要求完整隔离而本机达不到时抛 SandboxUnavailable。"""
+    global _slots
+    info = await status()
+    if REQUIRE_ISOLATION and info["level"] != LEVEL_FULL:
+        raise SandboxUnavailable(
+            "本机未达到代码执行要求的完整隔离，代码运行已停用。请联系系统管理员：在 Linux 上安装 "
+            f"bubblewrap 并确认其可用。当前：{info['detail']}")
+    if _slots is None:
+        _slots = asyncio.Semaphore(MAX_CONCURRENT)
+    try:                                   # 已有 MAX_CONCURRENT 份在跑：最多等 ttl 秒，不无限排队
+        await asyncio.wait_for(_slots.acquire(), ttl)
+    except asyncio.TimeoutError:
+        raise SandboxUnavailable(f"当前运行中的代码已达 {MAX_CONCURRENT} 份，请稍后再试") from None
+    job = proc = None
+    out_task = err_task = None
+    try:
+        env = sandbox_env(ws, argv[0])
+        if sys.platform == "win32":
+            launch, kw = list(argv), {}
+            job = _WinJob(LIMITS["mem_mb"], LIMITS["procs"])
+        else:
+            env["HH_SANDBOX_LIMITS"] = ",".join(str(LIMITS[k]) for k in ("mem_mb", "procs", "fsize_mb"))
+            launch = [sys.executable, "-I", "-c", _LINUX_BOOT, *argv]
+            if info["level"] == LEVEL_FULL:
+                launch = bwrap_command(ws, launch, extra_ro=_exe_dirs(argv[0], ws))
+            else:
+                env["HH_SANDBOX_PDEATH"] = "1"      # 无 bwrap 时由启动壳自己设父进程退出信号
+            kw = {"start_new_session": True}
+        t0 = time.time()
+        proc = await asyncio.create_subprocess_exec(
+            *launch, cwd=ws, env=env, stdin=asyncio.subprocess.DEVNULL,
+            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE, **kw)
+        if job is not None and not job.assign(proc.pid):
+            job.ok = False             # 没能装进 Job：限额未生效，清树退回 taskkill，结果里如实报告
+        out_task = asyncio.create_task(_drain(proc.stdout, out_cap))
+        err_task = asyncio.create_task(_drain(proc.stderr, out_cap))
+        killed = orphans = False
+        if await _wait_exit(proc, ttl):                        # 主进程结束（或超时）
+            killed = True
+        else:
+            _done, pending = await asyncio.wait({out_task, err_task}, timeout=_GRACE)
+            orphans = bool(pending)                             # 留了后台进程占着输出管道
+        if killed or orphans:
+            await _kill_tree(proc, job)
+        (out, dropped_out), (err, dropped_err) = await _collect(out_task, err_task)
+        if not (killed or orphans):
+            await _kill_tree(proc, job)                        # 正常结束也清一次：脚本留下的后台进程不带到下一次
+        code = proc._transport.get_extra_info("subprocess").returncode
+        limited = job is None or job.ok
+        return {"exit": -9 if killed else code,
+                "killed": killed, "orphans_killed": orphans,
+                "stdout": out.decode("utf-8", "replace"),
+                "stderr": err.decode("utf-8", "replace"),
+                "dropped": dropped_out + dropped_err, "elapsed_ms": int((time.time() - t0) * 1000),
+                "level": info["level"],
+                "limits": LIMITS if limited else None,
+                "limits_error": None if limited else (job.error or "资源限额未生效")}
+    finally:
+        if job is not None:
+            job.close()                # KILL_ON_JOB_CLOSE：仍在 Job 里的残余进程随之终止
+        _slots.release()

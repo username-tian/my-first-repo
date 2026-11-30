@@ -1,0 +1,10 @@
+# 瀚海文生图镜像（阶段二 L2 / F3 / D102）：sd.cpp server（MIT）——/v1/images/generations
+# 底座 ubuntu:24.04（与构建机 glibc 同源，见 Dockerfile.engines 注）；sd-server 静态链接单文件。
+FROM ubuntu:24.04
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    libgomp1 libstdc++6 curl ca-certificates && rm -rf /var/lib/apt/lists/*
+COPY bin/sd-server /usr/local/bin/sd-server
+RUN chmod +x /usr/local/bin/sd-server
+HEALTHCHECK --interval=60s --timeout=5s --retries=3 \
+  CMD curl -sf http://127.0.0.1:1234/ >/dev/null || exit 1
+CMD ["sd-server", "--help"]

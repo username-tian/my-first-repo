@@ -1,4 +1,3 @@
-import asyncio
 """JWT 认证 + 角色守卫（改密后旧 token 按 pwd_changed_at 即时吊销）。
 
 D47b 会话与账号策略：
@@ -6,6 +5,7 @@ D47b 会话与账号策略：
 - 不活跃自动停用（连续 N 天未登录/未使用 → 停用，保密管理员可恢复）。
 升级兼容：登记功能上线前签发的旧 token 免登记校验（_FEATURE_TS 分界，不踢升级时在线的用户）。
 """
+import asyncio
 import datetime as dt
 import hashlib
 import time
@@ -20,9 +20,6 @@ from .config import JWT_SECRET, JWT_TTL_MIN
 from .db import LoginSession, User, async_session
 
 bearer = HTTPBearer(auto_error=False)
-
-# 会话登记启用分界（进程启动毫秒）：此前签发的 token 不在登记表，放行（升级不强制全员重登）
-_FEATURE_TS = int(time.time() * 1000)
 
 # 防时序枚举用的假哈希（只算一次缓存）：不存在用户也只跑一次 PBKDF2 verify，
 # 与真实路径同代价；若每次现算 hash_pwd 再 verify 是双倍耗时，反而能按时长区分用户是否存在
@@ -64,25 +61,39 @@ def _thash(token: str) -> str:
 
 
 async def login(username: str, password: str, ip: str = "", ua: str = "") -> dict:
-    from .security import (check_lock, clear_fail, hash_pwd, record_fail,
+    from .security import (check_lock, clear_fail, hash_pwd, needs_rehash, record_fail,
                            verify_pwd)
     await check_lock(username)
+    # D83 登录并发优化（11-14 P0-1 修法③）：凭据校验走短会话——PBKDF2（150-600ms）
+    # 期间不再占池连接，200 并发登录在池 96 内波浪通过；写路径单事务收口（此前
+    # 每登录 3 次 commit，是 PG fsync 串行的放大器）。
     async with async_session() as s:
         u = (await s.execute(
             select(User).where(User.username == username))).scalar_one_or_none()
+        uid, pwd_hash = (u.id, u.pwd) if u else (None, None)
+    if not pwd_hash:
+        # 防时序侧信道：用户不存在也跑一次同代价的 PBKDF2，无法按耗时枚举用户名
+        if not _DUMMY_PWD_HASH:
+            _DUMMY_PWD_HASH.append(await asyncio.to_thread(
+                hash_pwd, "dummy-timing-equalizer"))
+        await asyncio.to_thread(verify_pwd, password, _DUMMY_PWD_HASH[0])
+        await record_fail(username, ip, ua, "unknown_user")
+        raise HTTPException(401, "用户名或密码错误")
+    if not await asyncio.to_thread(verify_pwd, password, pwd_hash):
+        await record_fail(username, ip, ua, "wrong_password")
+        raise HTTPException(401, "用户名或密码错误")
+    # 旧强度的哈希升到当前迭代数。同样放在会话之外算（不占池连接，同上）；只换哈希、
+    # 不动 pwd_changed_at——那是旧会话的吊销时间界，重哈希不是改密，在线会话不受影响。
+    new_hash = (await asyncio.to_thread(hash_pwd, password)
+                if needs_rehash(pwd_hash) else "")
+    async with async_session() as s:
+        u = await s.get(User, uid)
         if not u:
-            # 防时序侧信道：用户不存在也跑一次同代价的 PBKDF2，无法按耗时枚举用户名
-            if not _DUMMY_PWD_HASH:
-                _DUMMY_PWD_HASH.append(await asyncio.to_thread(
-                    hash_pwd, "dummy-timing-equalizer"))
-            await asyncio.to_thread(verify_pwd, password, _DUMMY_PWD_HASH[0])
-            await record_fail(username)
-            raise HTTPException(401, "用户名或密码错误")
-        if not await asyncio.to_thread(verify_pwd, password, u.pwd):
-            await record_fail(username)
             raise HTTPException(401, "用户名或密码错误")
         if u.status != "active":
             raise HTTPException(403, "账号已停用（如因长期未使用被自动停用，请联系保密管理员恢复）")
+        if new_hash:
+            u.pwd = new_hash
         await clear_fail(username)
         now = int(time.time())
         now_ms = int(time.time() * 1000)
@@ -93,7 +104,6 @@ async def login(username: str, password: str, ip: str = "", ua: str = "") -> dic
         if idle and u.last_active and now_ms - u.last_active > idle * 86400_000:
             u.status = "disabled"
             u.last_active = 0
-            await s.commit()
             from .audit import write
             await write(s, "system", "auto_disable", username,
                         {"reason": "inactive", "days": idle})
@@ -125,15 +135,10 @@ async def login(username: str, password: str, ip: str = "", ua: str = "") -> dic
                 old.revoked = True
                 old.revoked_by = "cap"
                 kicked += 1
-            if kicked:
-                from .audit import write
-                await write(s, u.username, "session_kick", username,
-                            {"kicked": kicked, "max": mx, "reason": "并发上限，挤掉最旧会话"})
-        await s.commit()
         # D59：顺手清理本用户 7 天前的撤销/过期登记行（每次登录插一行，不清理会无限膨胀）。
         # 年龄下限按 iat 判且须满 7 天：被顶替会话要靠保留的 revoked 行区分 401 文案
         # （「已在别处被顶替」），此前 or_ 写法只给 exp 侧加了年龄条件，撤销行即撤即删，
-        # 该专属提示永远不可达
+        # 该专属提示永远不可达。D83：并入同一事务（少一次 commit，行为不变）。
         from sqlalchemy import delete as _del, or_ as _or
         await s.execute(_del(LoginSession).where(
             LoginSession.username == u.username,
@@ -141,16 +146,25 @@ async def login(username: str, password: str, ip: str = "", ua: str = "") -> dic
                 LoginSession.exp < now_ms),
             LoginSession.iat < now_ms - 7 * 86400_000))
         await s.commit()
-        # D57：登录入审计链（含来源 IP/UA——审计员核对登录地点的依据；此前从未入链）。
-        # 兜底：审计写失败不影响登录本身（登录已生效，响应不该变 500）
+    # D57：登录/顶替入审计链（含来源 IP/UA——审计员核对登录地点的依据）。
+    # D83：改 write_bg 短事务后台落链（bgtask.spawn 持引用，D75 规范）——此前同步
+    # 写把调用方主事务的提交锁进链锁（audit.write 语义），200 并发登录（顶替率高，
+    # 每单都带 kick 审计）被串行成 16s 墙。事件记录允许与主事务微秒级错序，链序
+    # 仍由锁保证。治理类"动作+审计"原子场景不受影响（仍走 write(s)）。
+    async def _login_audit():
         try:
-            from .audit import write
-            async with async_session() as s2:
-                await write(s2, u.username, "login", u.display_name or username,
-                            {"ip": ip or "-", "ua": (ua or "")[:60], "kicked": kicked})
+            from .audit import write_bg
+            await write_bg(u.username, "login", u.display_name or username,
+                           {"ip": ip or "-", "ua": (ua or "")[:60], "kicked": kicked})
+            if kicked:
+                await write_bg(u.username, "session_kick", username,
+                               {"kicked": kicked, "max": mx,
+                                "reason": "并发上限，挤掉最旧会话"})
         except Exception:
-            pass
-        return {"token": token, "user": user_info(u), "kicked": kicked}
+            pass          # 兜底：审计写失败不影响登录本身（登录已生效，响应不该变 500）
+    from .bgtask import spawn as _bg_spawn
+    _bg_spawn(_login_audit())
+    return {"token": token, "user": user_info(u), "kicked": kicked}
 
 
 def user_info(u: User) -> dict:
@@ -171,6 +185,11 @@ async def current_user(
     except jwt.PyJWTError:
         raise HTTPException(401, "登录已过期")
     now_ms = int(time.time() * 1000)
+    # 令牌寿命上限：只验签名与 exp 时，持有签名密钥者可签发任意远期的令牌——
+    # 签发与过期时间之差不得超过 会话 TTL + 5 分钟时钟余量（平台自己签发的令牌恒满足）
+    _iat_s, _exp_s = int(payload.get("iat") or 0), int(payload.get("exp") or 0)
+    if _iat_s <= 0 or _exp_s <= 0 or _exp_s * 1000 - _iat_s > (JWT_TTL_MIN * 60 + 300) * 1000:
+        raise HTTPException(401, "登录已过期")
     async with async_session() as s:
         u = (await s.execute(
             select(User).where(User.username == payload["sub"]))
@@ -190,9 +209,10 @@ async def current_user(
                 LoginSession.token_hash == _thash(cred.credentials)))
         ).scalar_one_or_none()
         if sess is None:
-            if iat >= _FEATURE_TS:
-                raise HTTPException(401, "会话已失效，请重新登录")
-        elif sess.revoked:
+            # 不在登记表的令牌一律失效。此前的升级兼容分支（签发早于进程启动即放行）
+            # 是个后门：配合签名密钥泄露即可伪造任意账号令牌，登记表形同虚设
+            raise HTTPException(401, "会话已失效，请重新登录")
+        if sess.revoked:
             raise HTTPException(401, "登录已在别处被顶替（并发会话上限），请重新登录")
         # D47b 不活跃停用（带 token 的静默挂机也覆盖）：活跃节流刷新（≥1h 才写库）
         idle = int((await session_policy()).get("inactive_days", 0) or 0)
@@ -218,3 +238,41 @@ def require_role(*roles: str):
             raise HTTPException(403, "当前角色无权访问该模块")
         return u
     return dep
+
+
+def require_menu(*keys: str):
+    """受控菜单闸门：菜单开关不能只是前端隐藏。保密员在「角色与权限」里关掉的模块，
+    其接口必须同样拒绝（此前 bid / memory / agenttasks 等只挂登录校验——藏入口不拦
+    请求＝假权限）。与 codelab / research / gen 既有闸门同口径：任一 key 在本角色菜单内即放行。"""
+    async def dep(u: User = Depends(current_user)) -> User:
+        from .config import effective_menus
+        menus = effective_menus(u.role)
+        if not any(k in menus for k in keys):
+            raise HTTPException(403, "未开通该功能菜单，请联系保密管理员在角色与权限中开放")
+        return u
+    return dep
+
+
+async def revoke_token(token: str, by: str = "logout") -> bool:
+    """登出：吊销当前令牌的会话登记并入审计链。返回是否确有会话被吊销
+    （令牌无效/已吊销按幂等处理返回 False）。此前退出登录只清前端本地存储——
+    令牌在到期前（最长 60 分钟）仍然有效，登出动作也不入审计。"""
+    async with async_session() as s:
+        sess = (await s.execute(
+            select(LoginSession).where(
+                LoginSession.token_hash == _thash(token)))).scalar_one_or_none()
+        if not sess or sess.revoked:
+            return False
+        sess.revoked, sess.revoked_by = True, by
+        username = sess.username
+        await s.commit()
+
+    async def _aud():
+        try:
+            from .audit import write_bg
+            await write_bg(username, "logout", username, {"by": by})
+        except Exception:
+            pass          # 审计写失败不阻断登出（登记行已吊销）
+    from .bgtask import spawn
+    spawn(_aud())
+    return True

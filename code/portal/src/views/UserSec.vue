@@ -1,6 +1,6 @@
 <template>
   <div>
-    <div class="tabs">
+    <div class="hh-tabs">
       <button :class="{ on: tab === 'users' }" @click="tab = 'users'">用户管理</button>
       <button :class="{ on: tab === 'apply' }" @click="tab = 'apply'">
         开户申请
@@ -9,11 +9,11 @@
       <button :class="{ on: tab === 'policy' }" @click="tab = 'policy'; loadPolicy()">会话策略</button>
     </div>
 
-    <!-- Tab 1：用户与密级 -->
+    <!-- Tab 1：用户与账号 -->
     <div v-if="tab === 'users'">
-      <h2 class="ph">用户管理
-        <span class="sub">启停/角色/建删/重置立即生效并写审计 · 不能操作自己</span>
-        <el-button type="primary" size="small" style="float:right" @click="dlg = 'create'; form = blank()">＋ 新建用户</el-button>
+      <h2 class="hh-page-head">用户管理
+        <span class="hh-sub">启停/角色/建删/重置立即生效并写审计 · 不能操作自己 · 三员账号不由界面创建与变更（部署初始化设定）</span>
+        <el-button type="primary" size="small" class="hh-ops" @click="dlg = 'create'; form = blank()">＋ 新建用户</el-button>
       </h2>
       <el-table :data="rows" v-loading="loading">
         <el-table-column prop="username" label="账号" width="100" />
@@ -22,14 +22,17 @@
         <el-table-column prop="role_label" label="角色" min-width="170" />
         <el-table-column label="状态" width="80">
           <template #default="{ row }">
-            <el-switch :model-value="row.status === 'active'" :disabled="row.username === me"
-                       @change="v => toggle(row, v)" />
+            <el-switch :model-value="row.status === 'active'"
+                       :disabled="row.username === me || isAdminRow(row)" @change="v => toggle(row, v)" />
           </template>
         </el-table-column>
         <el-table-column label="操作" width="150">
           <template #default="{ row }">
-            <el-button link size="small" type="primary" :disabled="row.username === me" @click="openReset(row)">重置密码</el-button>
-            <el-button link size="small" type="danger" :disabled="row.username === me" @click="del(row)">删除</el-button>
+            <!-- D93 三员互不侵犯：管理账号行操作禁用（后端同拦）——三员身份不由界面变更 -->
+            <el-button link size="small" type="primary" :disabled="row.username === me || isAdminRow(row)"
+                       :title="isAdminRow(row) ? '管理账号（三员）不由界面变更' : ''" @click="openReset(row)">重置密码</el-button>
+            <el-button link size="small" type="danger" :disabled="row.username === me || isAdminRow(row)"
+                       :title="isAdminRow(row) ? '管理账号（三员）不由界面变更' : ''" @click="del(row)">删除</el-button>
           </template>
         </el-table-column>
       </el-table>
@@ -37,8 +40,8 @@
 
     <!-- Tab 2：开户申请 -->
     <div v-else-if="tab === 'apply'">
-      <h2 class="ph">开户申请
-        <span class="sub">登录页自助提交 · 审批开通即建号（仅业务岗位；sys/sec 请用「新建用户」直建）· 全程审计</span>
+      <h2 class="hh-page-head">开户申请
+        <span class="hh-sub">登录页自助提交 · 审批开通即建号（仅业务岗位；sys/sec 请用「新建用户」直建）· 全程审计</span>
       </h2>
       <el-table :data="reqs" v-loading="reqLoading">
         <el-table-column prop="username" label="申请账号" width="110" />
@@ -63,19 +66,19 @@
           </template>
         </el-table-column>
       </el-table>
-      <div v-if="!reqLoading && !reqs.length" class="empty">暂无开户申请</div>
+      <div v-if="!reqLoading && !reqs.length" class="hh-empty hh-empty--lg">暂无开户申请</div>
     </div>
 
     <!-- Tab 3：会话与账号策略（D47b） -->
     <div v-else-if="tab === 'policy'">
-      <h2 class="ph">会话与账号策略
-        <span class="sub">保密管理员配置 · 变更写审计 · 立即生效</span>
+      <h2 class="hh-page-head">会话与账号策略
+        <span class="hh-sub">保密管理员配置 · 变更写审计 · 立即生效</span>
       </h2>
       <div class="panel policy">
         <el-form label-width="150px">
           <el-form-item label="并发登录会话上限">
             <el-input-number v-model="policy.max_sessions" :min="1" :max="10" />
-            <span class="phint">同一账号同时在线的登录会话数；超出时新登录挤掉最旧会话（顶号，写审计留痕）</span>
+            <span class="phint">同一账号同时在线的登录会话数；超出时新登录挤掉最旧会话</span>
           </el-form-item>
           <el-form-item label="不活跃自动停用">
             <el-select v-model="policy.inactive_days" style="width:130px">
@@ -102,17 +105,14 @@
         <el-form-item label="姓名"><el-input v-model="form.display_name" maxlength="32" /></el-form-item>
         <el-form-item label="部门"><el-input v-model="form.dept" maxlength="32" /></el-form-item>
         <el-form-item label="角色">
+          <!-- D93：管理角色（三员）不进建号下拉——三员账号由部署初始化设定，
+               界面不可创建/提任（后端 /admin/users 同拦） -->
           <el-select v-model="form.role" style="width:100%">
             <el-option-group label="业务角色">
               <el-option v-for="(l, k) in ROLES" :key="k" :value="k" :label="l" />
             </el-option-group>
             <el-option-group label="自定义角色" v-if="customRoles.length">
               <el-option v-for="r in customRoles" :key="r.key" :value="r.key" :label="r.label" />
-            </el-option-group>
-            <el-option-group label="管理角色（三员）">
-              <el-option value="sec" label="安全保密管理员" />
-              <el-option value="audit" label="审计员" />
-              <el-option value="sys" label="系统管理员" />
             </el-option-group>
           </el-select>
         </el-form-item>
@@ -137,7 +137,7 @@
         </el-form-item>
         <el-form-item label="初始密码"><el-input v-model="apForm.password" type="password" show-password placeholder="至少 8 位且含数字" /></el-form-item>
       </el-form>
-      <div class="fhint">通过即创建账号并写审计；请通过线下渠道将初始密码告知申请人。</div>
+      <div class="hh-hint">通过即创建账号并写审计；请通过线下渠道将初始密码告知申请人。</div>
       <template #footer>
         <el-button @click="showApprove = false">取消</el-button>
         <el-button type="primary" :loading="saving" @click="approveReq">通过并开通</el-button>
@@ -149,7 +149,7 @@
       <el-form label-width="76px">
         <el-form-item label="新密码"><el-input v-model="resetPwd" type="password" show-password placeholder="至少 8 位且含数字" /></el-form-item>
       </el-form>
-      <div class="fhint">重置后该用户全部旧会话即时失效（写审计）</div>
+      <div class="hh-hint">重置后该用户全部旧会话即时失效</div>
       <template #footer>
         <el-button @click="showReset = false">取消</el-button>
         <el-button type="primary" :loading="saving" @click="doReset">确认重置</el-button>
@@ -158,8 +158,11 @@
   </div>
 </template>
 <script setup>
+/** 用户与安全（保密管理员）：用户启停/角色/重置密码/删除、开户申请审批（通过即建号）、
+ *  会话与账号策略（D57 并发会话上限 + 不活跃停用）。操作立即生效并写审计，不能操作自己。 */
 import { computed, onMounted, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
+import { confirmDanger } from '../ui'
 import { api } from '../api'
 import store from '../store'
 
@@ -171,6 +174,8 @@ const reqs = ref([]), reqLoading = ref(false)
 const dlg = ref(null), form = ref(blank()), resetTarget = ref(null), resetPwd = ref('')
 const apTarget = ref(null), apForm = ref({ role: 'user', password: '' })
 const me = computed(() => store.user?.username)
+/** D93 三员互不侵犯：管理账号（sec/audit/sys）行操作禁用——三员身份不由界面变更 */
+const isAdminRow = (row) => ['sec', 'audit', 'sys'].includes(row.role)
 const showCreate = computed({ get: () => dlg.value === 'create', set: v => { if (!v) dlg.value = null } })
 const showReset = computed({ get: () => !!resetTarget.value, set: v => { if (!v) resetTarget.value = null } })
 const showApprove = computed({ get: () => !!apTarget.value, set: v => { if (!v) apTarget.value = null } })
@@ -190,7 +195,7 @@ async function savePolicy() {
   try {
     const r = await api('/api/session/policy', { method: 'POST',
       body: { max_sessions: policy.value.max_sessions, inactive_days: policy.value.inactive_days } })
-    ElMessage.success('会话策略已保存（写审计，立即生效）')
+    ElMessage.success('会话策略已保存，立即生效')
     policy.value = { ...policy.value, max_sessions: r.max_sessions, inactive_days: r.inactive_days }
     await loadPolicy()
   } catch (e) { ElMessage.error(String(e.message || e)) }
@@ -203,7 +208,7 @@ async function loadReqs() { reqLoading.value = true; try { reqs.value = await ap
 async function toggle(row, v) {
   try {
     await api('/api/admin/users/patch', { method: 'POST', body: { username: row.username, active: v } })
-    ElMessage.success(v ? '已启用' : '已停用（会话即吊销，写审计）')
+    ElMessage.success(v ? '已启用' : '已停用')
     await load()
   } catch (e) { ElMessage.error(String(e.message || e)) }
 }
@@ -214,7 +219,7 @@ async function createUser() {
   saving.value = true
   try {
     await api('/api/admin/users', { method: 'POST', body: f })
-    ElMessage.success(`已创建 ${f.username}（写审计）`)
+    ElMessage.success(`已创建 ${f.username}`)
     dlg.value = null
     await load()
   } catch (e) { ElMessage.error(String(e.message || e)) } finally { saving.value = false }
@@ -232,7 +237,7 @@ async function approveReq() {
       method: 'POST',
       body: { approve: true, role: apForm.value.role, password: apForm.value.password }
     })
-    ElMessage.success(`已开通 ${apTarget.value.username}（写审计）`)
+    ElMessage.success(`已开通 ${apTarget.value.username}`)
     apTarget.value = null
     await loadReqs()
   } catch (e) { ElMessage.error(String(e.message || e)) } finally { saving.value = false }
@@ -246,7 +251,7 @@ async function rejectReq(row) {
   } catch (e) { return }
   try {
     await api(`/api/account-requests/${row.id}/verdict`, { method: 'POST', body: { approve: false, note } })
-    ElMessage.success('已驳回（写审计）')
+    ElMessage.success('已驳回')
     await loadReqs()
   } catch (e) { ElMessage.error(String(e.message || e)) }
 }
@@ -265,11 +270,12 @@ async function doReset() {
 
 async function del(row) {
   try {
-    await ElMessageBox.confirm(`确定删除账号「${row.display_name}（${row.username}）」？该操作不可恢复并写审计。`, '删除确认', { type: 'warning' })
+    // 回收范围如实告知：后端删号会连带回收名下全部数据（admin.user_delete）
+    if (!(await confirmDanger(`确定删除账号「${row.display_name}（${row.username}）」？其名下的知识库与文档、会话、定时任务、记忆、任务与生成产物、代码工坊文件将一并永久删除，不能恢复。`, '删除确认', '删除'))) return
   } catch (e) { return }
   try {
     await api(`/api/admin/users/${row.username}`, { method: 'DELETE' })
-    ElMessage.success('已删除（写审计）')
+    ElMessage.success('已删除')
     await load()
   } catch (e) { ElMessage.error(String(e.message || e)) }
 }
@@ -284,18 +290,12 @@ onMounted(() => {
 })
 </script>
 <style scoped>
-.tabs { display: flex; gap: 22px; border-bottom: 1px solid var(--hh-border); margin-bottom: 16px; }
-.tabs button { border: 0; background: none; padding: 8px 2px 10px; margin-bottom: -1px; font-size: 13.5px; font-weight: 500; color: var(--hh-text2); cursor: pointer; border-bottom: 2px solid transparent; }
-.tabs button.on { color: var(--hh-primary); font-weight: 600; border-bottom-color: var(--hh-primary); }
 .badge { display: inline-block; min-width: 16px; height: 16px; line-height: 16px; border-radius: 999px; background: #d92d20; color: #fff; font-size: 10px; padding: 0 4px; margin-left: 4px; }
-.ph { font-size: 18px; font-weight: 600; margin-bottom: 16px; overflow: hidden; }
-.sub { font-size: 12px; color: var(--hh-text3); font-weight: 400; margin-left: 10px; }
-.fhint { font-size: 11.5px; color: var(--hh-text3); margin: 4px 0 0 76px; }
-.empty { font-size: 12.5px; color: var(--hh-text3); text-align: center; padding: 30px 0; }
+.hh-hint { margin-left: 76px; }   /* 弹窗内与 76px 标签宽对齐 */
 .hby { font-size: 11px; color: var(--hh-text3); }
 .panel.policy { background: var(--hh-surface); border: 1px solid var(--hh-border); border-radius: 9px; padding: 20px 22px 14px; max-width: 720px; }
 .phint { font-size: 11.5px; color: var(--hh-text3); margin-left: 12px; }
 .pfoot { display: flex; align-items: center; justify-content: space-between; border-top: 1px solid var(--hh-border); padding-top: 12px; margin-top: 4px; }
 .pstat { font-size: 12px; color: var(--hh-text2); }
-.pstat b { color: var(--hh-ink); font-variant-numeric: tabular-nums; }
+.pstat b { color: var(--hh-ink); }
 </style>

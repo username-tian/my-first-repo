@@ -1,12 +1,13 @@
 # -*- coding: utf-8 -*-
 """D41 专项 E2E：附件多轮对话——同一附件多轮随问（前端每轮重发 file_id），第三轮不带附件
 不得泄露附件内容（按轮注入的诚实边界）。直接跑在 dev 后端 127.0.0.1:8000。"""
+import os
 import json
 import urllib.error
 import urllib.request
 import uuid
 
-BASE = "http://127.0.0.1:8000"
+BASE = os.environ.get("BASE", "http://127.0.0.1:8000")     # D129：环境变量化，可指向隔离实例
 OK, FAIL = [], []
 
 

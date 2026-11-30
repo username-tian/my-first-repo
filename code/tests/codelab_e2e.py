@@ -1,6 +1,7 @@
 # -*- coding: utf-8 -*-
-"""代码工坊 E2E（D34/D35）：zip 项目导入 / 语言四层识别 / 子目录工作区 / 入口运行 / AI 语言与上下文 / 路径穿越。
-直接跑在 dev 后端 127.0.0.1:8000。"""
+"""代码工坊 E2E（D34/D35 形态，D120 恢复适配）：zip 项目导入 / 语言四层识别 / 子目录工作区 /
+入口运行 / AI 语言与上下文 / 路径穿越 / 菜单受控开关（快照-开-测-还原，d87 范式）。
+账号：chateval 专用巡检号（D57 护栏，勿占演示号）；菜单开关用 sec。"""
 import io
 import json
 import os
@@ -8,7 +9,7 @@ import urllib.error
 import urllib.request
 import zipfile
 
-BASE = "http://127.0.0.1:8000"
+BASE = os.environ.get("BASE", "http://127.0.0.1:8000")     # D129：环境变量化（可指向隔离实例）
 OK, FAIL = [], []
 
 
@@ -51,14 +52,34 @@ def check(name, cond, extra=""):
     print(("PASS " if cond else "FAIL ") + name + ("" if cond else "  <<< " + str(extra)[:200]))
 
 
-def login(u, p="hanhai123"):
+PWD_SEC = os.environ.get("PWD_SEC", "hanhai123")
+USER, PASS = "chateval", "Eval#Chat123"      # 专用巡检号（D57 护栏）
+
+
+def login(u, p):
     st, r = call("POST", "/api/auth/login", {"username": u, "password": p})
     assert st == 200, (u, st, r)
     return r["token"]
 
 
 def main():
-    tok = login("zhang")
+    # D120 受控开关：默认关断言 → sec 开菜单（快照-开-测-还原，d87 范式）
+    t_sec = login("zhaomin", PWD_SEC)
+    st, mx = call("GET", "/api/roleperm/matrix", token=t_sec)
+    user_menus = [r_["menu"] for r_ in mx["rows"] if r_["cells"].get("user")]
+    check("T0 codelab 默认不对 user 开放（受控开关）", "codelab" not in user_menus, user_menus)
+    st, r = call("POST", "/api/roleperm/menus", token=t_sec,
+                 body={"role": "user", "menus": user_menus + ["codelab"]})
+    assert st == 200, ("菜单开通失败", st, r)
+    try:
+        return _suite(login(USER, PASS))      # D129：把套件结果带回给 SystemExit（此前失败也退出 0）
+    finally:
+        call("POST", "/api/roleperm/menus", token=t_sec,
+             body={"role": "user", "menus": user_menus})   # 还原（环境不留授权痕）
+        print("  [restore] user 菜单已还原")
+
+
+def _suite(tok):
     files_before = {f["name"] for f in call("GET", "/api/codelab/files", token=tok)[1]}
 
     # 1) 子目录保存 + 非法路径拒绝

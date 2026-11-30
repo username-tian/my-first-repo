@@ -1,5 +1,6 @@
 """运行配置：默认本机演示，预留生产切换。"""
 import os
+import re
 
 
 def _load_llm_keys() -> None:
@@ -23,17 +24,64 @@ def _load_llm_keys() -> None:
             continue
 
 
+def _load_pg_url() -> str:
+    """数据库 URL（D80 模拟生产）：.env.pg 存在 → PostgreSQL（asyncpg 驱动）；
+    否则回落 SQLite 演示版（进程内单测/无 PG 环境用）。文件同为 gitignored
+    （.gitignore 的 **/.env.* 覆盖 .env.pg），值不回显。"""
+    import pathlib
+    url = os.environ.get("HANHAI_PG_URL", "")
+    if url:
+        return url
+    # D129：进程内测试 / CI 显式要求临时 SQLite。包放在 code/server 下时，下面按包路径就能
+    # 读到真实 .env.pg——不设这道开关，任何「先 import 再换库」的自测都会先绑上真实库
+    # （11-25 上传轮实锤）。仅开发模式生效；HANHAI_PG_URL 已显式给出时以它为准。
+    if (os.environ.get("HANHAI_FORCE_SQLITE") == "1"
+            and os.environ.get("HANHAI_ALLOW_DEV") == "1"):
+        return ""
+    for cand in (pathlib.Path(__file__).resolve().parent.parent / ".env.pg",
+                 pathlib.Path.cwd() / ".env.pg"):
+        try:
+            if cand.is_file():
+                for ln in cand.read_text(encoding="utf-8").splitlines():
+                    ln = ln.strip()
+                    if ln.startswith("HANHAI_PG_URL="):
+                        return ln.partition("=")[2].strip()
+                break
+        except OSError:
+            continue
+    return ""
+
+
 _load_llm_keys()
 
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-DB_PATH = os.path.join(BASE_DIR, "hanhai.db")
+# 模拟生产（D80）：优先 PostgreSQL；无 .env.pg / 环境变量时回落 SQLite（仅开发模式）
+PG_URL = _load_pg_url()
+# 开发模式显式开关：三条生产启动闸共用（JWT 弱密钥放行 / SQLite 回落 / 种子演示数据）
+DEV_MODE = os.environ.get("HANHAI_ALLOW_DEV") == "1"
+# 生产基线：数据库连接缺失不得静默回落 SQLite。此前读不到 PG 地址就悄悄用本地文件，
+# 启动无任何提示——交付形态下数据落进容器可写层，登录与种子照样通过，问题要到
+# 丢数据时才暴露（D104 实锤，一直只靠交付指引里人工查表兜着）。与下方 JWT 弱密钥
+# 闸同口径：非开发模式缺连接直接拒绝启动
+if not PG_URL and not DEV_MODE:
+    raise RuntimeError(
+        "拒绝启动：未配置 PostgreSQL 连接。正式环境必须使用 PostgreSQL——请设置环境变量 "
+        "HANHAI_PG_URL（或放置 .env.pg）；本机演示时设置 HANHAI_ALLOW_DEV=1 显式放行 SQLite 回落。")
+# HANHAI_DB_PATH：容器部署用——数据库挪到挂载卷（SQLite 的 WAL/-shm 伴生文件
+# 必须与库同目录可写，单文件挂载会丢 WAL，故整目录挂载+路径指向卷内）
+DB_PATH = os.environ.get("HANHAI_DB_PATH") or os.path.join(BASE_DIR, "hanhai.db")
 JWT_SECRET = os.environ.get("HANHAI_JWT_SECRET", "")
 JWT_TTL_MIN = int(os.environ.get("HANHAI_JWT_TTL_MIN", "60"))  # 涉密基线 ≤60min
+# 可信代理（D104）：逗号分隔的 IP/CIDR 列表（交付拓扑=front 容器固定 IP）。
+# 非空时 peer 命中列表才采信 X-Forwarded-For（取最左非可信位为真实客户端 IP）；
+# 留空则一律直连 peer——头可被任意客户端伪造，未部署反代时绝不能配。
+TRUSTED_PROXY = [s.strip() for s in os.environ.get("HANHAI_TRUSTED_PROXY", "").split(",")
+                 if s.strip()]
 
 # 安全基线：拒绝默认/空密钥启动。本机演示须显式设置 HANHAI_ALLOW_DEV=1 放行
 # （start.bat 会自动生成随机密钥，一般无需关心）
 if not JWT_SECRET or JWT_SECRET == "dev-secret-change-me":
-    if os.environ.get("HANHAI_ALLOW_DEV") == "1":
+    if DEV_MODE:
         JWT_SECRET = "dev-secret-change-me"
     else:
         raise RuntimeError(
@@ -88,6 +136,29 @@ def model_entry(name: str) -> dict:
     return {}
 
 
+# 模型密钥环境变量名的禁用前缀：平台自身的连接密钥/签名密钥/库口令绝不进模型调用链
+_KEY_ENV_BLOCKED_PREFIXES = ("PG", "JWT", "SECRET", "LLM_API_KEY", "POSTGRES")
+
+
+def api_key_env_ok(name: str) -> bool:
+    """模型密钥环境变量名是否可取（保存与取用两处同口径）。
+
+    安全基线：密钥按「环境变量名」取值——名字若可任意填，持有系统管理员角色者就能把
+    变量名指向 HANHAI_JWT_SECRET / HANHAI_PG_URL 等平台配置，再让「测试连接」把值随
+    请求头发往自己可控的端点（等于读出签名密钥与库口令，三员分立被突破）。规则：
+    - 只认两种专用密钥变量：以 XXX_KEY / XXX_TOKEN 结尾的，或平台既有约定前缀
+      HANHAI_KEY_ 加模型名（界面提示的示例即 HANHAI_KEY_DEEPSEEK）；
+    - 其余平台配置前缀（HANHAI_ 下的其它变量、PG/JWT/SECRET 等）一律不可用。"""
+    n = (name or "").strip().upper()
+    if not re.fullmatch(r"[A-Z][A-Z0-9_]{2,62}", n):
+        return False
+    if not (n.endswith(("_KEY", "_TOKEN")) or n.startswith("HANHAI_KEY_")):
+        return False
+    if n.startswith("HANHAI_") and not n.startswith("HANHAI_KEY_"):
+        return False
+    return not n.startswith(_KEY_ENV_BLOCKED_PREFIXES)
+
+
 def llm_target(model_name: str) -> tuple[str, str]:
     """解析某模型的实际调用目标：(base_url, api_key)。
     专属端点优先（D21 联网 API 模型），否则回退平台统一端点；
@@ -97,7 +168,8 @@ def llm_target(model_name: str) -> tuple[str, str]:
     base = (e.get("base_url") or "").rstrip("/") or LLM_BASE_URL
     if not ALLOW_EXTERNAL and base and not _base_is_local(base):
         return "", ""
-    key = (os.environ.get(e["api_key_env"]) if e.get("api_key_env") else "") or LLM_API_KEY
+    _kenv = e.get("api_key_env") or ""
+    key = (os.environ.get(_kenv) if _kenv and api_key_env_ok(_kenv) else "") or LLM_API_KEY
     return base, key
 
 
@@ -147,6 +219,32 @@ def user_default_model(username: str) -> str:
     return LLM_MODEL if LLM_MODEL in allowed else allowed[0]
 
 
+# D96 能力档位目录（模型无关性口径 A）：注册表 tier 字段取值；空=端点位置启发式兜底
+MODEL_TIERS = ("standard", "strong", "flagship")
+_TIER_ORDER = {"standard": 0, "strong": 1, "flagship": 2}
+
+
+def model_tier(name: str) -> str:
+    """模型能力档（D66 起；D96 元数据化）：注册表 tier 字段优先（系统管理员在
+    模型服务页标注），未标注回落端点位置启发式（D66 历史口径的过渡兜底：外联=
+    strong、本地=standard——本地 llama-server 对 OpenAI tools 兼容性不稳）。
+    模型无关性口径 A：交付场景本地 vLLM 旗舰标 strong/flagship 即解锁编排松绑
+    （自由对话不套紧箍咒、免平台罐头拒答、免 12 字缓冲），平台代码零改动。
+    离线基线下外联端点本就被阻断（llm_target 返回空 → 进不了调用链），档位自然回落 standard。"""
+    e = model_entry(name)
+    tier = (e.get("tier") or "").strip().lower()
+    if tier in _TIER_ORDER:
+        return tier
+    base = (e.get("base_url") or "").rstrip("/") or LLM_BASE_URL
+    return "strong" if (base and ALLOW_EXTERNAL and not _base_is_local(base)) else "standard"
+
+
+def tier_at_least(name: str, min_tier: str = "strong") -> bool:
+    """档位比较（口径 C：闸门跟档位走）：flagship 视同 ≥strong——消费点一律用
+    本函数判断，避免历史 `== "strong"` 写法把管理员标注的旗舰档漏掉。"""
+    return _TIER_ORDER.get(model_tier(name), 0) >= _TIER_ORDER.get(min_tier, 1)
+
+
 EMBED_DIM = 2048  # 演示用伪向量（滑窗词袋）维度：256 时哈希碰撞噪声盖过信号（千切片库实测
                   # 不相关切片也稳定 0.09 分），2048 将噪声压到 ~0.03 以下；真向量仍挂 P1（bge-m3）
 
@@ -157,15 +255,22 @@ EMBED_DIM = 2048  # 演示用伪向量（滑窗词袋）维度：256 时哈希�
 # inactive_days：连续未活跃自动停用天数（0=关闭——演示/交付默认关，避免误伤）
 SESSION_POLICY: dict = {"max_sessions": 1, "inactive_days": 0}
 
-# 是否写入种子演示数据（离线交付/生产置 0，且不再无条件 DROP 业务表）
-SEED = os.environ.get("HANHAI_SEED", "1") == "1"
+# 是否写入种子演示数据：默认关。种子账号是固定口令（含三员），交付/生产绝不能默认带出；
+# 本机演示由开发机启动器（run_server.py / run-api.cmd）或 HANHAI_SEED=1 显式开启。
+# 空库的第一个管理账号走部署初始化命令：python -m hanhai_server.bootstrap（见 bootstrap.py）
+SEED = os.environ.get("HANHAI_SEED", "0") == "1"
 
 # 角色 -> 可见前端模块（与 portal-design IA v5 一致；演示把三员收窄）
 # 业务岗含 friends（好友共享）与 approval（作为组织组长处理内容审）
+# D119：bid（标书工作台）改受控开关——默认不配任何角色，保密管理员在「角色与权限」
+# 矩阵按角色开放（与 D87 生成菜单同款形态；此前 MENU_ROWS 也没有它=想开都开不了）
 ROLE_MENUS = {
-    "user":  ["dash", "chat", "kb", "assistant", "friends", "approval", "appearance", "sched", "codelab"],
-    "data":  ["dash", "chat", "kb", "assistant", "friends", "approval", "appearance", "sched", "codelab"],
-    "scene": ["dash", "chat", "kb", "assistant", "friends", "approval", "appearance", "sched", "codelab"],
+    "user":  ["dash", "chat", "kb", "assistant", "friends", "approval", "memory",
+              "agenttasks", "org", "appearance", "sched"],
+    "data":  ["dash", "chat", "kb", "assistant", "friends", "approval", "memory",
+              "agenttasks", "org", "appearance", "sched"],
+    "scene": ["dash", "chat", "kb", "assistant", "friends", "approval", "memory",
+              "agenttasks", "org", "appearance", "sched"],
     # 安全保密管理员不配业务功能菜单（分保要求：不得直接操作业务数据）；
     # 三员不配工作台（业务仪表对其无意义，登录直落各自职能页）
     "sec":   ["approval", "org", "usersec", "roleperm", "screen", "appearance"],
@@ -185,18 +290,34 @@ ROLE_LABELS = {
 ADMIN_ROLES = ("sec", "audit", "sys")
 BUSINESS_PRESET = ("user", "data", "scene")
 # 可分配菜单池：治理与系统页不进池，防止业务/自定义角色拿到管理入口
-ASSIGNABLE_MENUS = ("chat", "kb", "assistant", "friends", "approval")
+# D87 生成菜单（文转图/视频制作）入池：默认任何角色都不配（ROLE_MENUS 未含），
+# 由保密管理员在「角色与权限」矩阵按角色开放——生成属受控业务能力，非全员默认
+ASSIGNABLE_MENUS = ("chat", "kb", "assistant", "friends", "approval",
+                    "gent2i", "genvid", "memory",       # memory=F-B 我的记忆（D98，业务功能入池）
+                    "agenttasks",                        # D118 智能任务（个人工作区能力）
+                    "bid",                               # D119 标书工作台（受控开关，同 D87 形态）
+                    "codelab",                           # D120 代码工坊（受控开关，同 D87/D119 形态；默认全关）
+                    "research")                          # D123 科研工作台（受控开关，四方蓝图第一批；默认全关）
 # 运行时状态（启动时从 Settings 表恢复）
 ROLE_MENU_OVERRIDES: dict = {}
 CUSTOM_ROLES: dict = {}          # key -> 显示名
+# 业务预设角色恒有、不进矩阵也不可关的菜单：组织与团队 / 外观 / 定时任务（在 ROLE_MENUS 默认表
+# 里，但既不在可分配池、也不在矩阵行）。D129：保存矩阵写出的 override 只含「dash + 可分配项」，
+# 这三项被整组丢掉——线上 user 角色保存过一次矩阵后，普通用户的「定时任务」「组织与团队」
+# 就从导航里消失了。读取时合并补齐，存量配置无需迁移。
+FIXED_BUSINESS_MENUS = ("org", "appearance", "sched")
 
 
-def effective_menus(role: str) -> list:
+def effective_menus(role: str) -> list[str]:
     if role in ADMIN_ROLES:
         return list(ROLE_MENUS.get(role, []))
     if role in ROLE_MENU_OVERRIDES:
-        return list(ROLE_MENU_OVERRIDES[role])
-    return list(ROLE_MENUS.get(role, ["dash"]))
+        menus = list(ROLE_MENU_OVERRIDES[role])
+    else:
+        menus = list(ROLE_MENUS.get(role, ["dash"]))
+    if role in BUSINESS_PRESET:
+        menus += [m for m in FIXED_BUSINESS_MENUS if m not in menus]
+    return menus
 
 
 def role_label(role: str) -> str:

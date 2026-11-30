@@ -40,12 +40,23 @@
   --hh-scroll: #d8d0c0; --hh-scroll-strong: #c4baa6;  /* 滚动条常态/悬停 */
   --hh-text: #221c15;                /* 墨字 */
   --hh-text2: #5e5245;
-  --hh-text3: #867a6a;
+  --hh-text3: #736758;               /* 次要文字：再淡一档与 text2 拉开层级（D76）；
+                                        2026-11-24 工作台改版调深——原 #908473 在纸底/侧栏上仅 3.1–3.5:1，
+                                        11–12px 小字吃力；现全站底色上 ≥4.6:1 */
+  /* D76 统一柔和过渡曲线：全站交互面同一节奏（大屏数据动画不受影响）；
+     EP 弹层/消息/下拉统一到同一时长（整体性） */
+  --hh-t: .22s;
+  --hh-ease: cubic-bezier(.3, .55, .25, 1);
+  --el-transition-duration: .22s;
+  --el-transition-duration-fast: .16s;
   --hh-border: rgba(34, 28, 21, .09);          /* 发丝线：墨色 9% */
   --hh-border-strong: rgba(34, 28, 21, .17);
   --hh-shadow-sm: 0 1px 2px rgba(34, 28, 21, .05);
   --hh-shadow-md: 0 1px 2px rgba(34, 28, 21, .04), 0 8px 24px rgba(34, 28, 21, .08);
+  /* 文件类型色（产物卡/产物区图标底）：低饱和，随暗色提亮 */
+  --hh-fdoc: #5b7fb9; --hh-fpdf: #c2564b; --hh-fsheet: #4f9a6e; --hh-fslide: #d08a3c; --hh-ffile: #8a7f70;
   --hh-serif: 'Noto Serif SC', 'Source Han Serif SC', serif;  /* 公文衬线：页标题/大标（OFL 自托管） */
+  --hh-mono: 'JetBrains Mono', 'Noto Sans SC', monospace;      /* 等宽：代码/编号/数值（中文回退黑体） */
 
   /* Element Plus 主色对齐紫红（开关/单选/复选/分页等组件随动） */
   --el-color-primary: #a02a6e;
@@ -57,26 +68,74 @@
   --el-color-primary-light-9: #f5dfef;
 }
 * { box-sizing: border-box; margin: 0; }
+/* D89 全站页面固定（用户需求「页面固定住」）：应用壳一屏、各区域内部滚。
+   此前 html/body 无高度与溢出约束——Element Plus 弹层（下拉/弹窗）以
+   position:absolute 挂 body，在视口下半部展开时会把文档撑高，浏览器窗口
+   出现滚动、整页可拖出一片空白（技能下拉打开时实测复现）。文档级锁死后
+   EP popper 检测下方空间不足会自动翻转到上方，组件自身限高内部滚动。 */
+html, body, #app { height: 100%; }
 body {
   font: 13.5px/1.7 'Noto Sans SC', 'HarmonyOS Sans SC', 'Source Han Sans SC',
     system-ui, sans-serif;   /* 全免费可商用字体栈（OFL 自托管优先，不引用微软雅黑/苹方） */
   color: var(--hh-text);
   background: var(--hh-bg);
+  overflow: hidden;                       /* 文档永不滚；窗口小→各容器内部滚 */
+  overscroll-behavior: none;              /* 触控板/橡皮筋不带动整页 */
   -webkit-font-smoothing: antialiased;
   font-variant-numeric: tabular-nums;      /* 数字全屏等宽同格式 */
 }
 a { color: var(--hh-primary); text-decoration: none; }
 
+/* D76 全站交互面统一柔和过渡基线（各视图自带 transition 的按同曲线覆写；
+   数据动画（进度条/图表）不在选择器内，节奏不受影响） */
+button, a, .el-button, .el-tag, .el-table tr, .el-input__wrapper, .el-select__wrapper,
+.el-checkbox, .el-radio, .el-switch, .hh-card, .hh-tabs button, .hh-chip {
+  transition: color var(--hh-t) var(--hh-ease),
+              background-color var(--hh-t) var(--hh-ease),
+              border-color var(--hh-t) var(--hh-ease),
+              box-shadow var(--hh-t) var(--hh-ease);
+}
+/* 按下反馈（2026-11-24 工作台改版）：实心/描边按钮与工作台按钮类按下轻缩——缩放走 EP 快档
+   时长令牌（.16s），与悬停同一曲线；文字/链接按钮不缩（缩了像抖动） */
+.el-button:not(.is-link):not(.is-text), .hh-iconbtn, .hh-pillbtn, .hh-entry, .hh-send, .nitem {
+  transition-property: color, background-color, border-color, box-shadow, transform;
+  transition-duration: var(--hh-t), var(--hh-t), var(--hh-t), var(--hh-t), var(--el-transition-duration-fast);
+  transition-timing-function: var(--hh-ease);
+}
+.el-button:not(.is-link):not(.is-text):active, .hh-iconbtn:active, .hh-pillbtn:active,
+.hh-entry:active, .nitem:active { transform: scale(.97); }
+
 /* 聚焦样式：鼠标点击不留聚焦框，键盘导航保留可见焦点 */
 button:focus, a:focus, .el-button:focus { outline: none; }
-button:focus-visible, a:focus-visible {
+button:focus-visible, a:focus-visible, [role="button"]:focus-visible {
   outline: 2px solid rgba(var(--hh-primary-rgb), .4);
   outline-offset: 2px;
   border-radius: 6px;
 }
+/* 动效弱化偏好：停掉循环动画与过渡（大屏扫线/脉冲、行悬浮过渡一并尊重） */
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: .01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: .01ms !important;
+  }
+  /* D112 生成状态动效豁免（LogoMark 星光同例——涉密终端常开"减少动态"）：
+     等待点/思考脉冲/打字光标是"系统活着"的状态反馈，被压成静态会像卡死；
+     类选择器特异性高于上面的 *，后写覆盖即可恢复 */
+  .waitdots span, .think.open .tdot, .md.typing::after {
+    animation-duration: 1.2s !important;
+    animation-iteration-count: infinite !important;
+  }
+  /* D114 大屏审计事件流：面板副注明示"实时滚动 · 悬停暂停"（22s 循环轨道，
+     双份内容 translateY(-50%) 无缝滚动）——同样豁免，否则标注形同虚设 */
+  .stream .track {
+    animation-duration: 22s !important;
+    animation-iteration-count: infinite !important;
+  }
+}
 
 /* ---------- Element Plus 全局降噪 ---------- */
-/* 主按钮：唯一强色入口，去投影 */
+/* 主按钮：唯一强色入口，去投影（D76 字重 600：与次按钮拉差、突出唯一主操作） */
 .el-button--primary {
   --el-button-bg-color: var(--hh-primary);
   --el-button-border-color: var(--hh-primary);
@@ -84,7 +143,7 @@ button:focus-visible, a:focus-visible {
   --el-button-hover-border-color: var(--hh-primary-hover);
   --el-button-active-bg-color: #7a1e50;
   box-shadow: none;
-  font-weight: 500;
+  font-weight: 600;
 }
 /* 次按钮：中性，悬停不染红 */
 .el-button--default {
@@ -137,13 +196,88 @@ button:focus-visible, a:focus-visible {
   --el-table-tr-bg-color: var(--hh-surface);
   --el-fill-color-blank: var(--hh-surface);
 }
-.el-table th.el-table__cell { font-weight: 500; }
+.el-table th.el-table__cell { font-weight: 600; letter-spacing: .02em; }  /* D76 表头加重：与正文拉差 */
 /* 弹层与输入统一圆角 */
 .el-dialog { border-radius: 10px; }
 .el-message-box { border-radius: 9px; }
 .el-drawer { border-radius: 10px 0 0 14px; }
 .el-input__wrapper, .el-select__wrapper, .el-textarea__inner { border-radius: 8px; }
 .el-radio-group .el-radio-button__inner { font-weight: 500; }
+/* 开关开启色令牌化：EP 默认蓝在暗色下漏出（浅色被主色变量救回、暗色没有），显式钉住品牌色 */
+.el-switch.is-checked .el-switch__core { background: var(--hh-primary); border-color: var(--hh-primary); }
+/* ---------- 工作台按钮族（2026-11-24 改版：首页/任务页/侧栏共用，D76 同一过渡曲线） ---------- */
+/* 圆形图标钮（顶栏、回答操作行）：.on=面板展开态 */
+.hh-iconbtn { display: inline-flex; align-items: center; justify-content: center; width: 34px; height: 34px; padding: 0;
+  border: 0; border-radius: 9px; background: none; color: var(--hh-text2); cursor: pointer; flex: none; }
+.hh-iconbtn:hover { background: var(--hh-hover); color: var(--hh-ink); }
+.hh-iconbtn.on { background: var(--hh-primary-tint); color: var(--hh-primary); }
+.hh-iconbtn:disabled, .hh-iconbtn.is-disabled { opacity: .45; cursor: default; transform: none; }
+/* 胶囊钮（模型 / 知识范围等下拉入口）：.muted=未选择态 */
+.hh-pillbtn { display: inline-flex; align-items: center; gap: 6px; height: 34px; padding: 0 12px; border: 0; border-radius: 999px;
+  background: none; color: var(--hh-text); font: 500 13px/1 inherit; font-family: inherit; cursor: pointer; white-space: nowrap; flex: none; }
+.hh-pillbtn:hover { background: var(--hh-hover); }
+.hh-pillbtn.muted { color: var(--hh-text2); }
+.hh-pillbtn:disabled { opacity: .55; cursor: default; transform: none; }
+.hh-pillbtn .car { color: var(--hh-text3); }
+/* 场景入口药丸（首页一排入口、追问建议） */
+.hh-entry { display: inline-flex; align-items: center; gap: 7px; height: 36px; padding: 0 14px; border: 1px solid var(--hh-border-strong);
+  border-radius: 999px; background: var(--hh-surface); color: var(--hh-text); font: 500 13px/1 inherit; font-family: inherit;
+  cursor: pointer; white-space: nowrap; text-decoration: none; }
+.hh-entry .el-icon { color: var(--hh-text2); flex: none; }
+.hh-entry:hover { border-color: var(--hh-primary); color: var(--hh-primary); background: var(--hh-primary-tint); }
+.hh-entry:hover .el-icon { color: var(--hh-primary); }
+/* 圆形发送键：.on=有内容可发；.stop=生成中的停止键 */
+.hh-send { display: inline-flex; align-items: center; justify-content: center; width: 36px; height: 36px; padding: 0; border: 0;
+  border-radius: 50%; background: var(--hh-raised); color: var(--hh-text3); cursor: pointer; flex: none; }
+.hh-send.on { background: var(--hh-primary); color: #fff; }
+.hh-send.on:hover { background: var(--hh-primary-hover); }
+.hh-send.on:active { transform: scale(.92); }
+.hh-send.stop { background: var(--el-color-danger); color: #fff; }
+.hh-send:disabled { opacity: .55; cursor: default; transform: none; }
+/* 分段切换（日常办公｜专业工作台） */
+.hh-seg { display: inline-flex; gap: 2px; padding: 3px; background: var(--hh-raised); border-radius: 999px; }
+.hh-seg button { display: inline-flex; align-items: center; gap: 7px; height: 34px; padding: 0 16px; border: 0; border-radius: 999px;
+  background: none; color: var(--hh-text2); font: 500 13.5px/1 inherit; font-family: inherit; cursor: pointer; }
+.hh-seg button:hover { color: var(--hh-ink); }
+.hh-seg button.on { background: var(--hh-ink); color: var(--hh-bg); font-weight: 600; }
+/* 菜单弹层（侧栏「更多」、头像菜单、任务页「更多」；popper 挂 body 须全局） */
+.hh-navpop { border-radius: 12px !important; padding: 6px !important; }
+.hh-navpop .np-h { font-size: 11.5px; font-weight: 600; letter-spacing: .04em; color: var(--hh-text3); padding: 8px 10px 4px; }
+.hh-navpop .np-i { display: flex; align-items: center; gap: 9px; width: 100%; min-height: 34px; padding: 6px 10px; border: 0; border-radius: 8px;
+  background: none; color: var(--hh-text); font: 500 13px/1.3 inherit; font-family: inherit; text-align: left; cursor: pointer; text-decoration: none; }
+.hh-navpop .np-i .el-icon { color: var(--hh-text2); flex: none; }
+.hh-navpop .np-i .car { margin-left: auto; color: var(--hh-text3); }
+.hh-navpop .np-i:hover { background: var(--hh-hover); color: var(--hh-ink); }
+.hh-navpop .np-i.on { background: var(--hh-primary-tint); color: var(--hh-primary); }
+.hh-navpop .np-i.on .el-icon { color: var(--hh-primary); }
+.hh-navpop .np-i:disabled { opacity: .5; cursor: default; }
+.hh-navpop .np-i.danger { color: var(--el-color-danger); }
+.hh-navpop .np-i.danger .el-icon { color: var(--el-color-danger); }
+.hh-navpop .np-div { height: 1px; margin: 6px 4px; background: var(--hh-border); }
+/* 输入框下拉弹层（知识范围 / 模型；popper 挂 body 须全局） */
+.hh-pbpop { border-radius: 14px !important; padding: 6px !important; }
+.hh-pbpop .pop { max-height: 380px; overflow-y: auto; }
+.hh-pbpop .pop-i { display: flex; align-items: center; gap: 9px; width: 100%; padding: 8px 10px; border: 0; border-radius: 9px;
+  background: none; color: var(--hh-text); font-family: inherit; font-size: 13px; text-align: left; cursor: pointer; }
+.hh-pbpop .pop-i:hover { background: var(--hh-hover); }
+.hh-pbpop .pop-i .el-icon, .hh-pbpop .pop-i .ok { color: var(--hh-text2); flex: none; }
+.hh-pbpop .pop-i.sel .el-icon, .hh-pbpop .pop-i.sel .ok { color: var(--hh-primary); }
+.hh-pbpop .pop-i .nm { flex: 1; min-width: 0; font-weight: 500; }
+.hh-pbpop .pop-i .nm .d { display: block; font-size: 12px; font-weight: 400; color: var(--hh-text3); line-height: 1.5; }
+.hh-pbpop .pop-i .tag { font-size: 11px; color: var(--hh-text3); flex: none; }
+.hh-pbpop .pop-i.mono .nm { font-family: var(--hh-mono); font-size: 12.5px; }
+.hh-pbpop .pop-i.chk { cursor: pointer; }
+.hh-pbpop .pop-i.chk input { accent-color: var(--hh-primary); flex: none; margin: 0; }
+.hh-pbpop .pop-i.lnk { color: var(--hh-primary); font-size: 12.5px; }
+.hh-pbpop .pop-h { font-size: 11.5px; font-weight: 600; letter-spacing: .04em; color: var(--hh-text3); padding: 10px 10px 4px;
+  margin-top: 5px; border-top: 1px solid var(--hh-border); }
+.hh-pbpop .pop-none { padding: 10px; font-size: 12.5px; color: var(--hh-text3); text-align: center; }
+/* 全局请求进度条（Layout 主区顶部）：任何接口在途时出现，「点了有反馈」的兜底 */
+.hh-progress { position: absolute; top: 0; left: 0; right: 0; height: 2px; z-index: 40; pointer-events: none; }
+.hh-progress .bar { height: 100%; width: 0; background: var(--hh-primary); opacity: 0;
+  transition: width var(--hh-t) var(--hh-ease), opacity var(--hh-t) var(--hh-ease); }
+.hh-progress.on .bar { opacity: 1; }
+.hh-progress.run .bar { transition: width 1.4s var(--hh-ease), opacity var(--hh-t) var(--hh-ease); }
 /* 全局细滚动条（令牌化：黑夜模式随动） */
 ::-webkit-scrollbar { width: 8px; height: 8px; }
 ::-webkit-scrollbar-thumb {
@@ -167,6 +301,58 @@ button:focus-visible, a:focus-visible {
 .el-select__dropdown .el-select-dropdown__item.is-hovering { background: #f3efe5; }
 .el-select__dropdown .el-select-dropdown__item.is-selected { color: var(--hh-primary); font-weight: 500; background: rgba(160,42,110,.06); }
 .el-select__dropdown .el-pipeline-options { padding: 0; }
+
+
+/* ================= 共享布局类（hh- 前缀） =================
+   视图不得重复实现以下样式：直接套用；个别差异用修饰类或本地少量追加。
+   新的通用模式先收编到这里再使用（规则见 docs/开发规范.md「样式复用」） */
+/* 页头·h2 直书型（D76 加重一档：与卡内 h3 拉差，页面第一层级更明确） */
+.hh-page-head { font-size: 18.5px; font-weight: 650; margin-bottom: 18px; overflow: hidden; color: var(--hh-ink); }
+.hh-page-head .hh-sub { font-size: 12px; color: var(--hh-text3); font-weight: 400; margin-left: 10px; }
+.hh-page-head .hh-ops { float: right; display: flex; align-items: center; gap: 8px; }
+/* 页头·衬线 flex 型：<div class="hh-page-head hh-page-head--flex"><h2>..</h2><div class="d">..</div></div> */
+.hh-page-head--flex { display: flex; align-items: baseline; gap: 12px; }
+.hh-page-head--flex h2 { font-family: var(--hh-serif); font-size: 19px; font-weight: 650; color: var(--hh-ink); }
+.hh-page-head--flex .d { font-size: 12.5px; color: var(--hh-text3); font-weight: 400; }
+/* 卡片容器：纸面+发丝线+9px 圆角；内边距/投影用修饰类 */
+.hh-card { background: var(--hh-surface); border: 1px solid var(--hh-border); border-radius: 9px; padding: 14px 16px; }
+.hh-card--roomy { padding: 16px 18px; }
+.hh-card--snug { padding: 13px 14px; }
+.hh-card--shadow { box-shadow: var(--hh-shadow-sm); }
+/* 信息块（图标/头像右侧双行文字）：b 主行 + span 小字 */
+.hh-info { flex: 1; min-width: 0; }
+.hh-info b { display: block; font-size: 13px; }
+.hh-info span { font-size: 11px; color: var(--hh-text3); }
+/* 空状态（D78 回居中：欢迎/空态版式统一居中——用户两次反馈拍板）。
+   2026-11-24 工作台改版：统一带图标——此前纯文字（本类 16 处）与 el-empty 插图（4 处）两种做法
+   并存；图标走伪元素，各页模板不用改。紧凑处（侧栏任务列表）加 --bare 去掉图标 */
+.hh-empty { font-size: 12.5px; color: var(--hh-text3); text-align: center; padding: 20px 0; }
+.hh-empty::before { content: ""; display: block; width: 46px; height: 46px; margin: 0 auto 8px; border-radius: 14px;
+  background: var(--hh-raised) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23736758' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M4 7.5A1.5 1.5 0 0 1 5.5 6H10l2 2.5h6.5A1.5 1.5 0 0 1 20 10v7a1.5 1.5 0 0 1-1.5 1.5h-13A1.5 1.5 0 0 1 4 17z'/%3E%3C/svg%3E") center / 24px 24px no-repeat; }
+.hh-empty--lg { padding: 30px 0; }
+.hh-empty--bare::before { display: none; }
+/* 下划线 tabs（button.on 为激活页签） */
+.hh-tabs { display: flex; gap: 22px; border-bottom: 1px solid var(--hh-border); margin-bottom: 16px; }
+.hh-tabs button { border: 0; background: none; padding: 8px 2px 10px; margin-bottom: -1px; font-size: 13.5px; font-weight: 500; color: var(--hh-text2); cursor: pointer; border-bottom: 2px solid transparent; font-family: inherit; }
+.hh-tabs button.on { color: var(--hh-primary); font-weight: 600; border-bottom-color: var(--hh-primary); }
+/* 表单微注（.warn 变体暗色模式有定点覆盖，勿改类名） */
+.hh-hint { font-size: 11.5px; color: var(--hh-text3); margin-top: 4px; }
+/* 窄滚动条容器（侧栏/会话列表等；全局默认 8px） */
+.hh-scroll-slim::-webkit-scrollbar { width: 5px; height: 5px; }
+.hh-scroll-slim::-webkit-scrollbar-thumb { background: var(--hh-scroll); border-radius: 999px; }
+.hh-scroll-slim::-webkit-scrollbar-thumb:hover { background: var(--hh-scroll-strong); }
+/* 共享人列表（助手/知识库同一形态） */
+.hh-shrlist { display: grid; gap: 4px; }
+.hh-shr { display: flex; align-items: center; gap: 10px; font-size: 13px; padding: 6px 10px; border: 1px solid var(--hh-border); border-radius: 8px; }
+.hh-shr .t { flex: 1; font-size: 11px; color: var(--hh-text3); }
+/* 药丸小按钮（模板/参数快捷选择） */
+.hh-pill { border: 1px solid var(--hh-border); background: var(--hh-surface); border-radius: 999px; font-size: 11px; color: var(--hh-text2); padding: 1px 9px; cursor: pointer; font-family: inherit; }
+.hh-pill:hover { color: var(--hh-primary); border-color: var(--hh-primary); }
+/* 工具栏/筛选行 */
+.hh-toolbar { display: flex; align-items: center; gap: 8px; margin-bottom: 12px; flex-wrap: wrap; }
+/* 拖放高亮（v-drop 指令，upload.js）：文件拖到 droppable 元素上时点亮，各页上传框共用 */
+.is-dragover { outline: 2px dashed var(--hh-primary); outline-offset: -2px; border-radius: 8px;
+  background: rgba(var(--hh-primary-rgb), .07) !important; }
 
 
 /* ================= 皮肤（主色系）：html[data-hh-skin] ================= */
@@ -210,6 +396,7 @@ html[data-hh-mode="dark"] {
   --hh-border: rgba(236, 228, 216, .09); --hh-border-strong: rgba(236, 228, 216, .18);
   --hh-shadow-sm: 0 1px 2px rgba(0, 0, 0, .4);
   --hh-shadow-md: 0 1px 2px rgba(0, 0, 0, .35), 0 8px 24px rgba(0, 0, 0, .45);
+  --hh-fdoc: #7da0d6; --hh-fpdf: #e07a70; --hh-fsheet: #74bd8f; --hh-fslide: #e6a866; --hh-ffile: #a89b8a;
 }
 html[data-hh-mode="dark"] body { background: var(--hh-bg); }
 
@@ -267,4 +454,8 @@ html[data-hh-mode="dark"] .testbox.bad {
   background: rgba(240, 120, 120, .12) !important;
   border-color: rgba(240, 120, 120, .4) !important; color: #f09393 !important;
 }
-html[data-hh-mode="dark"] .fhint.warn { color: #e0b566 !important; }
+html[data-hh-mode="dark"] .hh-hint.warn { color: #e0b566 !important; }
+/* 空状态图标描边随暗色提亮（伪元素里的内联 SVG 取不到 currentColor，只能换一份） */
+html[data-hh-mode="dark"] .hh-empty::before {
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23a89b8a' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M4 7.5A1.5 1.5 0 0 1 5.5 6H10l2 2.5h6.5A1.5 1.5 0 0 1 20 10v7a1.5 1.5 0 0 1-1.5 1.5h-13A1.5 1.5 0 0 1 4 17z'/%3E%3C/svg%3E");
+}

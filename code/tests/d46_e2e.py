@@ -4,11 +4,12 @@
 环境变量、名单明细不上屏——分保红线：大屏只给治理状态不给配置细节）；② 与模型注册表
 一致（默认对话模型恰一个且 dft=true，与大屏头部 pill 同名）；③ 业务账号仍 403 不变。
 直接跑在 dev 后端 127.0.0.1:8000。"""
+import os
 import json
 import urllib.error
 import urllib.request
 
-BASE = "http://127.0.0.1:8000"
+BASE = os.environ.get("BASE", "http://127.0.0.1:8000")     # D129：环境变量化，可指向隔离实例
 OK, FAIL = [], []
 
 SECRET_KEYS = ("base_url", "api_key_env", "allowed_users", "endpoint", "key")

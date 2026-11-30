@@ -7,11 +7,12 @@
 
 陷阱类不进 MRR（无关问无正确答案），只记录两库是否错误给出高分命中。
 直接跑在 dev 后端 127.0.0.1:8000（需 llama-server 8081 在线，否则只测伪向量库）。"""
+import os
 import json
 import urllib.error
 import urllib.request
 
-BASE = "http://127.0.0.1:8000"
+BASE = os.environ.get("BASE", "http://127.0.0.1:8000")     # D129：环境变量化，可指向隔离实例
 
 # 每条事实一个关键词标记（判命中用）；文档刻意写成「条款体」——伪向量的主场
 FACTS = [

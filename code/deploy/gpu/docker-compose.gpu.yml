@@ -1,0 +1,102 @@
+# 瀚海 GPU 生产叠加层（D103 · 200 人并发正式版 · 8×海光 BW1000 / DTK）
+# 实测 2026-11-19：曙光生态镜像 image.sourcefind.cn 匿名可拉；BW1000=gfx936，单卡 64GB。
+# 关键坑（实测）：容器必须挂宿主机 /opt/hyhal（HSA 硬件抽象层），否则
+#   "HIP error: no ROCm-capable device is detected"（入口横幅数得到卡、torch 认不到）。
+# 用法（在 /opt/hanhai，主 compose 已 up 的基础上）：
+#   docker compose -f docker-compose.yml -f gpu/docker-compose.gpu.yml up -d vllm-quality-0 vllm-fast-0
+#   扩容（压测不够再加）：... up -d vllm-quality-1 vllm-fast-1
+#   中档 27B：... up -d vllm-mid   （镜像 hanhai-vllm-das184:py310 需先在本机构建好，见服务注释）
+# 卡分工（单卡单实例，64GB/卡）：
+#   GPU0-1  vllm-quality-0/1  30B-A3B-FP8（31G 权重+KV 池，主力对话）
+#   GPU2    vllm-fast-0       4B bf16（快档/兜底）
+#   GPU3    vllm-mid          Qwen3.8-27B bf16（DAS 1.8.4 自建镜像，端口 18091；原 vllm-fast-1 让位）
+#   GPU4    （预留 llama.cpp HIP：embed+rerank，gfx936 目标，dtk-setup.sh）
+#   GPU5-7  （预留：压测扩容 / vllm-vl）
+name: hanhai
+
+x-vllm-common: &vllm-common
+  image: image.sourcefind.cn:5000/dcu/admin/base/vllm:0.9.2-ubuntu22.04-dtk25.04.2-rocblas1121-das1.7-py3.10-20251203-bw
+  devices: ["/dev/dri", "/dev/kfd"]
+  volumes:
+    - "/opt/hanhai/weights:/models:ro"
+    - "/opt/hyhal:/opt/hyhal"
+  shm_size: 16g
+  cap_add: ["SYS_PTRACE"]   # RCCL 引导需 process_vm_readv，Docker 默认 seccomp 拦截 → NCCL internal error
+  restart: always
+
+services:
+  # 质量档：BF16 官方权重 + TP=2（GPU0-1 并联）。30B-FP8 块量化在此镜像 Triton(gfx936)
+  # 上崩溃（MfmaGroup UNREACHABLE，2026-11-19 实测），BF16 路线实测通过
+  vllm-quality:
+    <<: *vllm-common
+    environment:
+      HIP_VISIBLE_DEVICES: "0,1"
+      NCCL_TOPO_FILE: "/tmp/topo.xml"     # 手工拓扑：RCCL 图子系统不认海光 CPU arch（graph/xml.h:188 崩）
+      HSA_FORCE_FINE_GRAIN_PCIE: "1"      # RCCL on DCU 官方要求，缺失会 hang/不稳
+    volumes:
+      - "/opt/hanhai/weights:/models:ro"
+      - "/opt/hyhal:/opt/hyhal"
+      - "/opt/hanhai/gpu/topo.xml:/tmp/topo.xml:ro"
+    ipc: host                             # TP>1 必需：RCCL 跨进程共享内存
+    ports: ["18081:8080"]
+    command: ["vllm", "serve", "/models/hf/Qwen3-30B-A3B-Instruct-2507",
+              "--served-model-name", "qwen3-30b-a3b", "chat-main",
+              "--tensor-parallel-size", "2",
+              "--port", "8080", "--max-model-len", "32768",
+              "--gpu-memory-utilization", "0.92",
+              "--disable-log-requests"]
+
+  vllm-fast-0:
+    <<: *vllm-common
+    environment: { HIP_VISIBLE_DEVICES: "2" }
+    ports: ["18083:8080"]
+    # 双 served-name：30B-FP8 在此镜像的 Triton(gfx936) 块量化内核崩溃（MfmaGroup
+    # UNREACHABLE，2026-11-19 实测），质量档 BF16 TP2 落地前由 4B 临时顶名
+    command: ["vllm", "serve", "/models/hf/Qwen3-4B-Instruct-2507",
+              "--served-model-name", "qwen3-4b", "qwen3-30b-a3b", "chat-main",
+              "--port", "8080", "--max-model-len", "32768",
+              "--gpu-memory-utilization", "0.90"]
+
+  vllm-mid:
+    # 中档：Qwen3.8-27B 稠密 bf16（modelzoo qwen3.8 条目，2026-11-23 落地，GPU3 单卡）。
+    # 海光 BW1000 专用 DAS 1.8.4 软件栈自建镜像（DTK 26.04 / vllm 0.18.1+das / torch 2.10），
+    # 与上面两档的 0.9.2 镜像不通用——构建上下文 /root/build-das184（Dockerfile + env 分层）。
+    #   · 镜像里的 DTK 来自宿主机 /opt/dtk-26.04（只读挂载），必须随容器挂上
+    #   · 必须先跑 vllm_hcu.post_install 再 serve：厂商源码补丁只在运行期落盘
+    #   · --enforce-eager：inductor 自动调优在本栈失败；GDN 的 FLA 内核走镜像内置的
+    #     纯 torch 回退（das-triton 的 tl.dot 依赖无公开编译器的 llvm.hcu.mmac）
+    #   · --max-num-seqs 256：每序列状态 ~6MB 临时内存，封顶以守住 0.95 之外的 5% 余量
+    #   · 两个 parser：思考段/正文分字段返回；工具调用（平台强档模型的托管工具）XML 格式
+    image: hanhai-vllm-das184:py310
+    devices: ["/dev/dri", "/dev/kfd"]
+    volumes:
+      - "/opt/hanhai/weights:/models:ro"
+      - "/opt/hyhal:/opt/hyhal"
+      - "/opt/dtk-26.04:/opt/dtk-26.04:ro"
+    shm_size: 16g
+    restart: always
+    # 崩溃不落内存镜像：引擎常驻 ~60GB，apport 转储一个就写满根分区（2026-11-23 调试期
+    # 5 个 7GB 转储把盘打到 100%，连带同事的 PG 容器起不来）
+    ulimits:
+      core: 0
+    environment:
+      HIP_VISIBLE_DEVICES: "3"
+      AMDGCN_USE_BUFFER_OPS: "0"       # 公版 DTK clang 不认新 LLVM 的 buffer intrinsic
+      VLLM_HCU_USE_FLASH_ATTN: "1"     # 预编译注意力，绕开 triton 的矩阵乘内核
+      VLLM_HCU_USE_CUSTOM_OPS: "1"
+      VLLM_HCU_USE_CUSTOM_AITER_FLA: "1"
+      VLLM_HCU_USE_CUSTOM_CAUSAL_CONV: "1"
+    ports: ["18091:8080"]
+    command: >-
+      bash -c "python3 -m vllm_hcu.post_install && vllm serve /models/hf/Qwen3.8-27B
+      --served-model-name qwen3.8-27b --port 8080 --max-model-len 16384
+      --gpu-memory-utilization 0.95 --enforce-eager --max-num-seqs 256
+      --reasoning-parser qwen3 --enable-auto-tool-choice --tool-call-parser qwen3_xml"
+
+  # 重排/向量保持 llama.cpp（原始 logit 语义，kb.py 闸门阈值零改动）——
+  # GPU4 上编 HIP 版（gfx936），替换 hanhai-engines 镜像内 /opt/llama/ 后原样复用
+  # eng-embed / eng-rerank 两个服务（dtk-setup.sh 路线，待办）。
+
+# 平台侧并发位：
+#   app 横向扩容：docker compose up -d --scale app=3（B1/M7 多实例锁、L8 限流 DB 化已就绪，D99）
+#   注册表切换：bash gpu/register-models-gpu.sh <sys账号> <密码>（chat 池切 vLLM，其余不动）

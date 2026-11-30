@@ -1,37 +1,145 @@
-# 汉海平台生产拓扑（Docker 环境）——本机演示无需此文件
-# 用法：docker compose up -d（首次执行 pgvector 初始化脚本后切换 HANHAI_DB_URL）
+# 瀚海明微 · 完全体拓扑（升级路线 v3 阶段二 L2，2026-11-17 定稿；D104 生产化修复）
+# 10+1 容器：front / app / db / eng-chat / eng-quality / eng-embed / eng-rerank /
+#           eng-vision / sd / cache（+ 交付期临时 pack 容器）
+# 口径：
+# - 仅 80（门户）对外；8000 仅宿主本地回环（运维调试），绕过 front 的直连被拒
+# - 其余走 compose 内网服务名（http://eng-chat:8080/v1）；统一 hanhai 网络
+#   （172.28.0.0/24，front=.2 app=.3——与 app 的 HANHAI_TRUSTED_PROXY 联动，
+#    改子网须同步改该变量）
+# - restart: always 取代 Windows 侧 run_server 守护（容器即守护）
+# - 数据全部 bind mount 到 /opt/hanhai/（pgdata / uploads / secrets / weights），不进匿名卷
+# - 离线交付：镜像由 pack-offline 导出 tar，install.sh docker load 后 up
+# - 涉密：.env 不含 HANHAI_ALLOW_EXTERNAL（外联放行仅开发机）；密钥只走 /opt/hanhai/secrets
+# GPU 交付机可选 profile（vLLM 池，P8 立项时启用）：docker compose --profile gpu up -d
+name: hanhai
+
 services:
-  api:
-    build: ../server
-    environment:
-      HANHAI_DB_URL: postgresql+asyncpg://hanhai:hanhai@pg:5432/hanhai
-      HANHAI_LLM_BASE_URL: ${HANHAI_LLM_BASE_URL:-}
-      HANHAI_LLM_API_KEY: ${HANHAI_LLM_API_KEY:-}
-      HANHAI_JWT_SECRET: ${HANHAI_JWT_SECRET:?必须设置}
-    ports: ["8000:8000"]
-    depends_on: [pg, redis, minio]
-    deploy: { replicas: 2 }          # 无状态可扩
-    volumes: ["uploads:/app/uploads"]
+  front:
+    image: hanhai-front:latest
+    build: { context: ../portal, dockerfile: ../deploy/docker/Dockerfile.front }
+    ports: ["80:80"]
+    networks:
+      hanhai:
+        ipv4_address: 172.28.0.2
+    depends_on: [app]
+    restart: always
 
-  sandbox-worker:
-    build: ../server                 # 生产换 sandbox/ 下的 doc/code 加固镜像
+  app:
+    image: hanhai-app:latest
+    build: { context: ../server, dockerfile: ../deploy/docker/Dockerfile.app }
     environment:
-      HANHAI_SANDBOX: docker         # 容器内再起禁网容器执行
-    volumes: ["/var/run/docker.sock:/var/run/docker.sock", "uploads:/app/uploads"]
-    deploy: { replicas: 2 }
+      # D104：变量名修正——config.py 读 HANHAI_PG_URL（旧名 HANHAI_DB_URL 从未被
+      # 读取，交付形态静默回落 SQLite 容器可写层，down 即数据全丢）
+      HANHAI_PG_URL: postgresql+asyncpg://hanhai:${PG_PASSWORD:-hanhai}@db:5432/hanhai
+      HANHAI_JWT_SECRET: ${HANHAI_JWT_SECRET:?必须设置（install.sh 自动生成）}
+      # D104：可信代理=front 固定 IP——X-Forwarded-For 仅在 peer 为可信代理时采信
+      # （登录审计 IP / 开户限流取真实客户端 IP，见 hanhai_server/netip.py）
+      HANHAI_TRUSTED_PROXY: 172.28.0.2
+      # 演示账号开关透传：默认关——演示账号是固定口令，交付/生产不得默认带出。
+      # 空库的第一个管理账号走部署初始化（三员各执行一次，口令经标准输入传入）：
+      #   docker compose exec -T app python -m hanhai_server.bootstrap --role sys --username <账号> --password-stdin
+      # 本机演示需在 .env 显式写 HANHAI_SEED=1
+      HANHAI_SEED: ${HANHAI_SEED:-0}
+      # L5：容器内网服务名——模型注册表初始化指向这些端点（install.sh 注册）
+      HANHAI_LLM_BASE_URL: http://eng-chat:8080/v1
+    ports: ["127.0.0.1:8000:8000"]   # D104：收紧回环——对外一律走 front:80
+    networks:
+      hanhai:
+        ipv4_address: 172.28.0.3
+    depends_on: [db]
+    volumes:
+      - /opt/hanhai/uploads:/app/uploads
+      - /opt/hanhai/secrets:/app/.secrets:ro
+    restart: always
 
-  pg:
+  db:
     image: pgvector/pgvector:pg16
-    environment: { POSTGRES_PASSWORD: hanhai, POSTGRES_USER: hanhai, POSTGRES_DB: hanhai }
-    volumes: ["pgdata:/var/lib/postgresql/data"]
+    environment:
+      POSTGRES_USER: hanhai
+      POSTGRES_PASSWORD: ${PG_PASSWORD:-hanhai}
+      POSTGRES_DB: hanhai
+    volumes: ["/opt/hanhai/pgdata:/var/lib/postgresql/data"]
+    networks: [hanhai]
+    restart: always
 
-  redis:
+  # ---------- 推理引擎组（llama.cpp 全家共用一镜像，compose command 区分角色） ----------
+  eng-chat:            # 快档：Qwen3-4B 双 slot
+    profiles: ["engines"]   # D103：先部署平台后接模型——默认不起，避免无权重反复重启
+    image: hanhai-engines:latest
+    build: { context: ./docker, dockerfile: Dockerfile.engines }
+    volumes: ["/opt/hanhai/weights:/models:ro"]
+    networks: [hanhai]
+    command: ["llama-server", "-m", "/models/chat-4b/model.gguf", "--port", "8080",
+              "-c", "65536", "-np", "2", "-t", "8", "--jinja", "--host", "0.0.0.0"]
+    restart: always
+
+  eng-quality:         # 质量档：Qwen3-30B-A3B（MoE，单 slot）
+    profiles: ["engines"]
+    image: hanhai-engines:latest
+    volumes: ["/opt/hanhai/weights:/models:ro"]
+    networks: [hanhai]
+    command: ["llama-server", "-m", "/models/chat-30b/model.gguf", "--port", "8080",
+              "-c", "32768", "-np", "1", "-t", "16", "--jinja", "--host", "0.0.0.0"]
+    restart: always
+
+  eng-embed:           # 向量化：Qwen3-Embedding-0.6B
+    profiles: ["engines"]
+    image: hanhai-engines:latest
+    volumes: ["/opt/hanhai/weights:/models:ro"]
+    networks: [hanhai]
+    command: ["llama-server", "-m", "/models/embed-0.6b/model.gguf", "--port", "8080",
+              "--embedding", "--pooling", "last", "-c", "8192", "-t", "8",
+              "--host", "0.0.0.0"]
+    restart: always
+
+  eng-rerank:          # 重排：bge-reranker-v2-m3（logit 输出，业务侧 sigmoid 归一）
+    profiles: ["engines"]
+    image: hanhai-engines:latest
+    volumes: ["/opt/hanhai/weights:/models:ro"]
+    networks: [hanhai]
+    command: ["llama-server", "-m", "/models/rerank-bge/model.gguf", "--port", "8080",
+              "--reranking", "-c", "8192", "-t", "8", "--host", "0.0.0.0"]
+    restart: always
+
+  eng-vision:          # VL 视觉理解（F2）：Qwen3-VL-8B 主力（D101；Qwen2.5 已验回退）
+    profiles: ["engines"]
+    image: hanhai-engines:latest
+    volumes: ["/opt/hanhai/weights:/models:ro"]
+    networks: [hanhai]
+    command: ["llama-server", "-m", "/models/vl-qwen3/model.gguf", "--mmproj",
+              "/models/vl-qwen3/mmproj.gguf", "--port", "8080",
+              "-c", "16384", "-t", "8", "--jinja", "--host", "0.0.0.0"]
+    restart: always
+
+  sd:                  # 文生图（F3）：sd.cpp server（t2i/t2v 同端点 :1234）
+    profiles: ["engines"]
+    image: hanhai-sd:latest
+    build: { context: ./docker, dockerfile: Dockerfile.sd }
+    volumes: ["/opt/hanhai/weights:/models:ro"]
+    networks: [hanhai]
+    # sd.cpp server 现行口径（D102 对源码核实）：--listen-ip/--listen-port/--model-dir
+    # （无单文件 --model；API=/v1/images/generations，模型名由目录 catalog 解析）
+    command: ["sd-server", "--listen-ip", "0.0.0.0", "--listen-port", "1234",
+              "--model-dir", "/models/sd15"]
+    restart: always
+
+  cache:               # 纯内存 Redis（P5 预留；不缓存业务内容红线——仅计数/配额）
     image: redis:7-alpine
+    command: ["redis-server", "--save", "", "--appendonly", "no", "--maxmemory", "256mb"]
+    networks: [hanhai]
+    restart: always
 
-  minio:
-    image: minio/minio
-    command: server /data
-    environment: { MINIO_ROOT_USER: hanhai, MINIO_ROOT_PASSWORD: hanhai-minio }
-    volumes: ["minio:/data"]
+networks:
+  hanhai:
+    driver: bridge
+    ipam:
+      config:
+        - subnet: 172.28.0.0/24   # 与交付机现有网段冲突时整体改（联动 front/app 固定 IP 与 TRUSTED_PROXY）
 
-volumes: { pgdata: {}, minio: {}, uploads: {} }
+# GPU 交付机 vLLM 池（P8 立项时启用；docker compose --profile gpu up -d）
+#  vllm:
+#    profiles: [gpu]
+#    image: vllm/vllm-openai:latest
+#    volumes: ["/opt/hanhai/weights:/models:ro"]
+#    command: ["--model", "/models/flagship", "--served-model-name", "flagship"]
+#    restart: always

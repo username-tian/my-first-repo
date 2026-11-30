@@ -3,11 +3,12 @@
 （我的技能 / 我的知识库，均为"我创建的"，点击直达对应页）；快捷入口补齐「助手与技能」。
 后端面：/api/agents?kind=skill 与 /api/kb/spaces 的 mine 口径是计数唯一来源；
 前端面：计数卡与入口 tile 均按 menus 守卫（无菜单不显示）。直接跑在 dev 后端 127.0.0.1:8000。"""
+import os
 import json
 import urllib.error
 import urllib.request
 
-BASE = "http://127.0.0.1:8000"
+BASE = os.environ.get("BASE", "http://127.0.0.1:8000")     # D129：环境变量化，可指向隔离实例
 OK, FAIL = [], []
 
 

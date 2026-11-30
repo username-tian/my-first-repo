@@ -10,7 +10,7 @@ import urllib.error
 import urllib.request
 import zipfile
 
-BASE = "http://127.0.0.1:8000"
+BASE = os.environ.get("BASE", "http://127.0.0.1:8000")     # D129：环境变量化，可指向隔离实例
 OK, FAIL = [], []
 
 

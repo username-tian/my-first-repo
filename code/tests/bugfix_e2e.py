@@ -1,11 +1,12 @@
 # -*- coding: utf-8 -*-
 """Bug 修复回归 E2E：覆盖本轮 12 类修复。直接跑在 dev 后端 127.0.0.1:8000。"""
+import os
 import json
 import time
 import urllib.request
 import urllib.error
 
-BASE = "http://127.0.0.1:8000"
+BASE = os.environ.get("BASE", "http://127.0.0.1:8000")     # D129：环境变量化，可指向隔离实例
 OK, FAIL = [], []
 
 
@@ -169,3 +170,4 @@ check("清理验证角色/用户/助手", st == 200, st)
 print("\n==== 结果：%d 通过 / %d 失败 ====" % (len(OK), len(FAIL)))
 for f in FAIL:
     print("  FAIL:", f)
+raise SystemExit(1 if FAIL else 0)      # D129：有失败项即非零退出（此前恒为 0）

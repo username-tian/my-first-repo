@@ -1,9 +1,9 @@
 <template>
   <div class="ap-page">
-    <div class="ph"><h2>皮肤与外观</h2><span class="d">皮肤 × 明暗模式 · 即选即用 · 本浏览器记住</span></div>
+    <div class="hh-page-head hh-page-head--flex"><h2>皮肤与外观</h2><span class="d">皮肤 × 明暗模式 · 即选即用 · 本浏览器记住</span></div>
 
     <!-- 明暗模式 -->
-    <div class="panel">
+    <div class="hh-card hh-card--shadow hh-card--roomy panel">
       <h3>明暗模式</h3>
       <div class="modegrid">
         <button v-for="m in MODES" :key="m.id" type="button" class="modecard"
@@ -22,7 +22,7 @@
     </div>
 
     <!-- 内置皮肤 -->
-    <div class="panel">
+    <div class="hh-card hh-card--shadow hh-card--roomy panel">
       <h3>内置皮肤</h3>
       <div class="skingrid">
         <button v-for="sk in SKINS" :key="sk.id" type="button" class="skincard"
@@ -38,7 +38,7 @@
     </div>
 
     <!-- 定制主色 -->
-    <div class="panel">
+    <div class="hh-card hh-card--shadow hh-card--roomy panel">
       <h3>定制主色</h3>
       <div class="customrow">
         <el-color-picker v-model="pickColor" :show-alpha="false" />
@@ -52,7 +52,7 @@
     </div>
 
     <!-- 实时预览 -->
-    <div class="panel">
+    <div class="hh-card hh-card--shadow hh-card--roomy panel">
       <h3>实时预览</h3>
       <div class="preview">
         <div class="pcol">
@@ -84,6 +84,8 @@
 </template>
 
 <script setup>
+/** 皮肤与外观（个人偏好）：明暗模式、四套官方皮肤、自定义主色（写本浏览器），
+ *  附实时令牌预览。全局水印开关在系统设置页，不在此处。 */
 import { computed, ref } from 'vue'
 import { ElMessage } from 'element-plus'
 import { useTheme } from '../theme'
@@ -112,17 +114,13 @@ function accentLight(hex, t) {
 
 <style scoped>
 .ap-page { max-width: 980px; }
-.ph { display: flex; align-items: baseline; gap: 12px; margin-bottom: 16px; }
-.ph h2 { font-family: var(--hh-serif); font-size: 19px; font-weight: 600; color: var(--hh-ink); }
-.ph .d { font-size: 12.5px; color: var(--hh-text3); }
-.panel { background: var(--hh-surface); border: 1px solid var(--hh-border); border-radius: 9px;
-  box-shadow: var(--hh-shadow-sm); padding: 16px 18px; margin-bottom: 14px; }
+.panel { margin-bottom: 14px; }
 .panel h3 { font-size: 14px; font-weight: 600; color: var(--hh-ink); margin-bottom: 13px; }
 
 .modegrid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 12px; }
 .modecard { position: relative; display: flex; gap: 13px; align-items: center; text-align: left;
   border: 1px solid var(--hh-border); border-radius: 11px; background: var(--hh-surface);
-  padding: 12px 14px; cursor: pointer; font-family: inherit; transition: border-color .15s, box-shadow .15s; }
+  padding: 12px 14px; cursor: pointer; font-family: inherit; transition: border-color .22s var(--hh-ease), box-shadow .22s var(--hh-ease); }
 .modecard:hover { border-color: var(--hh-border-strong); }
 .modecard.on { border-color: var(--hh-primary); box-shadow: 0 0 0 3px var(--hh-primary-tint); }
 .mock { width: 74px; height: 52px; border-radius: 8px; padding: 7px 8px; display: flex; flex-direction: column; gap: 5px; flex: none; position: relative; border: 1px solid var(--hh-border); }
@@ -142,7 +140,7 @@ function accentLight(hex, t) {
 .skingrid { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 12px; }
 .skincard { position: relative; display: flex; gap: 13px; align-items: center; text-align: left;
   border: 1px solid var(--hh-border); border-radius: 11px; background: var(--hh-surface);
-  padding: 12px 14px; cursor: pointer; font-family: inherit; transition: border-color .15s, box-shadow .15s; }
+  padding: 12px 14px; cursor: pointer; font-family: inherit; transition: border-color .22s var(--hh-ease), box-shadow .22s var(--hh-ease); }
 .skincard:hover { border-color: var(--hh-border-strong); }
 .skincard.on { border-color: var(--hh-primary); box-shadow: 0 0 0 3px var(--hh-primary-tint); }
 .swatch { width: 46px; height: 46px; border-radius: 10px; flex: none; position: relative; overflow: hidden; }
@@ -159,6 +157,6 @@ function accentLight(hex, t) {
 .toks { display: grid; gap: 8px; font-size: 12px; color: var(--hh-text2); }
 .toks div { display: flex; align-items: center; gap: 8px; }
 .toks i { width: 15px; height: 15px; border-radius: 4px; flex: none; }
-.toks b { font-family: 'JetBrains Mono', 'Noto Sans SC', monospace; color: var(--hh-text); }
+.toks b { font-family: var(--hh-mono); color: var(--hh-text); }
 @media (max-width: 760px) { .preview { grid-template-columns: 1fr; } }
 </style>

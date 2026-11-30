@@ -1,7 +1,7 @@
 <template>
   <div>
-    <h2 class="ph">审计中心 <span class="sub">只读 · 哈希链防篡改 · 导出与查询均留痕</span></h2>
-    <div class="toolbar">
+    <h2 class="hh-page-head">审计中心 <span class="hh-sub">只读 · 哈希链防篡改 · 导出与查询均留痕</span></h2>
+    <div class="hh-toolbar">
       <el-input v-model="f.user" placeholder="账号过滤，如 zhang" clearable style="width: 150px" @keyup.enter="loadLogs" />
       <el-input v-model="f.action" placeholder="动作过滤，如 export" clearable style="width: 150px" @keyup.enter="loadLogs" />
       <el-select v-model="f.days" style="width: 118px">
@@ -11,13 +11,13 @@
         <el-option :value="30" label="最近 30 天" />
       </el-select>
       <el-button type="primary" @click="loadLogs">查询</el-button>
-      <el-button @click="verify">校验哈希链</el-button>
+      <el-button :loading="verifying" @click="verify">校验哈希链</el-button>
       <el-button :loading="exporting" @click="exportCsv">导出 CSV</el-button>
       <el-tag v-if="verifyResult" :type="verifyResult.ok ? 'success' : 'danger'" size="large">
         {{ verifyResult.ok ? '校验通过' : '链已断裂' }} · {{ verifyResult.total }} 条 · 断点 {{ verifyResult.broken }}
       </el-tag>
     </div>
-    <div class="panel">
+    <div class="hh-card hh-card--roomy">
       <el-table :data="logs">
         <el-table-column prop="id" label="#" width="60" />
         <el-table-column prop="ts" label="时间" width="100" />
@@ -44,12 +44,14 @@
   </div>
 </template>
 <script setup>
+/** 审计中心：只读查询 / 哈希链校验 / CSV 导出，三个动作本身均写入审计链
+ *  （audit_query / audit_verify / audit_export）。 */
 import { onMounted, reactive, ref } from 'vue'
 import { ElMessage } from 'element-plus'
 import { api, fetchT, getToken } from '../api'
 
 const logs = ref([])
-const verifyResult = ref(null)
+const verifyResult = ref(null), verifying = ref(false)
 const exporting = ref(false)
 const f = reactive({ user: '', action: '', days: 0 })
 
@@ -63,7 +65,13 @@ function qs() {
 }
 
 async function loadLogs() { logs.value = await api('/api/audit/logs' + qs()) }
-async function verify() { verifyResult.value = await api('/api/audit/verify') }
+async function verify() {
+  if (verifying.value) return
+  verifying.value = true
+  try { verifyResult.value = await api('/api/audit/verify') }
+  catch (e) { ElMessage.error(`校验没有完成：${e.message || e}`) }
+  finally { verifying.value = false }
+}
 
 /** 详情摘要（D57）：登录行显示来源 IP；其他动作显示 detail 关键字段 */
 function detailText(d) {
@@ -71,7 +79,7 @@ function detailText(d) {
     .map(([k, v]) => `${k}=${String(v).slice(0, 24)}`).join(' · ').slice(0, 60)
 }
 
-/** 导出 CSV（当前筛选条件；导出动作本身写入审计链） */
+/** 导出 CSV */
 async function exportCsv() {
   exporting.value = true
   try {
@@ -85,17 +93,13 @@ async function exportCsv() {
     a.download = 'audit-logs.csv'
     a.click()
     URL.revokeObjectURL(a.href)
-    ElMessage.success('已导出 CSV（导出行为已入审计链）')
+    ElMessage.success('已导出 CSV')
   } finally { exporting.value = false }
 }
 onMounted(loadLogs)
 </script>
 <style scoped>
-.ph { font-size: 18px; font-weight: 600; margin-bottom: 16px; }
-.sub { font-size: 12px; color: var(--hh-text3); font-weight: 400; margin-left: 10px; }
-.toolbar { display: flex; align-items: center; gap: 8px; margin-bottom: 12px; flex-wrap: wrap; }
-.panel { background: var(--hh-surface); border: 1px solid var(--hh-border); border-radius: 9px; padding: 16px 18px; }
-.ip { font-size: 12px; font-variant-numeric: tabular-nums; color: var(--hh-primary); font-weight: 500; }
+.ip { font-size: 12px; color: var(--hh-primary); font-weight: 500; }
 .dt { font-size: 11.5px; color: var(--hh-text3); }
 .dim { color: var(--hh-text3); }
 </style>

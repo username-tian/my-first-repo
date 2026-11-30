@@ -8,7 +8,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from .config import EMBED_DIM
 from .db import (AccountRequest, Agent, Approval, AuditLog, Chunk, Conversation,
-                 Document, DocJob, Friendship, KbGrant, KbShare, KbSpace,
+                 Document, Friendship, KbGrant, KbShare, KbSpace,
                  Notification, Team, TeamMember, User)
 
 USERS = [
@@ -115,11 +115,40 @@ async def seed_social(session: AsyncSession) -> None:
     await session.commit()
 
 
+async def _ensure_trials() -> None:
+    """业务数据表（数据问答 NL2SQL 白名单查询对象）——幂等建表补数。
+    D80 巡检实锤：老库分支提前 return 会跳过建表，切 PG 迁移库直接让
+    scene=data 白名单 SQL 500（trials 不存在）——两个分支都必须走到这里。"""
+    from sqlalchemy import text
+    from .db import engine, IS_PG
+    async with engine.begin() as conn:
+        exists = (await conn.execute(text(
+            "SELECT table_name FROM information_schema.tables "
+            "WHERE table_name = 'trials'" if IS_PG else
+            "SELECT name FROM sqlite_master WHERE type='table' AND name='trials'"))).first()
+        if not exists:
+            # 方言差异：SQLite 的 INTEGER PRIMARY KEY 隐式 rowid 自增，PG 必须显式 SERIAL
+            id_col = "id SERIAL PRIMARY KEY" if IS_PG else "id INTEGER PRIMARY KEY"
+            await conn.execute(text(f"""CREATE TABLE trials (
+                {id_col}, model TEXT, plan_date TEXT, status TEXT)"""))
+            rows = [("A 型", "2026-08-15", "完成"), ("A 型", "2026-09-02", "完成"),
+                    ("A 型", "2026-09-20", "完成"), ("B 型", "2026-08-30", "完成"),
+                    ("B 型", "2026-09-18", "完成"), ("B 型", "2026-10-09", "进行中"),
+                    ("C 型", "2026-08-22", "完成"), ("C 型", "2026-09-25", "完成"),
+                    ("C 型", "2026-10-15", "进行中"), ("C 型", "2026-10-28", "进行中"),
+                    ("A 型", "2026-08-01", "完成"), ("B 型", "2026-07-28", "完成")]
+            for r in rows:
+                await conn.execute(text(
+                    "INSERT INTO trials (model, plan_date, status) VALUES (:m,:d,:s)"),
+                    {"m": r[0], "d": r[1], "s": r[2]})
+
+
 async def seed(session: AsyncSession) -> None:
     from .config import SEED
     if not SEED:
         return  # 生产/离线交付：不写任何演示数据
     if (await session.execute(select(User).limit(1))).first():
+        await _ensure_trials()       # 老库也要保证 trials 在（D80：迁移库缺表曾致数据问答 500）
         await seed_social(session)   # 老库：仅补社交演示数据（幂等）
         return
     import datetime as dt
@@ -184,24 +213,7 @@ async def seed(session: AsyncSession) -> None:
     session.add(Conversation(username="zhang", title="差旅住宿标准",
                              created_at="今天 09:12"))
     # 业务数据表（数据问答 NL2SQL 白名单查询对象）
-    # 注意：不再无条件 DROP —— 表已存在时仅补数据，避免销毁真实数据
+    # 注意：不再无条件 DROP —— 表已存在时仅补数据，避免毁真实数据（建表逻辑见 _ensure_trials）
     await session.commit()
-    from sqlalchemy import text
-    from .db import engine
-    async with engine.begin() as conn:
-        exists = (await conn.execute(text(
-            "SELECT name FROM sqlite_master WHERE type='table' AND name='trials'"))).first()
-        if not exists:
-            await conn.execute(text("""CREATE TABLE trials (
-                id INTEGER PRIMARY KEY, model TEXT, plan_date TEXT, status TEXT)"""))
-            rows = [("A 型", "2026-08-15", "完成"), ("A 型", "2026-09-02", "完成"),
-                    ("A 型", "2026-09-20", "完成"), ("B 型", "2026-08-30", "完成"),
-                    ("B 型", "2026-09-18", "完成"), ("B 型", "2026-10-09", "进行中"),
-                    ("C 型", "2026-08-22", "完成"), ("C 型", "2026-09-25", "完成"),
-                    ("C 型", "2026-10-15", "进行中"), ("C 型", "2026-10-28", "进行中"),
-                    ("A 型", "2026-08-01", "完成"), ("B 型", "2026-07-28", "完成")]
-            for r in rows:
-                await conn.execute(text(
-                    "INSERT INTO trials (model, plan_date, status) VALUES (:m,:d,:s)"),
-                    {"m": r[0], "d": r[1], "s": r[2]})
+    await _ensure_trials()
     await seed_social(session)   # 新库同样补社交演示数据

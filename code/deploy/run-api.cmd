@@ -5,6 +5,9 @@ rem HANHAI_ALLOW_EXTERNAL=1：本机开发/演示放行外联端点（D39 离线基线默认阻断；交
 cd /d E:\hanhai\code\server
 set /p HANHAI_JWT_SECRET=<".jwt_secret"
 set HANHAI_ALLOW_EXTERNAL=1
+rem dev-mode gates (hanhai_server/config.py): SQLite fallback + demo seed data on the dev machine only
+set HANHAI_ALLOW_DEV=1
+set HANHAI_SEED=1
 if exist ".llm_keys" (for /f "usebackq eol=# tokens=1,* delims==" %%a in (".llm_keys") do set "%%a=%%b")
 :R
 python -m uvicorn hanhai_server.main:app --host 0.0.0.0 --port 8000

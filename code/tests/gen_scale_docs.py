@@ -21,7 +21,7 @@ import urllib.request
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 OUT = os.path.join(ROOT, "_tmp", "scale-docs")
 FONT = os.path.join(ROOT, "code", "portal", "public", "fonts", "NotoSansSC-VF.ttf")
-BASE = "http://127.0.0.1:8000"
+BASE = os.environ.get("BASE", "http://127.0.0.1:8000")     # D129：环境变量化，可指向隔离实例
 
 
 def nospace(s):

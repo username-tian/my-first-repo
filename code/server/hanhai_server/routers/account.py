@@ -3,6 +3,7 @@
 涉密惯例不开放自助注册：申请单只是把“找管理员开号”流程线上化、留痕化。
 公开端点仅此一个，带简单 IP 限流（单 worker 部署下进程内计数即可）。
 """
+import asyncio
 import collections
 import datetime as dt
 import re
@@ -14,7 +15,7 @@ from sqlalchemy import select
 
 from ..auth import require_role
 from ..audit import write
-from ..db import AccountRequest, Notification, User, async_session
+from ..db import AccountRequest, User, async_session
 
 router = APIRouter(prefix="/api", tags=["account"])
 
@@ -33,6 +34,31 @@ def _rate_ok(ip: str) -> bool:
     return True
 
 
+async def _rate_ok_db(scope: str, key: str) -> bool:
+    """L8（D99）：限流 DB 化（rate_hits 表）——多实例共享、重启不清零；
+    库异常时回落进程内口径（可用性优先）。注意：重启不再清零，连跑套件
+    撞 429 时先清 rate_hits 再定性（护栏）。"""
+    from ..db import RateHit, async_session
+    from sqlalchemy import delete as _del, func, select as _sel
+    now = int(time.time() * 1000)
+    try:
+        async with async_session() as s:
+            n = (await s.execute(
+                _sel(func.count()).select_from(RateHit)
+                .where(RateHit.scope == scope, RateHit.key == key,
+                       RateHit.ts_ms >= now - _REQ_WINDOW_SEC * 1000))).scalar() or 0
+            if n >= _REQ_MAX:
+                await s.execute(_del(RateHit).where(
+                    RateHit.ts_ms < now - _REQ_WINDOW_SEC * 1000))
+                await s.commit()
+                return False
+            s.add(RateHit(scope=scope, key=key, ts_ms=now))
+            await s.commit()
+            return True
+    except Exception:
+        return _rate_ok(key)
+
+
 class ApplyIn(BaseModel):
     username: str
     display_name: str
@@ -42,7 +68,9 @@ class ApplyIn(BaseModel):
 
 @router.post("/account-requests")
 async def apply(b: ApplyIn, request: Request):
-    if not _rate_ok(request.client.host if request.client else "?"):
+    # D104：可信代理链下取真实客户端 IP（未配 TRUSTED_PROXY 行为不变：直连 peer）
+    from ..netip import client_ip
+    if not await _rate_ok_db("apply", client_ip(request)):
         raise HTTPException(429, "申请过于频繁，请稍后再试或联系保密办")
     username = b.username.strip()
     if not re.fullmatch(r"[a-zA-Z0-9_]{3,32}", username):
@@ -104,7 +132,7 @@ async def verdict(rid: int, b: VerdictIn, u=Depends(require_role("sec"))):
                 raise HTTPException(400, "该用户名已被占用（可能与直建账号冲突）")
             s.add(User(username=r.username, display_name=r.display_name,
                        dept=r.dept, role=b.role,
-                       pwd=hash_pwd(b.password)))
+                       pwd=await asyncio.to_thread(hash_pwd, b.password)))   # PBKDF2：放线程池，不卡事件循环
             r.status, r.handled_by = "approved", u.username
             r.handled_at = dt.datetime.now().strftime("%Y-%m-%d %H:%M")
             await write(s, u.username, "account_approve",

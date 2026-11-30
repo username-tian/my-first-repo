@@ -1,0 +1,16 @@
+# 瀚海推理引擎镜像（阶段二 L2 / D102）：llama.cpp 全家（chat/quality/embed/rerank/vision 共用，
+# 启动参数由 compose command 区分）。底座 ubuntu:24.04=构建机同源 glibc（bookworm 2.36
+# 跑不动 24.04 编的二进制，冒烟实测 GLIBC_2.38 not found）；容器自带 glibc，与宿主发行版无关。
+# llama-server 动态链接：bin/llama/ 含 so 全家，LD_LIBRARY_PATH 指向同目录。
+FROM ubuntu:24.04
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    libgomp1 libcurl4 libstdc++6 curl ca-certificates && rm -rf /var/lib/apt/lists/*
+COPY bin/llama/ /opt/llama/
+RUN find /opt/llama -name '*.so*' -exec chmod 644 {} + \
+    && chmod +x /opt/llama/llama-server \
+    && ln -s /opt/llama/llama-server /usr/local/bin/llama-server
+ENV LD_LIBRARY_PATH=/opt/llama
+# 权重不进镜像：/models 由 compose 挂载 /opt/hanhai/weights（L9 离线包）
+HEALTHCHECK --interval=30s --timeout=5s --retries=5 \
+  CMD curl -sf http://127.0.0.1:8080/health >/dev/null || exit 1
+CMD ["llama-server", "--version"]

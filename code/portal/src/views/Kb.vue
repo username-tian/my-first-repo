@@ -1,18 +1,20 @@
 <template>
-  <div>
-    <h2 class="ph">
+  <div v-drop="{ exts: KB_EXTS, onDrop: dropToUpload }">
+    <!-- 整页都是拖放区：文件拖进来直接带进「添加内容」对话框 -->
+    <h2 class="hh-page-head">
       知识库
-      <span class="sub">库空间 · 多类型条目 · 超出您权限的内容自动不可见</span>
-      <span style="float:right; display:flex; gap:8px">
+      <span class="hh-sub">把制度、文档、表格放进来，回答时自动引用并注明出处</span>
+      <span class="hh-ops">
         <el-button size="small" @click="pubDlg = false; shareDlg = false; $router.push('/friends')" v-if="hasFriendsMenu">好友共享</el-button>
-        <el-button type="primary" size="small" @click="openNewKb">＋ 新建个人库</el-button>
-        <el-button size="small" @click="openUpload">＋ 添加条目</el-button>
+        <el-button type="primary" size="small" @click="openNewKb">新建知识库</el-button>
+        <el-button size="small" @click="openUpload">添加内容</el-button>
       </span>
     </h2>
 
     <!-- 库空间 -->
     <div class="spaces">
-      <div v-for="s in spaces" :key="s.id" class="sp" :class="{ on: s.id === cur }" @click="load(s.id)">
+      <div v-for="s in spaces" :key="s.id" class="sp" :class="{ on: s.id === cur }" role="button" tabindex="0"
+           :title="'打开库：' + s.name" @click="load(s.id)" @keyup.enter="load(s.id)">
         <div class="nm">
           {{ s.name }}
           <el-tag v-if="s.mine" size="small" type="primary">我的</el-tag>
@@ -28,7 +30,7 @@
                   :type="g.can_edit ? 'success' : 'info'" effect="plain" style="margin-right:4px">
             {{ g.team }}{{ g.can_edit ? '·可维护' : '' }}
           </el-tag>
-          <el-tag v-if="s.embed_model" size="small" type="warning" effect="plain">向量 · {{ s.embed_model }}</el-tag>
+          <el-tag v-if="s.embed_model" size="small" type="success" effect="plain">语义检索</el-tag>
         </div>
         <div class="mt">{{ s.note }}</div>
         <div class="spops">
@@ -47,17 +49,16 @@
       </div>
     </div>
 
-    <div class="panel">
+    <div class="hh-card hh-card--roomy">
       <!-- 类型切换 -->
       <div class="phd">
-        <h3>{{ spaces.find(s => s.id === cur)?.name || '全部条目' }}{{ currentShared ? '（只读）' : '' }}</h3>
+        <h3>{{ spaces.find(s => s.id === cur)?.name || '全部内容' }}{{ currentShared ? '（只读）' : '' }}</h3>
         <div class="exrow">
           <el-button size="small" :disabled="!sel.length" :loading="exporting" @click="doExport">
             导出所选{{ sel.length ? `（${sel.length}）` : '' }}
           </el-button>
           <el-button link size="small" type="primary" @click="openExports">导出记录</el-button>
           <el-button link size="small" type="primary" @click="openTest">检索测试</el-button>
-          <span class="exrule">导出即留痕 · 全程审计（保密员可在审计中心回查）</span>
         </div>
         <el-radio-group v-model="kind" size="small">
           <el-radio-button value="all">全部 {{ counts.all }}</el-radio-button>
@@ -95,7 +96,7 @@
         <el-table-column label="状态" width="96">
           <template #default="{ row }">
             <el-tag v-if="!row.enabled" size="small" type="danger" effect="plain">已停用</el-tag>
-            <span v-else class="kmeta">{{ row.chunks }} 切片</span>
+            <span v-else class="kmeta">{{ row.chunks }} 段</span>
           </template>
         </el-table-column>
         <el-table-column prop="updated_at" label="更新" width="100" />
@@ -103,11 +104,11 @@
           <template #default="{ row }">
             <el-button v-if="row.kind !== 'link'" link size="small" type="primary" @click="preview(row)">预览</el-button>
             <template v-if="canManage">
-              <el-button link size="small" :type="row.enabled ? 'warning' : 'success'" @click="toggleDoc(row)">
+              <el-button link size="small" :type="row.enabled ? 'warning' : 'success'" :loading="row._tg" @click="toggleDoc(row)">
                 {{ row.enabled ? '停用' : '启用' }}
               </el-button>
-              <el-button v-if="row.kind !== 'link'" link size="small" type="primary" @click="reparse(row)">重解析</el-button>
-              <el-button v-if="row.kind !== 'link'" link size="small" @click="toword(row)">Word</el-button>
+              <el-button v-if="row.kind !== 'link'" link size="small" type="primary" :loading="row._rp" :disabled="row._tw" @click="reparse(row)">重新解析</el-button>
+              <el-button v-if="row.kind !== 'link'" link size="small" :loading="row._tw" :disabled="row._rp" @click="toword(row)">转 Word</el-button>
               <el-button link size="small" type="danger" @click="delDoc(row)">删除</el-button>
             </template>
           </template>
@@ -118,12 +119,12 @@
     <!-- 导出记录抽屉 -->
     <el-drawer v-model="exDlg" title="导出记录" size="420px">
       <div v-for="(e, i) in exports" :key="i" class="exitem">
-        <div class="exinfo">
+        <div class="hh-info">
           <b>{{ e.obj }}</b>
-          <span>{{ e.ts }} · 已留痕审计</span>
+          <span>{{ e.ts }}</span>
         </div>
       </div>
-      <div v-if="!exports.length" class="empty2">暂无导出记录</div>
+      <div v-if="!exports.length" class="hh-empty">暂无导出记录</div>
     </el-drawer>
 
     <!-- 预览抽屉 -->
@@ -132,14 +133,14 @@
         <el-table :data="pv.rows" size="small" border>
           <el-table-column v-for="(c, i) in pv.cols" :key="i" :label="c" :prop="c" />
         </el-table>
-        <div class="pvsrc">来源：{{ pv.title }} · 切片 {{ pv.rows.length }} 行</div>
+        <div class="pvsrc">来源：{{ pv.title }} · {{ pv.rows.length }} 行</div>
       </div>
       <div v-else class="pvtext">{{ pv.text }}</div>
     </el-drawer>
 
     <!-- 文档预览抽屉（解析后切片） -->
     <el-drawer v-model="pvDoc.show" :title="pvDoc.title" size="520px">
-      <div class="pvmeta">共 {{ pvDoc.total }} 个切片{{ pvDoc.total > 80 ? '，预览前 80 片' : '' }}</div>
+      <div class="pvmeta">共 {{ pvDoc.total }} 段{{ pvDoc.total > 80 ? '，预览前 80 段' : '' }}</div>
       <div v-for="(c, i) in pvDoc.chunks" :key="i" class="pvchunk"><b>{{ i + 1 }}</b>{{ c }}</div>
     </el-drawer>
 
@@ -149,7 +150,7 @@
         <el-input v-model="testQ" placeholder="输入一个文档里确定有答案的问题" @keyup.enter="runTest" />
         <el-button type="primary" size="small" :loading="testing" @click="runTest">测试</el-button>
       </div>
-      <div class="fhint" style="margin:6px 0 10px">看返回片段是否准确；切得太碎时可对条目「重解析」。</div>
+      <div class="hh-hint" style="margin:6px 0 10px">看找回的段落是否准确；分得太碎可以「重新解析」。</div>
       <div v-for="(h, i) in testHits" :key="i" class="thit">
         <div class="th">
           <b>{{ h.doc_title }}</b>
@@ -157,27 +158,26 @@
         </div>
         <div class="tc">{{ h.content }}</div>
       </div>
-      <div v-if="tested && !testHits.length" class="empty2">未命中：确认条目未停用、问题关键词与文档一致</div>
+      <div v-if="tested && !testHits.length" class="hh-empty">没有找到相关内容：请确认这份内容没有停用，或换个说法再试</div>
     </el-drawer>
 
     <!-- 新建个人库 -->
-    <el-dialog v-model="kbDlg" title="新建个人知识库" width="440">
+    <el-dialog v-model="kbDlg" title="新建知识库" width="440" v-drop="{ exts: KB_EXTS, onDrop: fs => kbFiles = mergeFiles(kbFiles, fs) }">
       <el-form label-width="90px">
         <el-form-item label="库名"><el-input v-model="kbForm.name" maxlength="60" placeholder="如：我的项目资料库" /></el-form-item>
-        <el-form-item label="导入文件">
-          <label class="batchbox" @dragover.prevent @drop.prevent="dropFiles($event)">
-            <input type="file" multiple accept=".pdf,.docx,.txt,.md,.csv,.json,.jpg,.jpeg,.png,.bmp,.webp" hidden @change="e => { kbFiles = [...e.target.files]; e.target.value = '' }" />
-            <span v-if="!kbFiles.length">选择文件（可选，支持多选）</span>
+        <el-form-item label="添加文件">
+          <label class="batchbox" v-drop="{ exts: KB_EXTS, onDrop: fs => kbFiles = mergeFiles(kbFiles, fs) }">
+            <input type="file" multiple :accept="acceptOf(KB_EXTS)" hidden @change="e => { kbFiles = [...e.target.files]; e.target.value = '' }" />
+            <span v-if="!kbFiles.length">选择文件（可选，支持多选，也可直接拖入）</span>
             <span v-else>已选 {{ kbFiles.length }} 个文件，创建后自动入库</span>
           </label>
         </el-form-item>
-        <el-form-item label="检索模型（高级）">
+        <el-form-item label="语义检索">
           <el-select v-model="kbForm.embed_model" style="width:100%">
             <el-option value="" label="系统默认（推荐，跟随平台配置）" />
             <el-option v-for="m in embedModels" :key="m" :value="m" :label="m" />
           </el-select>
-          <div class="fhint">选具体模型＝该库切片与检索用真向量化（端点不可用时自动回退系统默认）；
-            相关性阈值按系统默认口径标定，专用向量化模型（如 bge-m3）上线前建议保持系统默认</div>
+          <div class="hh-hint">一般保持默认即可；选了专用模型，这个库会按该模型做语义检索（模型不可用时自动回退默认）</div>
         </el-form-item>
       </el-form>
       <template #footer>
@@ -188,20 +188,20 @@
 
     <!-- 共享对话框 -->
     <el-dialog v-model="shareDlg" :title="`共享「${shareKb?.name || ''}」`" width="480">
-      <div v-if="!friends.length" class="fhint" style="margin-bottom:10px">
+      <div v-if="!friends.length" class="hh-hint" style="margin-bottom:10px">
         还没有好友——先到 <router-link to="/friends">好友</router-link> 页添加，共享只对已确认的好友生效。
       </div>
-      <div class="fhint" style="margin-bottom:10px">
-        只读共享：好友可检索浏览，不能修改——点对点授权<b>即时生效、不走审批</b>（全程留痕可审计）。
-        要开放给<b>组织或全员</b>？请用库卡的「发布」，走 组长内容审 → 保密审 双审。
+      <div class="hh-hint" style="margin-bottom:10px">
+        共享后好友可以查阅，不能修改，立即生效。
+        要让<b>整个组织或全员</b>都能用，请用库卡上的「发布」。
       </div>
-      <div class="shrlist">
-        <div v-for="sh in shares" :key="sh.to_user" class="shr">
+      <div class="hh-shrlist">
+        <div v-for="sh in shares" :key="sh.to_user" class="hh-shr">
           <span>{{ sh.to_user }}</span>
           <span class="t">{{ sh.ts }}</span>
-          <el-button link size="small" type="danger" @click="unshare(sh)">撤销</el-button>
+          <el-button link size="small" type="danger" :loading="unBusy === sh.to_user" @click="unshare(sh)">撤销</el-button>
         </div>
-        <div v-if="!shares.length" class="fhint">当前未共享给任何人</div>
+        <div v-if="!shares.length" class="hh-hint">还没有共享给任何人</div>
       </div>
       <el-divider />
       <el-select v-model="shareTarget" filterable placeholder="选择好友" style="width:100%">
@@ -210,32 +210,33 @@
       </el-select>
       <template #footer>
         <el-button @click="shareDlg = false">关闭</el-button>
-        <el-button type="primary" :disabled="!shareTarget" @click="doShare">共享给对方</el-button>
+        <el-button type="primary" :disabled="!shareTarget" :loading="sharing" @click="doShare">共享给对方</el-button>
       </template>
     </el-dialog>
 
     <!-- 发布对话框（双审） -->
     <el-dialog v-model="pubDlg" :title="`发布「${pubKb?.name || ''}」`" width="480">
       <el-alert type="info" :closable="false" style="margin-bottom:12px"
-        title="双审发布：组织内需 组长内容审 + 安全保密管理员保密审 两票通过；全局公开仅保密审。" />
+        title="发布到组织：需经组长和安全保密管理员审批；全员公开：只需安全保密管理员审批。" />
       <el-radio-group v-model="pubForm.target" style="margin-bottom:12px">
         <el-radio-button value="org">发布到组织</el-radio-button>
         <el-radio-button value="global">全局公开</el-radio-button>
       </el-radio-group>
-      <el-select v-if="pubForm.target === 'org'" v-model="pubForm.org_id" placeholder="选择您所在的组织" style="width:100%">
+      <el-select v-if="pubForm.target === 'org'" v-model="pubForm.org_id" placeholder="选择你所在的组织" style="width:100%">
         <el-option v-for="t in myTeams" :key="t.id" :value="t.id" :label="`${t.name}（组长 ${t.owner}）`" />
       </el-select>
-      <div v-else class="fhint">发布后全员可见，各人仅能检索其权限内的内容。</div>
+      <div v-else class="hh-hint">发布后全员可见，各人仅能检索其权限内的内容。</div>
       <template #footer>
         <el-button @click="pubDlg = false">取消</el-button>
-        <el-button type="primary" :disabled="pubForm.target === 'org' && !pubForm.org_id" @click="doPublish">提交双审</el-button>
+        <el-button type="primary" :disabled="pubForm.target === 'org' && !pubForm.org_id" :loading="publishing" @click="doPublish">提交审批</el-button>
       </template>
     </el-dialog>
 
-    <!-- 上传对话框（分类型） -->
-    <el-dialog v-model="dlg" title="添加条目到知识库" width="580">
+    <!-- 上传对话框（分类型）；整个对话框接拖放（拖到弹窗任意位置都算「文件」类型） -->
+    <el-dialog v-model="dlg" title="添加内容到知识库" width="580"
+               v-drop="{ exts: KB_EXTS, onDrop: fs => { form.kind = 'file'; form._files = mergeFiles(form._files, fs) } }">
       <el-form label-width="82px">
-        <el-form-item label="条目类型">
+        <el-form-item label="内容类型">
           <el-radio-group v-model="form.kind">
             <el-radio-button value="doc">文档</el-radio-button>
             <el-radio-button value="table">表格</el-radio-button>
@@ -248,10 +249,10 @@
             <el-option v-for="s in writableSpaces" :key="s.id" :value="s.id"
                        :label="`${s.name}${s.mine ? '（我的）' : ''}`" />
           </el-select>
-          <div class="fhint" v-if="!writableSpaces.length">暂无可写入的库（共享库为只读）</div>
+          <div class="hh-hint" v-if="!writableSpaces.length">还没有可以添加内容的知识库（好友共享的库只能查阅）</div>
         </el-form-item>
         <el-form-item v-if="form.kind !== 'file'" label="标题">
-          <el-input v-model="form.title" placeholder="条目标题" maxlength="120" show-word-limit />
+          <el-input v-model="form.title" placeholder="标题" maxlength="120" show-word-limit />
         </el-form-item>
         <el-form-item v-if="form.kind === 'link'" label="链接地址">
           <el-input v-model="form.url" placeholder="内网地址，如 http://portal.intranet/x" />
@@ -259,15 +260,19 @@
         <el-form-item v-else :label="form.kind === 'table' ? '数据 (CSV)' : form.kind === 'file' ? '文件' : '正文'">
           <div class="frow" v-if="form.kind === 'doc'">
             <input ref="fileEl" type="file" accept=".txt,.md" class="finput" @change="onFile" />
-            <span class="fhint" v-if="form._fname">已读入 {{ form._fname }}（{{ form.content.length }} 字）</span>
+            <span class="hh-hint" v-if="form._fname">已读入 {{ form._fname }}（{{ form.content.length }} 字）</span>
           </div>
           <div class="frow" v-else-if="form.kind === 'file'">
-            <label class="batchbox" @dragover.prevent @drop.prevent="dropFiles($event)">
-              <input type="file" multiple accept=".pdf,.docx,.txt,.md,.csv,.json,.jpg,.jpeg,.png,.bmp,.webp" hidden @change="e => { form._files = [...e.target.files]; e.target.value = '' }" />
-              <span v-if="!form._files?.length">选择文件（可多选：PDF / Word / 文本 / 数据）</span>
+            <label class="batchbox" v-drop="{ exts: KB_EXTS, onDrop: fs => form._files = mergeFiles(form._files, fs) }">
+              <input type="file" multiple :accept="acceptOf(KB_EXTS)" hidden @change="e => { form._files = [...e.target.files]; e.target.value = '' }" />
+              <span v-if="!form._files?.length">选择文件（可多选，也可直接拖入）</span>
               <span v-else>已选 {{ form._files.length }} 个文件，入库后自动分块检索</span>
             </label>
+            <div class="hh-hint">支持 PDF、Word（含老版 .doc）、Excel（含 .xls）、PPT（含 .ppt）、图片、网页、纯文本、zip 整包。上传时逐个先解析，读不出内容的会说明原因。</div>
           </div>
+          <el-form-item v-if="form.kind === 'file'">
+            <el-checkbox v-model="form._deep">深度解析（图片/图纸走视觉模型识别标题栏与明细表，较慢）</el-checkbox>
+          </el-form-item>
           <el-input v-if="form.kind !== 'file'" v-model="form.content" type="textarea" :rows="form.kind === 'table' ? 8 : 7"
             :placeholder="form.kind === 'table' ? '每行一条记录，逗号分隔（首行为表头）\n如：型号,完成率\nA型,87.5' : '粘贴正文，或选择文件自动读入；按空行分段自动切块'" />
         </el-form-item>
@@ -280,19 +285,24 @@
   </div>
 </template>
 <script setup>
+/** 知识库：库空间（个人/共享/组织）→ 条目（文档/表格/链接，解析切片向量化）→ 检索测试。
+ *  共享走好友点对点只读授权；发布走双审；批量导出为登记制（D52，直接下载 + 全量留痕）。 */
 import { computed, onMounted, reactive, ref } from 'vue'
 import { Document, Histogram, Link, Paperclip } from '@element-plus/icons-vue'
-import { ElMessage, ElMessageBox } from 'element-plus'
+import { ElMessage } from 'element-plus'
+import { confirmDanger } from '../ui'
 import { api, fetchT, getToken } from '../api'
+import { KB_EXTS, acceptOf, mergeFiles } from '../upload'
 import store from '../store'
 
 const KIND_CN = { doc: '文档', table: '表格', link: '链接', file: '文件' }
 const KIND_ICON = { doc: Document, table: Histogram, link: Link, file: Paperclip }
 const KT = { doc: 'info', table: 'success', link: 'warning', file: '' }
+const sharing = ref(false), unBusy = ref(''), publishing = ref(false)   // 共享 / 撤销共享 / 提交审批的进行中标志
 const PUB_ST = {
-  private: { l: '私有', t: 'info' },
-  pending_leader: { l: '待组长审', t: 'warning' },
-  pending_sec: { l: '待保密审', t: 'warning' },
+  private: { l: '仅自己', t: 'info' },
+  pending_leader: { l: '组长审批中', t: 'warning' },
+  pending_sec: { l: '保密审批中', t: 'warning' },
   published: { l: '已发布', t: 'success' },
   rejected: { l: '已驳回', t: 'danger' }
 }
@@ -307,19 +317,12 @@ async function previewDoc(row) {
     const arr = await api('/api/kb/documents/' + row.id + '/chunks')
     pvDoc.total = arr.length
     pvDoc.chunks = arr.slice(0, 80)
-  } catch (e) { ElMessage.error('读取切片失败') }
-}
-const OK_EXT = /[.](pdf|docx|txt|md|csv|json)$/i
-function dropFiles(e) {
-  const fs = [...(e.dataTransfer?.files || [])].filter(f => OK_EXT.test(f.name))
-  if (!fs.length) return ElMessage.warning('仅支持 PDF / Word / 文本 / 数据 / 图片')
-  if (kbDlg.value) kbFiles.value = fs
-  else form._files = fs
+  } catch (e) { ElMessage.error('读取内容失败') }
 }
 const cur = ref(null)
 const kind = ref('all')
 const dlg = ref(false), uping = ref(false), fileEl = ref()
-const form = ref({ kind: 'doc', kb_id: null, title: '', content: '', url: '', _fname: '', _files: [] })
+const form = ref({ kind: 'doc', kb_id: null, title: '', content: '', url: '', _fname: '', _files: [], _deep: false })
 const pv = ref({ show: false, title: '', rows: [], cols: [], text: '', cls: '' })
 // 批量导出
 const sel = ref([]), exporting = ref(false), exDlg = ref(false), exports = ref([])
@@ -343,7 +346,6 @@ const shown = computed(() => {
   const k = docFilter.value.trim()
   return k ? a.filter(d => d.title.includes(k)) : a
 })
-const canPreview = computed(() => docs.value.some(d => d.kind !== 'link'))
 const currentShared = computed(() => spaces.value.find(s => s.id === cur.value)?.shared_to_me)
 const writableSpaces = computed(() => spaces.value.filter(s => s.writable))
 const friendOpts = computed(() => {
@@ -365,8 +367,8 @@ async function load(id) {
 }
 
 function openUpload() {
-  if (!writableSpaces.value.length) { ElMessage.warning('暂无可写入的库（共享库只读）'); return }
-  form.value = { kind: 'doc', kb_id: (cur.value && writableSpaces.value.find(s => s.id === cur.value)?.id) || writableSpaces.value[0].id, title: '', content: '', url: '', _fname: '', _files: [] }
+  if (!writableSpaces.value.length) { ElMessage.warning('还没有可以添加内容的知识库（好友共享的库只能查阅）'); return }
+  form.value = { kind: 'doc', kb_id: (cur.value && writableSpaces.value.find(s => s.id === cur.value)?.id) || writableSpaces.value[0].id, title: '', content: '', url: '', _fname: '', _files: [], _deep: false }
   dlg.value = true
 }
 
@@ -377,8 +379,24 @@ function openNewKb() {
   kbDlg.value = true
 }
 
+/** 整页拖放：把文件带进「添加内容」对话框（切到「文件」类型）；没有可写库时 openUpload 自己会提示 */
+function dropToUpload(files) {
+  openUpload()
+  if (dlg.value) { form.value.kind = 'file'; form.value._files = files }
+}
+
+/** 入库结果提示：失败的逐个说原因；zip 包里被跳过的成员（非文档）单独说一声；向量化降级照旧明示 */
+function reportResults(results) {
+  const bad = (results || []).filter(x => !x.ok && !x.skipped)
+  if (bad.length) ElMessage.warning(bad.map(x => `${x.filename}：${x.error}`).join('；'))
+  const skipped = (results || []).filter(x => x.skipped)
+  if (skipped.length) ElMessage.info(skipped.map(x => x.error).join('；'))
+  const fell = (results || []).filter(x => x.ok && x.warn)
+  if (fell.length) ElMessage.warning(fell.map(x => `${x.filename}：${x.warn}`).join('；'))
+}
+
 async function doNewKb() {
-  if (!kbForm.value.name.trim()) return ElMessage.warning('请填库名')
+  if (!kbForm.value.name.trim()) return ElMessage.warning('请填写知识库名称')
   kbBusy.value = true
   try {
     const r = await api('/api/kb/spaces', { method: 'POST', body: { name: kbForm.value.name.trim(), embed_model: kbForm.value.embed_model || '' } })
@@ -387,29 +405,29 @@ async function doNewKb() {
       const b = await batchUpload(r.id, kbFiles.value)
       extra = `，已导入 ${b.count}/${kbFiles.value.length} 个文件`
     }
-    ElMessage.success(`个人库「${r.name}」已创建${extra}`)
+    ElMessage.success(`知识库「${r.name}」已创建${extra}`)
     kbDlg.value = false
     await loadAll(); cur.value = r.id; await load(r.id)
   } catch (e) { ElMessage.error(String(e.message || e)) } finally { kbBusy.value = false }
 }
 
 async function delKb(s) {
+  if (!(await confirmDanger(`删除知识库「${s.name}」？里面的全部内容和已共享出去的授权会一起删除，不能恢复。`, '删除知识库', '删除'))) return
   try {
-    await ElMessageBox.confirm(`删除个人库「${s.name}」及其全部条目与共享授权？不可恢复。`, '删除确认', { type: 'warning' })
     await api('/api/kb/spaces/' + s.id, { method: 'DELETE' })
-    ElMessage.success('已删除（写审计）')
+    ElMessage.success('已删除')
     await loadAll()
-  } catch (e) { if (e !== 'cancel') ElMessage.error(String(e.message || e)) }
+  } catch (e) { ElMessage.error(String(e.message || e)) }
 }
 
-/** 撤回发布：已发布库要改内容（增删条目）必须先撤回、改完重新走双审 */
+/** 撤回发布：已发布库要改内容（增删内容）必须先撤回、改完重新提交审批 */
 async function unpub(s) {
+  if (!(await confirmDanger(`撤回「${s.name}」的发布？其他人将立即看不到它，修改后需要重新提交审批。`, '撤回发布', '撤回'))) return
   try {
-    await ElMessageBox.confirm(`撤回「${s.name}」的发布？组织/全局成员将立即不可见，修改后需重新双审。`, '撤回发布', { type: 'warning' })
     await api(`/api/kb/spaces/${s.id}/unpublish`, { method: 'POST' })
-    ElMessage.success('已撤回发布，库转回私有（写审计）')
+    ElMessage.success('已撤回发布，现在只有你自己能看到')
     await loadAll()
-  } catch (e) { if (e !== 'cancel') ElMessage.error(String(e.message || e)) }
+  } catch (e) { ElMessage.error(String(e.message || e)) }
 }
 
 /** 当前选中库可维护（本人私有库，或经团队编辑授权）时显示条目管理操作 */
@@ -419,40 +437,46 @@ const canManage = computed(() => {
 })
 
 async function toggleDoc(row) {
+  row._tg = true
   try {
     await api(`/api/kb/documents/${row.id}/toggle`, { method: 'POST', body: { enabled: !row.enabled } })
-    ElMessage.success(row.enabled ? '已停用（退出检索，条目保留可审计）' : '已启用（恢复检索）')
+    ElMessage.success(row.enabled ? '已停用，不再参与检索' : '已启用')
     await load(cur.value)
-  } catch (e) { ElMessage.error(String(e.message || e)) }
+  } catch (e) { ElMessage.error(String(e.message || e)) } finally { row._tg = false }
 }
 
 async function toword(row) {
-  const r = await fetchT('/api/kb/documents/' + row.id + '/toword', {
-    method: 'POST', headers: { Authorization: 'Bearer ' + getToken() } })
-  if (!r.ok) { ElMessage.error('转换失败（需库管理权限）'); return }
-  const blob = await r.blob()
-  const a = document.createElement('a')
-  a.href = URL.createObjectURL(blob)
-  a.download = (row.title || '文档').slice(0, 40) + '.docx'
-  a.click(); URL.revokeObjectURL(a.href)
-  ElMessage.success('已生成 Word（文本版，版式不还原）')
+  row._tw = true
+  try {
+    const r = await fetchT('/api/kb/documents/' + row.id + '/toword', {
+      method: 'POST', headers: { Authorization: 'Bearer ' + getToken() } })
+    if (!r.ok) { ElMessage.error('转换失败：只有知识库的管理者才能转 Word'); return }
+    const blob = await r.blob()
+    const a = document.createElement('a')
+    a.href = URL.createObjectURL(blob)
+    a.download = (row.title || '文档').slice(0, 40) + '.docx'
+    a.click()
+    setTimeout(() => URL.revokeObjectURL(a.href), 60_000)   // revoke 延迟（D70 陷阱第 4 处补漏）
+    ElMessage.success('已生成 Word')
+  } catch (e) { ElMessage.error(String(e.message || e)) } finally { row._tw = false }
 }
 
 async function reparse(row) {
+  row._rp = true
   try {
     const r = await api(`/api/kb/documents/${row.id}/reparse`, { method: 'POST' })
-    ElMessage.success(`已重解析：${r.chunks} 个切片（v${r.version}）`)
+    ElMessage.success(`已重新解析：${r.chunks} 段`)
     await load(cur.value)
-  } catch (e) { ElMessage.error(String(e.message || e)) }
+  } catch (e) { ElMessage.error(String(e.message || e)) } finally { row._rp = false }
 }
 
 async function delDoc(row) {
+  if (!(await confirmDanger(`删除「${row.title}」？`, '删除内容', '删除'))) return
   try {
-    await ElMessageBox.confirm(`删除条目「${row.title}」？`, '删除确认', { type: 'warning' })
     await api('/api/kb/documents/' + row.id, { method: 'DELETE' })
-    ElMessage.success('已删除（写审计）')
+    ElMessage.success('已删除')
     await load(cur.value)
-  } catch (e) { if (e !== 'cancel') ElMessage.error(String(e.message || e)) }
+  } catch (e) { ElMessage.error(String(e.message || e)) }
 }
 
 async function openShare(s) {
@@ -466,20 +490,23 @@ async function openShare(s) {
 }
 
 async function doShare() {
+  if (sharing.value) return
+  sharing.value = true
   try {
     await api(`/api/kb/spaces/${shareKb.value.id}/share`, { method: 'POST', body: { username: shareTarget.value } })
-    ElMessage.success(`已共享给 ${shareTarget.value}（只读 · 好友密级过滤仍生效）`)
+    ElMessage.success(`已共享给 ${shareTarget.value}`)
     shares.value = await api(`/api/kb/spaces/${shareKb.value.id}/shares`)
     shareTarget.value = ''
-  } catch (e) { ElMessage.error(String(e.message || e)) }
+  } catch (e) { ElMessage.error(String(e.message || e)) } finally { sharing.value = false }
 }
 
 async function unshare(sh) {
+  unBusy.value = sh.to_user
   try {
     await api(`/api/kb/spaces/${shareKb.value.id}/share/${sh.to_user}`, { method: 'DELETE' })
     ElMessage.success(`已撤销对 ${sh.to_user} 的共享`)
     shares.value = await api(`/api/kb/spaces/${shareKb.value.id}/shares`)
-  } catch (e) { ElMessage.error(String(e.message || e)) }
+  } catch (e) { ElMessage.error(String(e.message || e)) } finally { unBusy.value = '' }
 }
 
 async function openPublish(s) {
@@ -491,16 +518,18 @@ async function openPublish(s) {
 }
 
 async function doPublish() {
+  if (publishing.value) return
+  publishing.value = true
   try {
     const r = await api(`/api/kb/spaces/${pubKb.value.id}/publish`, {
       method: 'POST', body: { target: pubForm.value.target, org_id: pubForm.value.org_id || 0 }
     })
     ElMessage.success(r.status === 'pending_sec'
-      ? '已提交保密审（安全保密管理员审批）'
-      : '已提交双审：先组长内容审，通过后进入保密审')
+      ? '已提交，等待安全保密管理员审批'
+      : '已提交，等待组长和安全保密管理员审批')
     pubDlg.value = false
     await loadAll()
-  } catch (e) { ElMessage.error(String(e.message || e)) }
+  } catch (e) { ElMessage.error(String(e.message || e)) } finally { publishing.value = false }
 }
 
 function onFile(e) {
@@ -533,20 +562,32 @@ async function preview(row) {
   }
 }
 
-/** 批量文件入库：pdf/docx/txt/md/csv/json，逐文件返回结果 */
-async function batchUpload(kbId, files) {
+/** 批量文件入库：格式清单见 upload.js（镜像后端）。先解析后入库——后端逐文件返回
+ *  ok/error（读不出内容的说明原因），zip 包里非文档成员记为 skipped；
+ * deep=图片走 VL 深度解析，图多时后端转异步任务（D109），此处轮询进度至完成 */
+async function batchUpload(kbId, files, deep = false) {
   const fd = new FormData()
   fd.append('kb_id', kbId)
+  if (deep) fd.append('deep', 'true')
   for (const f of files) fd.append('files', f)
   const res = await fetchT('/api/kb/documents/batch', {
     method: 'POST',
     headers: { Authorization: 'Bearer ' + getToken() },
     body: fd
   }, 300_000)
-  const r = await res.json().catch(() => ({}))
+  let r = await res.json().catch(() => ({}))
   if (!res.ok) throw new Error(r.detail || '批量入库失败')
-  const bad = (r.results || []).filter(x => !x.ok)
-  if (bad.length) ElMessage.warning(bad.map(x => `${x.filename}：${x.error}`).join('；'))
+  if (r.async && r.job_id) {           // D109 异步深度入库：轮询到完成
+    while (true) {
+      await new Promise(ok => setTimeout(ok, 5000))
+      const pr = await api(`/api/kb/ingest/${r.job_id}`)
+      if (pr.status === 'done') {
+        reportResults(pr.results)
+        return { count: pr.total - pr.failed, total: pr.total, results: pr.results, asyncDone: true }
+      }
+    }
+  }
+  reportResults(r.results)
   return r
 }
 
@@ -556,8 +597,11 @@ async function doUpload() {
     if (!f._files?.length) return ElMessage.warning('请选择要入库的文件')
     uping.value = true
     try {
-      const r = await batchUpload(f.kb_id, f._files)
-      ElMessage.success(`已入库 ${r.count} 个文件（自动分块，可检索）`)
+      const r = await batchUpload(f.kb_id, f._files, !!f._deep)
+      // 没全部入库的不报成功：说清几成几败，具体原因由 reportResults 逐个提示
+      const miss = Math.max(0, f._files.length - (r.count || 0))
+      ;(miss > 0 ? ElMessage.warning : ElMessage.success)(
+        `已入库 ${r.count} 个文件` + (miss > 0 ? `，${miss} 个未能入库（原因见提示）` : '（自动分块，可检索）'))
       dlg.value = false
       await load(f.kb_id)
     } catch (e) { ElMessage.error(String(e.message || e)) } finally { uping.value = false }
@@ -573,7 +617,7 @@ async function doUpload() {
       body.content = `文件：${f.meta_filename}\n\n${f.content}`
     }
     const r = await api('/api/kb/documents', { method: 'POST', body })
-    ElMessage.success(`已入库：${r.title}（${KIND_CN[r.kind]} · ${r.chunks} 个切片，已进入检索）`)
+    ElMessage.success(`已添加：${r.title}（${KIND_CN[r.kind]} · ${r.chunks} 段，已进入检索）`)
     dlg.value = false
     load(f.kb_id)
   } catch (e) {
@@ -592,7 +636,7 @@ async function doExport() {
     })
     if (res.status === 200) {
       blobSave(await res.blob(), 'hanhai-export.zip')   // 登记制：直接下载，全量留痕
-      ElMessage.success('已导出（登记制 · 已写审计）')
+      ElMessage.success('已导出')
     } else {
       const r = await res.json().catch(() => ({}))
       ElMessage.error(String(r.detail || res.status))
@@ -605,7 +649,8 @@ function blobSave(blob, name) {
   a.href = URL.createObjectURL(blob)
   a.download = name
   a.click()
-  URL.revokeObjectURL(a.href)
+  // revoke 延迟：同步回收会把异步启动的下载掐掉（内嵌 webview 尤甚）
+  setTimeout(() => URL.revokeObjectURL(a.href), 60_000)
 }
 
 async function openExports() {
@@ -628,17 +673,14 @@ async function runTest() {
 onMounted(loadAll)
 </script>
 <style scoped>
-.ph { font-size: 18px; font-weight: 600; margin-bottom: 16px; overflow: hidden; }
-.sub { font-size: 12px; color: var(--hh-text3); font-weight: 400; margin-left: 10px; }
 .spaces { display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap: 12px; margin-bottom: 14px; }
 .sp { background: var(--hh-surface); border: 1px solid var(--hh-border); border-radius: 9px; padding: 13px 14px; cursor: pointer; }
 .sp:hover { border-color: var(--hh-primary); }
 .sp.on { border-color: var(--hh-primary); box-shadow: 0 0 0 3px rgba(var(--hh-primary-rgb),.08); }
 .nm { font-size: 13.5px; font-weight: 600; display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
-.mt { font-size: 11px; color: var(--hh-text3); margin-top: 3px; display: flex; align-items: center; }
+.mt { font-size: 11px; color: var(--hh-text3); margin-top: 3px; display: flex; align-items: center; flex-wrap: wrap; gap: 4px; }
 .spops { margin-top: 8px; border-top: 1px dashed var(--hh-border); padding-top: 6px; display: flex; gap: 2px; }
 .ronly { font-size: 11px; color: var(--hh-text3); }
-.panel { background: var(--hh-surface); border: 1px solid var(--hh-border); border-radius: 9px; padding: 16px 18px; }
 .phd { display: flex; align-items: center; justify-content: space-between; margin-bottom: 12px; flex-wrap: wrap; gap: 8px; }
 .phd h3 { font-size: 14px; font-weight: 600; }
 .kt { margin-right: 8px; color: var(--hh-text3); flex: none; }
@@ -652,7 +694,6 @@ onMounted(loadAll)
 .ttitle { font-size: 13px; color: var(--hh-text); }
 .lurl { margin-left: 8px; font-size: 11px; color: var(--hh-primary); border: 1px solid var(--hh-border); border-radius: 5px; padding: 1px 6px; }
 .kmeta { font-size: 12px; color: var(--hh-text3); word-break: break-all; }
-.fhint { font-size: 11.5px; color: var(--hh-text3); margin-top: 4px; }
 .frow { display: flex; align-items: center; gap: 10px; margin-bottom: 8px; width: 100%; }
 .ttitle.click { cursor: pointer; }
 .ttitle.click:hover { color: var(--hh-primary); }
@@ -664,17 +705,9 @@ onMounted(loadAll)
 .finput { font-size: 12px; color: var(--hh-text2); }
 .finput::file-selector-button { border: 1px solid var(--hh-border); border-radius: 6px; background: var(--hh-surface); padding: 4px 10px; margin-right: 8px; cursor: pointer; font-size: 12px; }
 .exrow { display: flex; align-items: center; gap: 10px; }
-.exrule { font-size: 11px; color: var(--hh-text3); }
 .exitem { display: flex; align-items: center; gap: 10px; padding: 10px 4px; border-bottom: 1px solid var(--hh-border); }
 .exitem:last-of-type { border-bottom: 0; }
-.exinfo { flex: 1; min-width: 0; }
-.exinfo b { display: block; font-size: 12.5px; }
-.exinfo span { font-size: 11px; color: var(--hh-text3); }
-.empty2 { font-size: 12px; color: var(--hh-text3); text-align: center; padding: 20px 0; }
 .pvtable { padding: 0 4px; }
 .pvsrc { font-size: 11.5px; color: var(--hh-text3); margin-top: 10px; }
 .pvtext { font-size: 13px; line-height: 1.9; white-space: pre-wrap; color: var(--hh-text2); }
-.shrlist { display: grid; gap: 4px; }
-.shr { display: flex; align-items: center; gap: 10px; font-size: 13px; padding: 6px 10px; border: 1px solid var(--hh-border); border-radius: 8px; }
-.shr .t { flex: 1; font-size: 11px; color: var(--hh-text3); }
 </style>

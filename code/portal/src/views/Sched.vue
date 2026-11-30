@@ -1,8 +1,8 @@
 <template>
   <div class="sc-page">
-    <div class="ph">
-      <h2>定时任务</h2>
-      <span class="d">到点自动跑知识库问答 · 结果留痕 · 授权运行时复核</span>
+    <div class="hh-page-head hh-page-head--flex">
+      <h2>自动化</h2>
+      <span class="d">到点自动在你的知识库里检索并回答</span>
       <span style="flex:1"></span>
       <el-button type="primary" @click="openCreate"><el-icon><Plus /></el-icon>新建定时任务</el-button>
     </div>
@@ -25,7 +25,7 @@
       <el-input v-model="kw" placeholder="搜索任务名或提问内容" clearable :prefix-icon="Search" style="width:220px" />
     </div>
 
-    <div class="panel">
+    <div class="hh-card hh-card--shadow panel">
       <!-- 空状态：说明用途 + 直接给行动出口（不再是一行干瘪的 empty-text） -->
       <div v-if="!loading && !tasks.length" class="hero-empty">
         <el-icon :size="44"><AlarmClock /></el-icon>
@@ -137,7 +137,7 @@
     <!-- 运行记录 -->
     <el-drawer v-model="drawer" :title="cur ? `运行记录 · ${cur.name}` : '运行记录'" size="520px">
       <div v-loading="runsLoading" class="runs">
-        <div v-if="!runs.length && !runsLoading" class="empty">还没有运行记录（可点「立即运行」试一次）</div>
+        <div v-if="!runs.length && !runsLoading" class="hh-empty hh-empty--lg">还没有运行记录（可点「立即运行」试一次）</div>
         <div v-for="r in runs" :key="r.id" class="run" :class="{ fail: !r.ok }">
           <div class="rh">
             <el-tag v-if="r.ok" size="small" type="success">成功</el-tag>
@@ -158,8 +158,11 @@
 </template>
 
 <script setup>
+/** 定时任务：到点自动跑知识库问答（D56），运行结果留痕、失败高亮；
+ *  概览统计 + 状态筛选；授权在运行时复核（权限变化不会放过越权内容）。 */
 import { computed, onMounted, reactive, ref } from 'vue'
-import { ElMessage, ElMessageBox } from 'element-plus'
+import { ElMessage } from 'element-plus'
+import { confirmDanger } from '../ui'
 import { AlarmClock, Plus, Search } from '@element-plus/icons-vue'
 import { api } from '../api'
 
@@ -264,10 +267,9 @@ async function runNow(row) {
   finally { row._run = false }
 }
 async function del(row) {
-  try {
-    await ElMessageBox.confirm(`删除任务「${row.name}」及其全部运行记录？`, '删除确认', { type: 'warning' })
+  try { if (!(await confirmDanger(`删除任务「${row.name}」及其全部运行记录？`, '删除确认', '删除'))) return
     await api(`/api/sched/${row.id}`, { method: 'DELETE' })
-    ElMessage.success('已删除（写审计）')
+    ElMessage.success('已删除')
     await load()
   } catch (e) { if (e !== 'cancel') ElMessage.error(String(e.message || e)) }
 }
@@ -284,14 +286,11 @@ onMounted(() => { load(); loadKbs() })
 
 <style scoped>
 .sc-page { max-width: 1080px; }
-.ph { display: flex; align-items: baseline; gap: 12px; margin-bottom: 16px; }
-.ph h2 { font-family: var(--hh-serif); font-size: 19px; font-weight: 600; color: var(--hh-ink); }
-.ph .d { font-size: 12.5px; color: var(--hh-text3); }
 /* 概览统计（D56） */
 .stats { display: grid; grid-template-columns: repeat(4, minmax(120px, 1fr)); gap: 12px; margin-bottom: 12px; }
 .stat { background: var(--hh-surface); border: 1px solid var(--hh-border); border-radius: 10px;
   padding: 10px 16px; display: flex; align-items: baseline; gap: 8px; }
-.stat b { font-size: 20px; font-variant-numeric: tabular-nums; color: var(--hh-ink); }
+.stat b { font-size: 20px; color: var(--hh-ink); }
 .stat span { font-size: 11.5px; color: var(--hh-text3); }
 .stat.bad b { color: #d92d20; }
 /* 筛选 + 搜索 */
@@ -303,12 +302,11 @@ onMounted(() => { load(); loadKbs() })
 .tabs button.on { background: var(--hh-primary-tint); color: var(--hh-primary); font-weight: 600; }
 .tabs button.on i { color: var(--hh-primary); }
 /* 空状态（D56）：说明 + 行动出口 */
-.hero-empty { text-align: center; padding: 46px 0 40px; color: var(--hh-text3); }
+.hero-empty { text-align: center; padding: 46px 0 40px; color: var(--hh-text3); }  /* D78 回居中（用户反馈） */
 .hero-empty .el-icon { color: var(--hh-primary); opacity: .8; }
 .hero-empty h3 { font-family: var(--hh-serif); font-size: 15.5px; font-weight: 600; color: var(--hh-ink); margin: 10px 0 6px; }
 .hero-empty p { font-size: 12.5px; line-height: 1.9; margin-bottom: 14px; }
-.panel { background: var(--hh-surface); border: 1px solid var(--hh-border); border-radius: 9px;
-  box-shadow: var(--hh-shadow-sm); padding: 6px 6px 2px; }
+.panel { padding: 6px 6px 2px; }
 .tn { display: flex; align-items: center; gap: 7px; }
 .tn b { font-size: 13px; color: var(--hh-ink); }
 .dot { width: 7px; height: 7px; border-radius: 999px; background: var(--hh-text3); flex: none; opacity: .5; }
@@ -317,11 +315,11 @@ onMounted(() => { load(); loadKbs() })
 .tr { font-size: 11.5px; color: var(--hh-text3); margin-top: 2px; }
 .lt { font-size: 12px; color: var(--hh-text3); }
 .ml4 { margin-left: 4px; }
-.nx { font-size: 12.5px; font-variant-numeric: tabular-nums; color: var(--hh-text); }
+.nx { font-size: 12.5px; color: var(--hh-text); }
 .la { font-size: 12px; color: var(--hh-text2); cursor: pointer; display: -webkit-box;
   -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
 .la:hover { color: var(--hh-primary); }
-.rc { font-size: 12.5px; font-variant-numeric: tabular-nums; color: var(--hh-text); }
+.rc { font-size: 12.5px; color: var(--hh-text); }
 .rcs { font-size: 10.5px; color: var(--hh-text3); margin-left: 4px; }
 .optag { float: right; font-size: 10.5px; color: var(--hh-text3); }
 /* 规则实时预览 */
@@ -333,12 +331,11 @@ onMounted(() => { load(); loadKbs() })
 .run { border: 1px solid var(--hh-border); border-radius: 10px; padding: 10px 12px; background: var(--hh-surface); }
 .run.fail { border-left: 3px solid var(--el-color-danger, #d92d20); }
 .rh { display: flex; align-items: center; gap: 8px; margin-bottom: 6px; }
-.ts { font-size: 11.5px; color: var(--hh-text3); font-variant-numeric: tabular-nums; }
+.ts { font-size: 11.5px; color: var(--hh-text3); }
 .ans { font-family: inherit; font-size: 12.5px; line-height: 1.75; white-space: pre-wrap; word-break: break-word;
   color: var(--hh-text); background: var(--hh-raised); border-radius: 8px; padding: 9px 11px; }
 .err { font-size: 12.5px; color: var(--el-color-danger, #d92d20); }
 .cites { margin-top: 8px; display: grid; gap: 4px; }
 .cite { font-size: 11.5px; color: var(--hh-text2); border-left: 2px solid var(--hh-primary);
   padding: 2px 8px; background: var(--hh-primary-tint); border-radius: 0 6px 6px 0; }
-.empty { text-align: center; color: var(--hh-text3); font-size: 12.5px; padding: 30px 0; }
 </style>

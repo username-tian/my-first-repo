@@ -1,0 +1,5 @@
+# 开发 / CI 专用依赖——不进交付包（运行时清单是 requirements.txt）。
+# 本机：pip install -r requirements-dev.txt   然后在 code/server 下 `ruff check hanhai_server`、
+# 在 code/tests 下 `python -m pytest unit`。两个工具都不被业务代码 import。
+ruff>=0.6
+pytest>=8

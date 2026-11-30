@@ -5,6 +5,54 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
     <title>瀚海明微</title>
+    <script>
+      // D85 浏览器兼容闸门：平台对话流依赖 fetch + ReadableStream 流式读取 +
+      // AbortController（停止生成）+ CSS 自定义属性（设计令牌体系），Chrome 64+ /
+      // Edge 79+ / Firefox 60+ 原生支持。更老的内核（含 360/QQ「兼容模式」的 IE 内核）
+      // 无法 polyfill，此处给出确定性降级提示，避免白屏无解。
+      // D86 修复：降级页改用纯 DOM API 构建——此前用 innerHTML 大字符串，字面量里的
+      // 结束标签序列会被 Vite 的 head/body 注入正则匹配，构建产物被入口 script 撕裂
+      // （语法错乱 + 源码碎片直接渲染），现代内核也中招。
+      (function () {
+        var ok = window.fetch && window.AbortController &&
+                 window.ReadableStream && window.CSS &&
+                 CSS.supports && CSS.supports('--hh-primary', 'red');
+        if (ok) return;
+        var d = document;
+        d.title = '瀚海明微 · 浏览器版本过低';
+        var st = d.createElement('style');
+        st.textContent = 'body{font-family:system-ui,sans-serif;background:#f6f3ec;' +
+          'color:#2b2620;display:flex;align-items:center;justify-content:center;' +
+          'height:100vh;margin:0}.gate{max-width:560px;padding:40px;background:#fff;' +
+          'border:1px solid #ddd;border-radius:12px;line-height:1.9}' +
+          '.gate h2{margin:0 0 12px}.gate ul{margin:0;padding-left:22px}';
+        d.head.appendChild(st);
+        while (d.body.firstChild) d.body.removeChild(d.body.firstChild);
+        var box = d.createElement('div');
+        box.className = 'gate';
+        var h2 = d.createElement('h2');
+        h2.textContent = '当前浏览器版本过低，无法使用瀚海明微';
+        var p1 = d.createElement('p');
+        p1.textContent = '平台需要较新的浏览器内核（对话流式输出与界面主题依赖现代 Web 标准）。';
+        var p2 = d.createElement('p');
+        var b = d.createElement('b');
+        b.textContent = '请换用以下任一浏览器：';
+        p2.appendChild(b);
+        var ul = d.createElement('ul');
+        ['Chrome 64 及以上', 'Edge 79 及以上（Windows 10/11 自带）',
+         'Firefox 60 及以上', '360 / QQ 浏览器请切到「极速模式」（地址栏右侧 e 字图标）']
+          .forEach(function (t) {
+            var li = d.createElement('li');
+            li.textContent = t;
+            ul.appendChild(li);
+          });
+        box.appendChild(h2);
+        box.appendChild(p1);
+        box.appendChild(p2);
+        box.appendChild(ul);
+        d.body.appendChild(box);
+      })();
+    </script>
   </head>
   <body>
     <div id="app"></div>

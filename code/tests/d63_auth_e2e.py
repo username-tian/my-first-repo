@@ -5,6 +5,7 @@
 连接失败/502 → 12s 重试（其他 agent 可能重启服务）；只读调用 audit 查询接口。"""
 import json
 import sqlite3
+from _db import db_conn as _db_db_conn  # D80 双库路由
 import sys
 import time
 import urllib.error
@@ -15,7 +16,8 @@ try:
 except Exception:
     pass
 
-BASE = "http://127.0.0.1:8000"
+import os
+BASE = os.environ.get("BASE", "http://127.0.0.1:8000")     # D129：环境变量化，可指向隔离实例
 DB = r"E:\hanhai\code\server\hanhai.db"
 OK, FAIL = [], []
 PWD_DEMO = "hanhai123"
@@ -69,7 +71,7 @@ def login(u, p=PWD_DEMO):
 
 
 def db_exec(sql, args=(), fetch=False):
-    conn = sqlite3.connect(DB, timeout=20)
+    conn = _db_db_conn()
     try:
         cur = conn.execute(sql, args)
         rows = cur.fetchall() if fetch else None
@@ -147,7 +149,16 @@ def main():
 
     # ========== C. login 审计入链（D57：qianjin 只读查询） ==========
     tq = login("qianjin")
-    st, logs = call("GET", "/api/audit/logs?username=zhang&action=login&limit=5", t=tq)
+    # D83：login 审计改后台异步落链（并发风暴解堵）——此处轮询 ≤3s 等落链，
+    # 验收含义不变（必须入链且带 ip/kicked），只是允许异步窗口
+    st, logs = 0, []
+    for _ in range(6):
+        st, logs = call("GET", "/api/audit/logs?username=zhang&action=login&limit=5", t=tq)
+        if st == 200 and isinstance(logs, list) and any(
+                isinstance(x.get("detail") or {}, dict) and "ip" in (x.get("detail") or {})
+                for x in logs):
+            break
+        time.sleep(0.5)
     row = None
     if st == 200 and isinstance(logs, list):
         for x in logs:
@@ -285,7 +296,7 @@ def main():
     check("G4 40 天未活跃登录 → 403 自动停用",
           st == 403 and "自动停用" in str(r.get("detail", "")), (st, r))
     st, _ = call("GET", "/api/me", t=tok_idle)
-    check("G5 停用后旧 token 失效（401/403）", st in (401, 403), st)
+    check("G5 停用后旧 token 失效（负向断言：必须被拒 401/403，拒绝=通过）", st in (401, 403), st)
     stat = db_exec("SELECT status FROM users WHERE username='t63auth_idle'", fetch=True)
     check("G6 账号状态 disabled", stat and stat[0][0] == "disabled", stat)
     # sec 恢复 → 可再登录
@@ -335,7 +346,7 @@ def main():
     st, _ = call("GET", "/api/account-requests", t=tz)
     check("I5 业务账号查看开户申请列表 → 403", st == 403, st)
     st, _ = call("GET", "/api/me")
-    check("I6 未登录调 API → 401", st == 401, st)
+    check("I6 未登录调 API（负向断言：401=服务端正确拒绝=通过）", st == 401, st)
 
     # ========== 清理 ==========
     tsec = login("zhaomin")

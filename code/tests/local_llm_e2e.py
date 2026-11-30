@@ -2,12 +2,13 @@
 """本地真模型（llama.cpp Qwen2.5-1.5B）全功能实测：逐项计时 + 通过判定。"""
 import io
 import json
+import os
 import time
 import urllib.error
 import urllib.request
 import zipfile
 
-BASE = "http://127.0.0.1:8000"
+BASE = os.environ.get("BASE", "http://127.0.0.1:8000")     # D129：环境变量化，可指向隔离实例
 LLM = "http://127.0.0.1:8081"
 PASS = [0, 0]
 TIMES = []
@@ -27,9 +28,16 @@ def call(m, p, b=None, t=None, timeout=180, raw=False):
         return e.code, e.read().decode("utf-8", "replace")
 
 
+# D125：演示号口令可被用户随时修改（实测 zhang 改密后套件假失败）——环境变量优先
+import os as _os
+_PWD = {"zhang": _os.environ.get("PWD_ZHANG", "hanhai123"),
+        "sunlei": _os.environ.get("PWD_SUNLEI", "hanhai123"),
+        "qianjin": _os.environ.get("PWD_QIANJIN", "hanhai123")}
+
+
 def login(u):
     return json.loads(call("POST", "/api/auth/login",
-                           {"username": u, "password": "hanhai123"})[1])["token"]
+                           {"username": u, "password": _PWD.get(u, "hanhai123")})[1])["token"]
 
 
 def check(name, cond, extra=""):
@@ -85,8 +93,9 @@ check("A4 多轮续聊", st2 == 200 and "650" in a2, a2[:150])
 TIMES.append(("多轮第2轮", dt2))
 print("    A4 %.1fs：%s" % (dt2, a2[:110].replace("\n", " ")))
 
-# A5 技能挂接（公文起草）
-st, dt, ans, _, _ = chat(tz, {"query": "起草一条关于冬季供暖标准的通知，50字以内",
+# A5 技能挂接（公文起草）——2026-11-14 改用库内有依据的题目：4B 对「库内未规定」
+# 的内容会诚实占位（原「冬季供暖」题库里无条款，模型正确拒答导致断言过时）
+st, dt, ans, _, _ = chat(tz, {"query": "起草一条关于差旅住宿标准的通知，50字以内",
                               "kb_ids": [1], "skill": "doc_draft"})
 check("A5 技能挂接（公文起草）", st == 200 and len(ans) > 20, ans[:120])
 TIMES.append(("技能·公文起草", dt))
@@ -187,9 +196,52 @@ if ct_ok:
 st, r = call("POST", "/api/llm/test", None, t=ts)
 r = json.loads(r)
 check("D1 测试连通（空密钥端点）", st == 200 and r.get("ok"), r)
+# 2026-11-26：失败时原因不得是空白（连接被拒 / 读超时的 str(e) 是空串，界面此前只显示「失败：」）。
+# 红的时候看 msg：指向平台「统一端点」配置——11-26 实测配的是 10.101.1.15:18091（本机 192.168.0.44，
+# 27B 引擎只监听 127.0.0.1:18091），地址不可达
+check("D1a 测试连通失败时带原因（不得空白）",
+      st == 200 and (r.get("ok") or (r.get("msg") or "").strip()), r)
+# D69 严谨性：测试连接必须真实调用且严格判定——401/404 不得显示"正常"
+st, r = call("POST", "/api/llm/test_model",
+             {"base_url": "http://127.0.0.1:8081/v1", "model": "qwen3-4b",
+              "type": "chat", "api_key_env": ""}, t=ts)
+r = json.loads(r)
+check("D1b 真实调用判可用（本地 chat 2xx → ok）",
+      st == 200 and r.get("ok") and r.get("level") == "ok", r)
+st, r = call("POST", "/api/llm/test_model",
+             {"base_url": "http://127.0.0.1:8081/v1", "model": "no-such-model",
+              "type": "chat", "api_key_env": ""}, t=ts)
+r_loc = json.loads(r)
+# llama-server 不校验模型名（本地恒 200）——记录事实，负向断言放到会校验的 GLM 端点
+print("    NOTE llama.cpp 对任意模型名返回 200（不校验 model 字段），本地测不出 404")
+st, r = call("POST", "/api/llm/test_model",
+             {"base_url": "https://open.bigmodel.cn/api/coding/paas/v4",
+              "model": "no-such-glm-model", "type": "chat",
+              "api_key_env": "ZHIPU_CODING_API_KEY"}, t=ts)
+r = json.loads(r)
+check("D1c 模型名错误 → 明确失败（404 不得算通；离线环境连接失败同判不通过）",
+      st == 200 and not r.get("ok")
+      and any(k in r.get("msg", "") for k in ("404", "模型不存在", "连接失败", "超时", "离线基线")), r)
+st, r = call("POST", "/api/llm/test_model",
+             {"base_url": "https://open.bigmodel.cn/api/coding/paas/v4",
+              "model": "glm-5.3-flash", "type": "chat",
+              "api_key_env": "EVAL_NO_SUCH_KEY"}, t=ts)      # 合规但未配置的密钥变量名
+r = json.loads(r)
+check("D1d 密钥无效 → 明确失败（401 不得算通；离线环境连接失败同判不通过）",
+      st == 200 and not r.get("ok")
+      and any(k in r.get("msg", "") for k in ("密钥无效", "连接失败", "超时", "离线基线")), r)
+# 2026-11-26（生产必改集③）：密钥变量名有白名单——指向平台配置变量的名字（HANHAI_ 前缀）直接拒绝，
+# 防止借「测试连接」把签名密钥 / 库口令随请求头发出去。旧夹具用的正是 HANHAI_NO_SUCH_KEY，改测拒绝
+st, r = call("POST", "/api/llm/test_model",
+             {"base_url": "https://open.bigmodel.cn/api/coding/paas/v4",
+              "model": "glm-5.3-flash", "type": "chat",
+              "api_key_env": "HANHAI_NO_SUCH_KEY"}, t=ts)
+r = json.loads(r)
+check("D1e 密钥变量名指向平台配置变量 → 拒绝（不发出请求）",
+      st == 200 and not r.get("ok") and "密钥环境变量名非法" in r.get("msg", ""), r)
 st, r = call("GET", "/api/llm/models?type=chat", t=tz)
 r = json.loads(r)
-check("D2 模型选择器 live", r.get("live") and "qwen2.5-1.5b" in r["models"], r)
+check("D2 模型选择器 live", r.get("live") and "qwen3-4b" in r["models"], r)
 ta = login("qianjin")
 st, logs = call("GET", "/api/audit/logs?limit=30", t=ta)
 logs = json.loads(logs)

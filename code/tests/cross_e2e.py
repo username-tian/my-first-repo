@@ -5,7 +5,8 @@ import time
 import urllib.request
 import urllib.error
 
-BASE = "http://127.0.0.1:8000"
+import os
+BASE = os.environ.get("BASE", "http://127.0.0.1:8000")     # D129：环境变量化，可指向隔离实例
 RESULTS = []
 
 
@@ -28,10 +29,13 @@ def call(m, p, b=None, t=None, raw=False):
 
 
 def sse(t, body):
+    # 2026-11-26：超时 60 → 240 秒。默认档现在是登记为强档的本地 4B，带 16 个工具的首轮提示词冷预填
+    # 就要一分多钟（实测预填约 44 token/秒），60 秒会在「授权-检索联动」第一问上读超时崩溃——
+    # 崩在授权做到一半，下一次运行就带着上次的授权状态去跑「未授权时」断言（见下方清理）
     req = urllib.request.Request(BASE + "/api/chat/stream", method="POST")
     req.add_header("Content-Type", "application/json")
     req.add_header("Authorization", "Bearer " + t)
-    with urllib.request.urlopen(req, json.dumps(body).encode(), timeout=60) as r:
+    with urllib.request.urlopen(req, json.dumps(body).encode(), timeout=240) as r:
         data = r.read().decode()
     evs = []
     for blk in data.split("\n\n"):
@@ -62,11 +66,25 @@ taud = login("qianjin")[1]
 tz = login("zhang")[1]
 tw = login("wang")[1]
 
-# 幂等清理：上次运行可能遗留的测试用户与关系
+# 幂等清理：上次运行可能遗留的测试用户与关系。
+# 2026-11-26 修订：先删遗留的「交叉验证组」再删用户——上次运行若崩在 E 段做到一半，xtest1 是这个组的
+# 归属人且带着科研课题库的使用权，删用户会被拒，这一轮就带着「已授权」状态去跑「未授权时检索不到」
+# （实测假红一次）。删除结果要核对，没删干净就停，不带着脏状态往下跑。
+for _t in call("GET", "/api/org/teams", t=tsec)[1] or []:
+    if _t.get("name") == "交叉验证组":
+        call("DELETE", f"/api/org/teams/{_t['id']}", None, tsec)
+_bad = {}
 for _u in ("xtest1", "xtest2", "xlei", "xroleu"):
-    call("DELETE", f"/api/admin/users/{_u}", None, tsec)
-import sqlite3 as _sq
-_c = _sq.connect(r"E:\hanhai\code\server\hanhai.db", timeout=10)
+    _st, _r = call("DELETE", f"/api/admin/users/{_u}", None, tsec)
+    if _st not in (200, 404):
+        _bad[_u] = (_st, _r)
+if _bad:
+    raise SystemExit(f"清理失败，停止运行（避免带着上次的授权状态跑断言）：{_bad}")
+from _db import db_conn as _db_db_conn  # D80 双库路由
+# 2026-11-25 修订：此前写死连仓库里早已停用的 SQLite 文件（E:\hanhai\code\server\hanhai.db），
+# D80 换 PostgreSQL 后这段清理一直打在旧库上、没清到运行库。改走 _db.db_conn()：
+# 运行库是什么就连什么（PG / SQLite / 隔离实例的临时库）
+_c = _db_db_conn()
 _c.execute("DELETE FROM friendships WHERE requester LIKE 'xtest%' OR addressee LIKE 'xtest%' OR requester LIKE 'xlei%' OR addressee LIKE 'xlei%'")
 _c.execute("DELETE FROM account_requests WHERE username IN ('xlei','xtest1','xtest2')")
 _c.execute("DELETE FROM chunks WHERE doc_id IN (SELECT id FROM documents WHERE kb_id IN (SELECT id FROM kb_spaces WHERE name IN ('交叉测试库','发布验证库')))")
@@ -94,29 +112,7 @@ check("B", "转文档（新档）", st == 200 and art.get("id"), (st, art))
 time.sleep(4)
 st, b = call("GET", f"/api/jobs/{art['id']}/artifact", t=tx, raw=True)
 check("B", "下载新档 docx", st == 200 and b[:2] == b"PK", (st, b[:8]))
-# 修订文档：造一个 docx 附件（multipart）
-boundary = "----hb"
-docx_bytes = open(r"E:\hanhai\code\tests\_probe.docx", "rb").read() if False else None
-# 生成最小 docx（python-docx 可用）
-from docx import Document as Dx
-import io
-dx = Dx()
-dx.add_paragraph("测试修订原文档")
-bio = io.BytesIO()
-dx.save(bio)
-body = (f"--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"rev.docx\"\r\n"
-        f"Content-Type: application/vnd.openxmlformats-officedocument.wordprocessingml.document\r\n\r\n"
-        ).encode() + bio.getvalue() + f"\r\n--{boundary}--\r\n".encode()
-req = urllib.request.Request(BASE + "/api/files", data=body, method="POST")
-req.add_header("Content-Type", f"multipart/form-data; boundary={boundary}")
-req.add_header("Authorization", "Bearer " + tx)
-with urllib.request.urlopen(req, timeout=30) as r:
-    fup = json.loads(r.read())
-st, art2 = call("POST", "/api/chat/todoc", {"msg_id": mid, "file_id": fup["id"]}, tx)
-check("B", "修订文档（docx 批注副本）", st == 200, (st, art2))
-time.sleep(4)
-st, b2 = call("GET", f"/api/jobs/{art2['id']}/artifact", t=tx, raw=True)
-check("B", "下载修订副本", st == 200 and b2[:2] == b"PK", st)
+# 修订文档（file_id 批注副本）随 D79 标注模块下线：该链路断言移除（2026-11-16）
 
 # ============ E. 团队授权 → 检索可见性联动 ============
 section("E 授权-检索联动")
@@ -132,7 +128,7 @@ for t in call("GET", "/api/org/teams", t=tsec)[1]:
         call("DELETE", f"/api/org/teams/{t['id']}", None, tsec)
 st, tm = call("POST", "/api/org/teams", {"name": "交叉验证组", "owner": "xtest1"}, tsec)
 check("E", "sec 建组（归属人=新用户）", st == 200, (st, tm))
-twang = login("wang")[1]
+twang = tw   # D57 同账号单点互斥：此处再登录会把 63 行的 tw 顶掉，导致 I 段用 tw 查审批 401
 kbs = call("GET", "/api/kb/spaces", t=twang)[1]   # 科研课题库仅试验评审组可见，用 wang 视角取
 ky = next(k for k in kbs if k["name"] == "科研课题库")
 st, _ = call("POST", "/api/org/kb-grants", {"kb_id": ky["id"], "team_id": tm["id"], "can_edit": False}, tsec)
@@ -228,7 +224,9 @@ check("I", "保密审通过", st == 200, st)
 evs, _ = sse(tw, {"query": "外场验证需在十一月完成什么", "kb_ids": [kb2["id"]]})
 ch = next(e for e in evs if e["type"] == "citations")
 check("I", "组长发布后检索命中", len(ch["records"]) >= 1, ch)
-nt = call("GET", "/api/notifications", t=tz)[1]
+# D118 起 GET /api/notifications 返回 {unread, items}（原为裸 list）——双形态容错
+nt_raw = call("GET", "/api/notifications", t=tz)[1]
+nt = nt_raw if isinstance(nt_raw, list) else nt_raw.get("items", [])
 check("I", "申请人收到发布通过通知", any("发布" in n["title"] for n in nt), [n["title"] for n in nt])
 call("DELETE", f"/api/kb/spaces/{kb2['id']}", None, tz)
 
@@ -244,7 +242,14 @@ st, r = call("POST", f"/api/account-requests/{rq['id']}/verdict",
              {"approve": True, "role": "user", "password": "xl123456"}, tsec)
 check("J", "审批开通建号", st == 200, (st, r))
 st, _, u = login("xlei", "xl123456")
-check("J", "新号可登录且菜单正确", st == 200 and set(u["menus"]) >= {"dash", "chat", "kb", "assistant", "friends", "approval"}, u)
+# D104 修订：菜单断言从硬编码（曾含 approval）改为与角色权限页配置一致——
+# approval 等属可配置项，硬编码把配置当契约（配置漂移即假失败）；验收含义
+# 不降级：登录返回必须精确等于「dash 恒有 + matrix 中 user 勾选项」。
+# D129 修订：业务预设角色另有恒有菜单 org / appearance / sched（保存矩阵不再丢它们，
+# 不进矩阵、不可关）——期望集加上这三项，仍然精确相等
+_mx = call("GET", "/api/roleperm/matrix", t=tsec)[1]
+_expect = {"dash", "org", "appearance", "sched"} | {r["menu"] for r in _mx["rows"] if r["cells"].get("user")}
+check("J", "新号可登录且菜单正确", st == 200 and set(u["menus"]) == _expect, (u["menus"], sorted(_expect)))
 st, _ = call("POST", f"/api/account-requests/{rq['id']}/verdict", {"approve": True, "role": "user", "password": "xl123456"}, tsec)
 check("J", "重复审批被拒（404）", st == 404, st)
 
@@ -285,7 +290,7 @@ for u in ("xtest1", "xtest2", "xlei", "xroleu"):
     st, _ = call("DELETE", f"/api/admin/users/{u}", None, tsec)
     print(f"  del {u}: {st}")
 import sqlite3
-c = sqlite3.connect(r"E:\hanhai\code\server\hanhai.db", timeout=10)
+c = _db_db_conn()
 c.execute("DELETE FROM friendships WHERE requester LIKE 'xtest%' OR addressee LIKE 'xtest%'")
 c.execute("DELETE FROM account_requests WHERE username='xlei'")
 c.execute("DELETE FROM notifications WHERE username IN ('xtest1','xtest2','xlei','xroleu')")
@@ -297,3 +302,4 @@ fails = [(s, n) for s, n, ok in RESULTS if not ok]
 print(f"共 {len(RESULTS)} 项，通过 {len(RESULTS) - len(fails)}，失败 {len(fails)}")
 for s, n in fails:
     print(f"  FAIL [{s}] {n}")
+raise SystemExit(1 if fails else 0)     # D129：有失败项即非零退出（此前恒为 0，按退出码统计会漏）

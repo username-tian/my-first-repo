@@ -3,13 +3,15 @@
 ② 会话与账号策略（并发上限挤旧+顶替即失效、不活跃自动停用+sec 恢复、sec 配置接口与越权）；
 ③ 真向量库端到端（embed_model 配置 → 入库真向量化 → 检索维度对齐命中；端点不可用回退伪向量不报错）。
 直接跑在 dev 后端 127.0.0.1:8000（需 llama-server 8081 在线才有真向量路径）。"""
+import os
 import json
 import sqlite3
+from _db import db_conn as _db_db_conn  # D80 双库路由
 import time
 import urllib.error
 import urllib.request
 
-BASE = "http://127.0.0.1:8000"
+BASE = os.environ.get("BASE", "http://127.0.0.1:8000")     # D129：环境变量化，可指向隔离实例
 DB = r"E:\hanhai\code\server\hanhai.db"
 OK, FAIL = [], []
 
@@ -78,7 +80,7 @@ def main():
           0 <= (u.get("api_ratio") or 0) <= 1 and (u.get("calls_today") or 0) > 0, u)
     check("U4 按模型分布非空且只含合法字段",
           bool(u.get("by_model")) and all(set(r) == {"name", "v", "p", "c"} for r in u["by_model"][:1]), u.get("by_model"))
-    conn = sqlite3.connect(DB)
+    conn = _db_db_conn()
     row = conn.execute("SELECT source, total_tokens FROM usage_logs ORDER BY id DESC LIMIT 1").fetchone()
     check("U5 usage_logs 落库（source=api/est，total>0）",
           row is not None and row[0] in ("api", "est") and row[1] > 0, row)
@@ -113,7 +115,7 @@ def main():
     tt = login("t_idle47", "hanhai1234")
     check("S9 临时账号可登录", bool(tt))
     call("POST", "/api/session/policy", {"max_sessions": 3, "inactive_days": 30}, t=tsec)
-    conn = sqlite3.connect(DB)
+    conn = _db_db_conn()
     conn.execute("UPDATE users SET last_active = ? WHERE username = 't_idle47'",
                  (int((time.time() - 40 * 86400) * 1000),))
     conn.commit(); conn.close()
@@ -121,7 +123,7 @@ def main():
     check("S10 连续40天未活跃 → 登录 403 自动停用", st == 403 and "自动停用" in str(r.get("detail", "")), (st, r))
     st, _ = call("GET", "/api/chat/history", t=tt)
     check("S11 旧 token 同步失效（401/403）", st in (401, 403), st)
-    conn = sqlite3.connect(DB)
+    conn = _db_db_conn()
     stat = conn.execute("SELECT status FROM users WHERE username='t_idle47'").fetchone()[0]
     conn.close()
     check("S12 账号状态已停用（disabled）", stat == "disabled", stat)
@@ -133,9 +135,10 @@ def main():
     call("DELETE", "/api/admin/users/t_idle47", t=tsec)
 
     # ========== V 真向量端到端（D47c） ==========
+    # 2026-11-14：embedding 端点独立为 8082（Qwen3-Embedding-0.6B）
     emb_up = False
     try:
-        rq = urllib.request.Request("http://127.0.0.1:8081/v1/embeddings",
+        rq = urllib.request.Request("http://127.0.0.1:8082/v1/embeddings",
                                     data=json.dumps({"model": "x", "input": ["probe"]}).encode(),
                                     headers={"Content-Type": "application/json"})
         with urllib.request.urlopen(rq, timeout=8) as r2:
@@ -153,7 +156,7 @@ def main():
            "第六条 通讯补贴：每人每月通讯补贴100元，随工资发放。")
 
     st, ra = call("POST", "/api/kb/spaces", {"name": "D47伪向量对照库", "embed_model": ""}, t=tz)
-    st, rb = call("POST", "/api/kb/spaces", {"name": "D47真向量对照库", "embed_model": "qwen2.5-1.5b-emb"}, t=tz)
+    st, rb = call("POST", "/api/kb/spaces", {"name": "D47真向量对照库", "embed_model": "qwen3-emb-0.6b"}, t=tz)
     ka, kb_ = ra["id"], rb["id"]
     for kid in (ka, kb_):
         call("POST", "/api/kb/documents", {"kb_id": kid, "kind": "doc", "title": "差旅与费用制度", "content": DOC}, t=tz)
@@ -165,7 +168,7 @@ def main():
     else:
         check("V2 真向量端点离线时检索空但不报错（宁缺毋错）", st == 200 and hb.get("records") == [], (st, hb))
     # 维度证据：真向量库 chunk 应为 1536 维（llama.cpp 当前模型），伪向量库 2048
-    conn = sqlite3.connect(DB)
+    conn = _db_db_conn()
     dims = {}
     for kid, tag in ((ka, "pseudo"), (kb_, "true")):
         rows = conn.execute(

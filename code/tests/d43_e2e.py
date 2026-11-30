@@ -7,7 +7,8 @@ import json
 import urllib.error
 import urllib.request
 
-BASE = "http://127.0.0.1:8000"
+import os
+BASE = os.environ.get("BASE", "http://127.0.0.1:8000")     # D129：环境变量化，可指向隔离实例
 OK, FAIL = [], []
 
 
@@ -51,7 +52,7 @@ def main():
     check("M2 sec 职能齐全：approval/org/usersec/roleperm/screen",
           {"approval", "org", "usersec", "roleperm", "screen"} <= msec, sorted(msec))
     check("M3 sec 无业务功能菜单（分保）",
-          not ({"chat", "kb", "friends", "codelab", "sched"} & msec), sorted(msec))
+          not ({"chat", "kb", "friends", "sched"} & msec), sorted(msec))   # codelab 随 D79 下线移出断言
     maud = set(qianjin.get("menus", []))
     check("M4 audit 不再挂审批中心（空页废弃入口）", "approval" not in maud, sorted(maud))
     check("M5 audit 职能收为 审计链+大屏+皮肤", maud == {"audit", "screen", "appearance"}, sorted(maud))

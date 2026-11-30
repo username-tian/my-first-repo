@@ -7,6 +7,7 @@
 import base64
 import json
 import sqlite3
+from _db import db_conn as _db_db_conn  # D80 双库路由
 import sys
 import time
 import urllib.error
@@ -17,7 +18,8 @@ try:
 except Exception:
     pass
 
-BASE = "http://127.0.0.1:8000"
+import os
+BASE = os.environ.get("BASE", "http://127.0.0.1:8000")     # D129：环境变量化，可指向隔离实例
 DB = r"E:\hanhai\code\server\hanhai.db"
 PREFIX = "D63"
 OK, FAIL, NOTE = [], [], []
@@ -89,7 +91,7 @@ def login(u, p="hanhai123"):
 
 
 def db(q, args=()):
-    conn = sqlite3.connect(DB)
+    conn = _db_db_conn()
     try:
         return conn.execute(q, args).fetchall()
     finally:
@@ -168,7 +170,7 @@ def main():
 
     emb_up = False
     try:
-        rq = urllib.request.Request("http://127.0.0.1:8081/v1/embeddings",
+        rq = urllib.request.Request("http://127.0.0.1:8082/v1/embeddings",
                                     data=json.dumps({"model": "x", "input": ["probe"]}).encode(),
                                     headers={"Content-Type": "application/json"})
         with urllib.request.urlopen(rq, timeout=8) as r2:
@@ -245,9 +247,11 @@ def main():
     check("C3 docx 切片内容含表格单元格 7321.50（直读切片）",
           st == 200 and any("7321.50" in c for c in chs), (st, chs))
     st, x1 = upload_batch(kb_pseudo, [("表格63.xlsx", b"PK\x03\x04fake")])
-    check("C4 .xlsx 不在支持列表 → 逐文件 ok=False（无 5xx）",
-          st == 200 and x1.get("count") == 0 and x1["results"][0]["ok"] is False
-          and "不支持" in x1["results"][0]["error"], (st, x1))
+    # D108 修订：xlsx 自 D97（F7）起已在支持列表——断言语义从「不支持」改为
+    # 「损坏文件优雅拒绝」（ok=False 且无 5xx，防假 zip 字节炸后端的原始验收保住）
+    check("C4 损坏 .xlsx → 逐文件 ok=False 优雅拒绝（无 5xx）",
+          st == 200 and x1.get("count") == 0 and x1["results"][0]["ok"] is False,
+          (st, x1))
     st, h = call("POST", f"/api/kb/spaces/{kb_pseudo}/test",
                  {"query": "7321.50", "top_k": 5}, user="zhang")
     check("C5 /test 用 7321.50 命中调查表文档",
@@ -305,14 +309,15 @@ def main():
           st == 200 and dims_of_space(kb_bad) == [2048]
           and st_tb == 200 and len(hb.get("records", [])) > 0, (st, dims_of_space(kb_bad), st_tb, hb))
     st, re_ = call("POST", "/api/kb/spaces",
-                   {"name": f"{PREFIX}真向量库", "embed_model": "qwen2.5-1.5b-emb"}, user="zhang")
+                   {"name": f"{PREFIX}真向量库", "embed_model": "qwen3-emb-0.6b"}, user="zhang")
     kb_true = re_.get("id") or 0
     check("E1 建真向量库 200", st == 200 and kb_true, (st, re_))
     st, r = call("POST", "/api/kb/documents",
                  {"kb_id": kb_true, "kind": "doc", "title": "差旅制度真向量版", "content": DOC_TRAVEL},
                  user="zhang")
-    check("E2 真向量库入库后 chunk 1536 维（直查 DB）",
-          dims_of_space(kb_true) == [1536], dims_of_space(kb_true))
+    # 2026-11-14：emb 模型 qwen2.5-1.5b-emb(1536 维)→qwen3-emb-0.6b(1024 维，8082 独立实例)
+    check("E2 真向量库入库后 chunk 1024 维（直查 DB）",
+          dims_of_space(kb_true) == [1024], dims_of_space(kb_true))
     if emb_up:
         st, h = call("POST", f"/api/kb/spaces/{kb_true}/test",
                      {"query": "差旅住宿标准是多少", "top_k": 5}, user="zhang")
@@ -326,7 +331,7 @@ def main():
         mixed_docs = {r_["doc_id"] for r_ in rm.get("records", [])}
         check("E5 伪+真混库同轮检索不报错且两类库均可出分",
               st == 200 and len(mixed_docs) >= 2, (st, rm.get("records", [])[:3]))
-        # kb_ids 含 id 更小的坏模型库：hint 会选中它，修复后应回退默认模型而非丢弃 1536 维切片
+        # kb_ids 含 id 更小的坏模型库：hint 会选中它，修复后应回退默认模型而非丢弃 1024 维切片
         st, rm2 = call("POST", "/api/retrieval",
                        {"query": "差旅住宿标准是多少", "top_k": 8, "kb_ids": [kb_true, kb_bad]},
                        user="zhang")

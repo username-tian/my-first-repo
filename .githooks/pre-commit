@@ -1,0 +1,22 @@
+#!/bin/sh
+# 提交前检查（D129）：静态检查 + 单元测试，任一失败即拒绝提交。
+# 启用（一次性，仓库根目录执行）：git config core.hooksPath .githooks
+# 跳过（仅限确知原因时）：git commit --no-verify
+# 只连临时 SQLite，不读 .env.pg / 密钥，不需要后端在跑。需已装 code/server/requirements-dev.txt。
+set -u
+cd "$(git rev-parse --show-toplevel)" || exit 1
+
+echo "[pre-commit] ruff ..."
+ruff check code/server/hanhai_server code/tests/unit --config code/server/ruff.toml || {
+  echo "[pre-commit] 静态检查未通过，提交已拒绝。"
+  exit 1
+}
+
+echo "[pre-commit] 单元测试 ..."
+( cd code/tests && HANHAI_ALLOW_DEV=1 HANHAI_FORCE_SQLITE=1 python -m pytest ) || {
+  echo "[pre-commit] 单元测试未通过，提交已拒绝。"
+  exit 1
+}
+
+echo "[pre-commit] 通过。"
+exit 0

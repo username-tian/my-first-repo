@@ -2,12 +2,13 @@
 """D48 专项 E2E：对话指令按场景分级——未选知识库=自由对话放开（能写的直接写），
 选库点问=严格防幻觉口径原样不动。复现口径：用户未选库起草通知被「引用为空→不知道」
 自我捆死（glm-5.3 思考段实录），根因是兜底指令把自由对话也套上「仅依据引用」。"""
+import os
 import json
 import time
 import urllib.error
 import urllib.request
 
-BASE = "http://127.0.0.1:8000"
+BASE = os.environ.get("BASE", "http://127.0.0.1:8000")     # D129：环境变量化，可指向隔离实例
 OK, FAIL = [], []
 
 

@@ -1,37 +1,51 @@
-"""代码工坊（code-interpreter v1，落地 decisions 待讨论#2）：Python 沙箱执行 + 每账号持久工作区 + AI 助手。
+"""代码工坊（code-interpreter v1）：Python/Node 沙箱执行 + 每账号持久工作区 + AI 助手。
+D79 下线，D120 应用户要求恢复——与标书工作台（D119）同款受控开关形态：
+菜单默认不配任何角色，保密管理员在「角色与权限」矩阵按角色开放。
 
-边界与治理（D16 / D35）：
-- 运行仅 Python（stdlib 环境即可跑；三方库随部署按需装）；子进程 30s 强杀，输出 64KB 截断；
-  其余语言可导入 / 编辑 / 下载 / AI 辅助，但不执行（沙箱安全边界，涉密红线）；
+边界与治理（D16 / D35 / D54 / D129）：
+- 运行 Python + Node（可插拔运行时表）；执行统一走 codesandbox（D129 隔离执行器）：环境净化
+  （不继承服务进程的密钥与配置）、内存 / 进程数 / 单文件限额、输出 64KB 截断、墙钟 30s 强杀
+  整棵进程树；Linux 装有 bubblewrap 时断网 + 系统目录只读 + 独立命名空间，否则为受限模式
+  （等级随 /run 与 /sandbox 如实返回，前端如实标注）；
+  其余语言可导入 / 编辑 / 下载 / AI 辅助，但不执行；
 - 工作区 = uploads/codelab/<账号>/，跨轮持久，支持子目录（D35：本地项目 zip 导入保留结构）；
 - 语言识别四层（D35）：后缀 → 专用文件名（Makefile/Dockerfile…）→ shebang → 内容特征打分；
   编辑器徽标与 AI 提示词均按识别结果注入，AI 回答语言自动跟随当前文件；
 - zip 导入仅收代码/文本类文件（扩展名白名单 + UTF-8/GBK 文本校验），防 zip-slip，限 500 个 / 单文件 2MB / 共 20MB；
-- 运行 / AI 调用 / 导入均写审计；路径做穿越校验（拒绝绝对路径、盘符、..），仅限工作区内。
+- 运行 / AI 调用 / 导入均写审计；路径做穿越校验（拒绝绝对路径、盘符、..），仅限工作区内；
+- D120 适配：AI 调用改走 llm_client（开发规范唯一出口，原 httpx 直调随恢复一并收编）；
+  全端点加菜单闸门（默认关，403 文案与 D87/D119 同口径）。
 """
-import asyncio
 import datetime as dt
 import io
 import os
 import sys
-import time
 import zipfile
 
-import httpx
 from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
+from fastapi.responses import FileResponse
 from pydantic import BaseModel
 
+from .. import codesandbox
 from .. import config as cfg
 from ..audit import write
 from ..auth import current_user
-from ..config import LLM_API_KEY
 from ..db import User, async_session
+from ..llm_client import build_chain, complete as llm_complete
 from ..sandbox import UPLOADS
 
 router = APIRouter(prefix="/api/codelab", tags=["codelab"])
 
-TTL = 30                 # 单次运行超时（秒）
-OUT_CAP = 64 * 1024      # 输出截断
+
+async def _menu_user(u: User = Depends(current_user)) -> User:
+    """D120 受控开关：菜单未开放即 403（与 D87 生成菜单/D119 标书同口径）。"""
+    if "codelab" not in cfg.effective_menus(u.role):
+        raise HTTPException(403, "未开通「代码工坊」菜单，请联系保密管理员在角色与权限中开放")
+    return u
+
+
+TTL = codesandbox.TTL            # 单次运行超时（秒），口径在 codesandbox
+OUT_CAP = codesandbox.OUT_CAP    # 输出 / 文件预览截断
 
 
 def _ws(username: str) -> str:
@@ -170,14 +184,20 @@ def _rt_for_path(name: str) -> dict | None:
 
 
 @router.get("/runtimes")
-async def runtimes(u: User = Depends(current_user)):
+async def runtimes(u: User = Depends(_menu_user)):
     """可用语言（前端据此显示语言选择器；探测不到运行时的语言置 ready=false 不可选）"""
     return [{"id": k, "label": v["label"], "ready": bool(v["exe"]),
              "exts": list(v["exts"])} for k, v in RUNTIMES.items()]
 
 
+@router.get("/sandbox")
+async def sandbox_status(u: User = Depends(_menu_user)):
+    """本机代码执行环境的隔离等级与限额（前端据此标注「隔离运行 / 受限运行」）。"""
+    return await codesandbox.status()
+
+
 @router.post("/run")
-async def run_code(b: RunIn, u: User = Depends(current_user)):
+async def run_code(b: RunIn, u: User = Depends(_menu_user)):
     ws = _ws(u.username)
     if b.entry:
         rp = _safe_rel(b.entry)
@@ -202,33 +222,39 @@ async def run_code(b: RunIn, u: User = Depends(current_user)):
             f.write(b.code or "")
         argv = (rt["exe"], rt["draft"])
         label = rt["draft"]
-    t0 = time.time()
-    proc = await asyncio.create_subprocess_exec(
-        *argv, cwd=ws,
-        stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
-    killed = False
+    # D129：执行走隔离执行器（环境净化 / 限额 / 杀进程树 / Linux 命名空间）。
+    # 此前直接 create_subprocess_exec：整份 os.environ 下发给用户代码（含 JWT 密钥、PG 连接串），
+    # 无资源限额，输出先全量读入内存再截断，超时只杀直接子进程。
     try:
-        out, err = await asyncio.wait_for(proc.communicate(), timeout=TTL)
-    except asyncio.TimeoutError:
-        proc.kill()
-        await proc.wait()
-        killed = True
-        out, err = b"", b""
-    elapsed = int((time.time() - t0) * 1000)
+        r = await codesandbox.run(list(argv), ws)
+    except codesandbox.SandboxUnavailable as e:
+        async with async_session() as s:
+            await write(s, u.username, "codelab_blocked", label, {"reason": str(e)[:200]})
+            await s.commit()
+        raise HTTPException(503, str(e))
+    killed, out, err = r["killed"], r["stdout"], r["stderr"]
+    stderr = err
+    if killed:
+        stderr = err or f"超时 {TTL}s 强杀（检查死循环 / 等待输入）"
+    if r["dropped"]:
+        stderr += f"\n…输出超出 {OUT_CAP // 1024}KB 上限，已截断（共丢弃 {r['dropped']} 字节）"
     async with async_session() as s:
         await write(s, u.username, "codelab_run",
-                    f"{label} {len(b.code or '')}B exit={proc.returncode} {elapsed}ms")
+                    f"{label} {len(b.code or '')}B exit={r['exit']} {r['elapsed_ms']}ms",
+                    {"level": r["level"], "killed": killed, "limits": r["limits"],
+                     "limits_error": r["limits_error"]})
         await s.commit()
-    return {"exit": proc.returncode if not killed else -1,
+    return {"exit": r["exit"] if not killed else -1,
             "killed": killed,
-            "stdout": out.decode("utf-8", "replace")[:OUT_CAP],
-            "stderr": (err.decode("utf-8", "replace")[:OUT_CAP]
-                       or (f"超时 {TTL}s 强杀（检查死循环 / 等待输入）" if killed else "")),
-            "elapsed_ms": elapsed}
+            "stdout": out,
+            "stderr": stderr,
+            "elapsed_ms": r["elapsed_ms"],
+            "level": r["level"],
+            "limits": r["limits"]}
 
 
 @router.get("/files")
-async def files(u=Depends(current_user)):
+async def files(u=Depends(_menu_user)):
     """工作区文件树（D35：递归含子目录，逐文件带自动识别语言）。"""
     ws = _ws(u.username)
     items = []
@@ -253,21 +279,19 @@ async def files(u=Depends(current_user)):
 
 
 @router.get("/file")
-async def read_file(name: str, download: int = 0, u=Depends(current_user)):
+async def read_file(name: str, download: int = 0, u=Depends(_menu_user)):
     rp = _safe_rel(name)
     p = os.path.join(_ws(u.username), *rp.split("/"))
     if not os.path.isfile(p):
         raise HTTPException(404, "文件不存在")
     if download:
+        # D129：流式返回，不把整个文件读进内存（用户代码可能生成很大的文件）
         from urllib.parse import quote
-        from fastapi.responses import Response
-        with open(p, "rb") as f:
-            data = f.read()
-        return Response(data, media_type="application/octet-stream",
-                        headers={"Content-Disposition": "attachment; filename*=UTF-8''"
-                                 + quote(rp.rsplit("/", 1)[-1])})
+        return FileResponse(p, media_type="application/octet-stream",
+                            headers={"Content-Disposition": "attachment; filename*=UTF-8''"
+                                     + quote(rp.rsplit("/", 1)[-1])})
     with open(p, "r", encoding="utf-8", errors="replace") as f:
-        return {"name": rp, "content": f.read()[:OUT_CAP], "lang": _lang_of(rp)}
+        return {"name": rp, "content": f.read(OUT_CAP), "lang": _lang_of(rp)}
 
 
 class SaveIn(BaseModel):
@@ -276,7 +300,7 @@ class SaveIn(BaseModel):
 
 
 @router.post("/save")
-async def save_file(b: SaveIn, u=Depends(current_user)):
+async def save_file(b: SaveIn, u=Depends(_menu_user)):
     """把编辑器内容保存为工作区文件（跨轮持久；支持子目录路径，防穿越，写审计）。"""
     rp = _safe_rel(b.name)
     target = os.path.join(_ws(u.username), *rp.split("/"))
@@ -289,6 +313,36 @@ async def save_file(b: SaveIn, u=Depends(current_user)):
         await write(s, u.username, "codelab_save", rp, {"bytes": len(b.content or "")})
         await s.commit()
     return {"ok": True, "name": rp, "size": len(b.content or "")}
+
+
+@router.delete("/file")
+async def delete_file(name: str, u=Depends(_menu_user)):
+    """删除工作区单个文件（D123 真实使用补全：试错/临时文件可自助清理，写审计）。"""
+    rp = _safe_rel(name)
+    target = os.path.join(_ws(u.username), *rp.split("/"))
+    if not os.path.isfile(target):
+        raise HTTPException(404, "文件不存在")
+    os.remove(target)
+    async with async_session() as s:
+        await write(s, u.username, "codelab_delete", rp)
+        await s.commit()
+    return {"ok": True, "name": rp}
+
+
+@router.delete("/project")
+async def delete_project(name: str, u=Depends(_menu_user)):
+    """删除整个项目目录（工作区一级子目录；导错的 zip 项目一键清理，写审计）。"""
+    import shutil
+    top = _safe_name(name)                      # 仅一级目录名，拒绝路径注入
+    target = os.path.join(_ws(u.username), top)
+    if not os.path.isdir(target):
+        raise HTTPException(404, "项目目录不存在")
+    n = sum(len(fs) for _, _, fs in os.walk(target))
+    shutil.rmtree(target)
+    async with async_session() as s:
+        await write(s, u.username, "codelab_delete", top, {"files": n, "dir": True})
+        await s.commit()
+    return {"ok": True, "name": top, "files": n}
 
 
 class AiIn(BaseModel):
@@ -305,7 +359,7 @@ IMP_MAX_FILES, IMP_MAX_FILE, IMP_MAX_TOTAL, IMP_MAX_DEPTH = 500, 2 * 1024 * 1024
 
 
 @router.post("/import")
-async def import_zip(file: UploadFile = File(...), u=Depends(current_user)):
+async def import_zip(file: UploadFile = File(...), u=Depends(_menu_user)):
     """导入本地代码项目 zip（D35）：保留目录结构，落至工作区子目录。
 
     只收代码/文本类（扩展名白名单 + UTF-8/GBK 文本校验，GBK 自动转 UTF-8）；
@@ -313,7 +367,8 @@ async def import_zip(file: UploadFile = File(...), u=Depends(current_user)):
     """
     if not (file.filename or "").lower().endswith(".zip"):
         raise HTTPException(400, "仅支持 .zip 包")
-    data = await file.read()
+    # D129：最多读到上限 + 1 字节即拒，不把超大请求体整个读进内存后再判断
+    data = await file.read(50 * 1024 * 1024 + 1)
     if len(data) > 50 * 1024 * 1024:
         raise HTTPException(400, "zip 包过大（>50MB）")
     try:
@@ -376,8 +431,9 @@ async def import_zip(file: UploadFile = File(...), u=Depends(current_user)):
 
 
 @router.post("/ai")
-async def ai_help(b: AiIn, u=Depends(current_user)):
-    """AI 助手：解释代码 / 修复报错 / 自由提问（按当前文件自动识别语言，可附带参考文件）。"""
+async def ai_help(b: AiIn, u=Depends(_menu_user)):
+    """AI 助手：解释代码 / 修复报错 / 自由提问（按当前文件自动识别语言，可附带参考文件）。
+    D120：LLM 调用改走 llm_client（build_chain 解析 指定模型→fallback→账号默认，含离线剔除）。"""
     lang = _lang_of(b.path, b.code or "")
     q = b.question.strip() or (f"请修复以下{lang or ''}代码的报错，给出修正后的完整代码与一句原因说明。"
                                if b.error else f"请解释以下{lang or ''}代码做了什么，并指出可改进之处。")
@@ -385,10 +441,10 @@ async def ai_help(b: AiIn, u=Depends(current_user)):
     if b.model and b.model not in _my:
         b.model = ""
     _name = b.model or cfg.user_default_model(u.username)
-    _base, _key = cfg.llm_target(_name)
-    if not _base:
+    chain = build_chain(_name, username=u.username)
+    if not chain:
         return {"live": False, "model": _name, "lang": lang,
-                "answer": "未配置推理端点（系统设置 → 推理端点），AI 助手暂不可用；代码运行不受影响。"}
+                "answer": "推理服务未接入 · 请联系系统管理员在「系统设置」配置；代码运行不受影响。"}
     where = b.path.strip() or "编辑器未命名代码"
     prompt = (f"你是内网知识平台的编程助手。当前文件：{where}"
               f"（识别语言：{lang or '未知，请按代码内容自行判断'}）。"
@@ -414,21 +470,16 @@ async def ai_help(b: AiIn, u=Depends(current_user)):
         budget -= len(head)
         if budget <= 0:
             break
-    headers = {"Authorization": f"Bearer {_key}"} if _key else {}
+    stats: dict = {}
     try:
-        async with httpx.AsyncClient(timeout=90) as cli:
-            resp = await cli.post(f"{_base}/chat/completions", headers=headers,
-                                  json={"model": _name, "stream": False,
-                                        "thinking": {"type": "disabled"},
-                                        "messages": [{"role": "user", "content": prompt}]})
-            resp.raise_for_status()
-            answer = resp.json()["choices"][0]["message"]["content"] or ""
-            from ..usage import log_usage_mixed
-            await log_usage_mixed(u.username, _name, resp.json().get("usage"),
-                                  prompt, answer, scene="codelab")
+        answer = await llm_complete([{"role": "user", "content": prompt}], chain,
+                                    temperature=0.2, stats=stats)
+        from ..usage import log_usage_mixed
+        await log_usage_mixed(u.username, stats.get("model", _name), stats.get("usage"),
+                              prompt, answer, scene="codelab")
     except Exception as e:
         return {"live": False, "model": _name, "lang": lang, "answer": f"AI 调用失败：{str(e)[:160]}"}
     async with async_session() as s:
         await write(s, u.username, "codelab_ai", q[:48])
         await s.commit()
-    return {"live": True, "model": _name, "lang": lang, "answer": answer}
+    return {"live": True, "model": stats.get("model", _name), "lang": lang, "answer": answer}

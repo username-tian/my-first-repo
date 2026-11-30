@@ -6,34 +6,29 @@
       <h1 class="brand">瀚海明微</h1>
       <div class="py">HANHAI&nbsp;MINGWEI</div>
       <div class="divline" aria-hidden="true"></div>
-      <p class="tagline">大模型智能体一体机 · 私有化AI专家</p>
-      <ul class="ledger">
-        <li><span class="k">团队授权</span><span class="v">库授权给团队 · 使用/编辑两维</span></li>
-        <li><span class="k">三员分立</span><span class="v">系统 · 保密 · 审计 · 敏感操作双人经手</span></li>
-        <li><span class="k">全程审计</span><span class="v">哈希链留痕 · 不可篡改</span></li>
-      </ul>
-      <div class="foot">内网专用 · 未接入任何外部网络</div>
+      <p class="tagline">大模型智能体一体机 · 模型 / 知识库 / 审计 全栈私有化</p>
+      <div class="foot">
+        <div class="fv">瀚海明微 AI 一体机 <span class="fver">v{{ appVersion }}</span></div>
+        <div>内网专用 · 未接入任何外部网络</div>
+        <div class="fc">© 2026 瀚海明微</div>
+      </div>
     </aside>
 
     <!-- 右：登录表单 -->
     <section class="form-side">
       <div class="login-card">
-        <h2 class="ft">登入</h2>
+        <h2 class="ft">登录</h2>
         <el-form @submit.prevent="doLogin">
-          <el-input v-model="username" placeholder="账号" size="large" style="margin-bottom:12px" />
-          <el-input v-model="password" type="password" placeholder="密码" size="large" show-password @keyup.enter="doLogin" />
-          <el-button type="primary" size="large" style="width:100%;margin-top:16px" :loading="loading" @click="doLogin">登 入</el-button>
+          <el-input v-model="username" placeholder="账号" size="large" aria-label="账号"
+                    autocomplete="username" name="username" class="fld" />
+          <el-input v-model="password" type="password" placeholder="密码" size="large" show-password
+                    aria-label="密码" autocomplete="current-password" name="password" @keyup.enter="doLogin" />
+          <el-button type="primary" size="large" class="go" :loading="loading" @click="doLogin">登 录</el-button>
         </el-form>
-        <div class="hint">
-          <div class="hint-t">演示账号 · 密码均为 hanhai123</div>
-          <div class="accts">
-            <button v-for="a in ACCTS" :key="a.u" class="acct" type="button"
-                    :class="{ cur: username === a.u }" @click="username = a.u">
-              <b>{{ a.u }}</b><span>{{ a.r }}</span>
-            </button>
-          </div>
-          <div class="apply-row">没有账号？<el-button link type="primary" size="small" @click="applyDlg = true">申请开户</el-button></div>
-        </div>
+        <!-- 演示账号卡（D110）：独立组件承载演示口令；生产构建被 hh-demo-gate 解析为空桩，
+             口令物理不进产物。dev 恒开；生产构建 HH_DEMO=1 可显式带回 -->
+        <LoginDemo v-if="demoMode" :cur="username" @pick="u => username = u" />
+        <div class="apply-row">没有账号？<el-button link type="primary" size="small" @click="applyDlg = true">申请开户</el-button></div>
       </div>
     </section>
 
@@ -59,21 +54,24 @@
   </div>
 </template>
 <script setup>
+/** 登录页：档案封皮品牌栏 + 登录表单 + 开户申请。
+ *  D110 生产化：演示账号卡走编译期常量 __HH_DEMO_MODE__（vite.config 注入，
+ *  false 时死代码消除把演示卡与口令从产物物理移除；dev 恒开，生产 HH_DEMO=1 可带回）；
+ *  版本号由 vite define 注入（来源 package.json，与 CHANGELOG 对表）。 */
 import { ref } from 'vue'
 import { ElMessage } from 'element-plus'
 import { api, fetchT, setToken } from '../api'
 import LogoMark from '../components/LogoMark.vue'
+import LoginDemo from './LoginDemo.vue'
 import store from '../store'
 
-const username = ref('zhang')
-const password = ref('hanhai123')
+const appVersion = __APP_VERSION__
+const demoMode = __HH_DEMO_MODE__
+const username = ref('')
+const password = ref('')
 const loading = ref(false)
 const applyDlg = ref(false), applying = ref(false)
 const ap = ref({ username: '', display_name: '', dept: '', reason: '' })
-const ACCTS = [
-  { u: 'zhang', r: '普通用户' }, { u: 'wang', r: '场景管理员 · 组长' },
-  { u: 'zhaomin', r: '安全保密管理员' }, { u: 'qianjin', r: '审计员' }, { u: 'sunlei', r: '系统管理员' }
-]
 
 async function doApply() {
   if (!ap.value.username.trim() || !ap.value.display_name.trim())
@@ -111,7 +109,8 @@ async function doLogin() {
 }
 </script>
 <style scoped>
-.login-wrap { min-height: 100vh; display: grid; grid-template-columns: minmax(360px, 5fr) 7fr; background: var(--hh-bg); }
+/* D89：文档级已锁死不滚（style.css），登录页自带内部滚动——小窗口下仍能看到完整登录卡 */
+.login-wrap { height: 100%; overflow-y: auto; display: grid; grid-template-columns: minmax(360px, 5fr) 7fr; background: var(--hh-bg); }
 
 /* 左栏：档案封皮 —— 纸面、衬线、台账条目 */
 .brand-side { background: var(--hh-surface); border-right: 1px solid var(--hh-border); padding: 64px 56px 40px; display: flex; flex-direction: column; }
@@ -120,29 +119,21 @@ async function doLogin() {
 .py { font-size: 11px; letter-spacing: .34em; color: var(--hh-text2); margin-top: 8px; }
 .divline { width: 190px; height: 1px; margin: 14px 0 4px; background: linear-gradient(90deg, var(--hh-border), transparent); }
 .tagline { font-size: 13px; color: var(--hh-text2); margin-top: 10px; line-height: 1.8; }
-.ledger { list-style: none; margin: 48px 0 0; padding: 0; }
-.ledger li { display: grid; grid-template-columns: 76px 1fr; gap: 14px; padding: 13px 0; border-top: 1px solid var(--hh-border); font-size: 12.5px; }
-.ledger .k { color: var(--hh-ink); font-weight: 500; }
-.ledger .v { color: var(--hh-text2); }
-.foot { margin-top: auto; padding-top: 40px; font-size: 11.5px; color: var(--hh-text3); }
+.foot { margin-top: auto; padding-top: 40px; font-size: 11.5px; color: var(--hh-text3); line-height: 1.9; }
+.foot .fv { color: var(--hh-text2); font-weight: 500; }
+.foot .fver { font-family: var(--hh-mono); font-size: 10.5px; color: var(--hh-text3); font-weight: 400; }
+.foot .fc { margin-top: 2px; }
 
 /* 右栏：表单 */
 .form-side { display: flex; align-items: center; justify-content: center; padding: 40px; }
 .login-card { width: 380px; }
 .ft { font-family: var(--hh-serif); font-size: 22px; font-weight: 500; color: var(--hh-ink); margin-bottom: 22px; }
-.hint { margin-top: 22px; }
-.hint-t { font-size: 11.5px; color: var(--hh-text3); margin-bottom: 8px; }
-.accts { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; }
-.acct { border: 1px solid var(--hh-border); background: var(--hh-surface); border-radius: 8px; padding: 7px 9px; text-align: left; cursor: pointer; display: grid; gap: 1px; min-width: 0; transition: border-color .12s ease; }
-.acct:hover { border-color: var(--hh-border-strong); }
-.acct.cur { border-color: var(--hh-primary); }
-.acct b { font-size: 12px; color: var(--hh-text); font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.acct span { font-size: 10.5px; color: var(--hh-text3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.fld { margin-bottom: 12px; }
+.go { width: 100%; margin-top: 16px; }
 .apply-row { margin-top: 12px; font-size: 12px; color: var(--hh-text3); text-align: center; }
 .apnote { font-size: 11.5px; color: var(--hh-text3); margin: 4px 0 0 76px; }
 @media (max-width: 880px) {
   .login-wrap { grid-template-columns: 1fr; }
   .brand-side { padding: 40px 32px 24px; }
-  .ledger { margin-top: 24px; }
 }
 </style>

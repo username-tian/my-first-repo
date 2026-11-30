@@ -1,5 +1,6 @@
 # -*- coding: utf-8 -*-
 """并发压测（D30）：静态 / 登录 / 检索 @200 并发 + LLM 对话 @20 并发，输出 p50/p95/错误率。"""
+import os
 import asyncio
 import json
 import time
@@ -7,7 +8,7 @@ import urllib.request
 
 import httpx
 
-BASE = "http://127.0.0.1:8000"
+BASE = os.environ.get("BASE", "http://127.0.0.1:8000")     # D129：环境变量化，可指向隔离实例
 
 
 def login_sync(u, p):

@@ -10,9 +10,9 @@ import datetime as dt
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
-from sqlalchemy import select
+from sqlalchemy import delete, select
 
-from ..auth import current_user
+from ..auth import current_user, require_menu
 from ..audit import write
 from ..db import (Approval, Chunk, Document, Friendship, KbGrant, KbShare,
                   KbSpace, Notification, Team, TeamMember, User, async_session)
@@ -65,7 +65,7 @@ class FriendReq(BaseModel):
     username: str
 
 
-@router.post("/friends/requests")
+@router.post("/friends/requests", dependencies=[Depends(require_menu("friends"))])
 async def friend_request(b: FriendReq, u=Depends(current_user)):
     target = b.username.strip()
     if target == u.username:
@@ -94,7 +94,7 @@ async def _my_pending_request(s, rid: int, me: str) -> Friendship | None:
     return f
 
 
-@router.post("/friends/requests/{rid}/accept")
+@router.post("/friends/requests/{rid}/accept", dependencies=[Depends(require_menu("friends"))])
 async def friend_accept(rid: int, u=Depends(current_user)):
     async with async_session() as s:
         f = await _my_pending_request(s, rid, u.username)
@@ -106,7 +106,7 @@ async def friend_accept(rid: int, u=Depends(current_user)):
         return {"ok": True}
 
 
-@router.post("/friends/requests/{rid}/reject")
+@router.post("/friends/requests/{rid}/reject", dependencies=[Depends(require_menu("friends"))])
 async def friend_reject(rid: int, u=Depends(current_user)):
     async with async_session() as s:
         f = await _my_pending_request(s, rid, u.username)
@@ -116,7 +116,7 @@ async def friend_reject(rid: int, u=Depends(current_user)):
         return {"ok": True}
 
 
-@router.delete("/friends/{username}")
+@router.delete("/friends/{username}", dependencies=[Depends(require_menu("friends"))])
 async def friend_remove(username: str, u=Depends(current_user)):
     """解除好友：双向撤销知识库共享授权（共享随关系终止，防残留访问）。"""
     async with async_session() as s:
@@ -190,13 +190,16 @@ async def kb_delete(kb_id: int, u=Depends(current_user)):
             raise HTTPException(404, "个人库不存在")
         if kb.pub_status.startswith("pending"):
             raise HTTPException(400, "发布审核进行中，不可删除（可先等审核完成或被驳回）")
-        docs = (await s.execute(
-            select(Document).where(Document.kb_id == kb_id))).scalars().all()
-        for d in docs:
-            for c in (await s.execute(
-                    select(Chunk).where(Chunk.doc_id == d.id))).scalars().all():
-                await s.delete(c)
-            await s.delete(d)
+        # 引用该库的定时任务先回收：sched_tasks.kb_id 有外键，不清理则提交时违例（500）
+        from .sched import purge_tasks_for_kb
+        await purge_tasks_for_kb(s, kb_id, kb.name)
+        # 条目与切片批量删除（原为逐文档、逐切片加载后逐条 DELETE：千级切片的库要跑
+        # 数千条语句并长时间占住事务）。先删切片再删条目（外键顺序）
+        await s.execute(delete(Chunk).where(Chunk.doc_id.in_(
+            select(Document.id).where(Document.kb_id == kb_id)))
+            .execution_options(synchronize_session=False))
+        await s.execute(delete(Document).where(Document.kb_id == kb_id)
+                        .execution_options(synchronize_session=False))
         for sh in (await s.execute(
                 select(KbShare).where(KbShare.kb_id == kb_id))).scalars().all():
             await s.delete(sh)

@@ -8,14 +8,16 @@ import http.client
 import json
 import os
 import re
-import sqlite3
+from _db import db_conn as _db_db_conn  # D80 双库路由
 import time
 import urllib.error
 import urllib.request
+from urllib.parse import urlsplit
 
-BASE = "http://127.0.0.1:8000"
-HOST, PORT = "127.0.0.1", 8000
-DB = r"E:\hanhai\code\server\hanhai.db"
+BASE = os.environ.get("BASE", "http://127.0.0.1:8000")     # D129：环境变量化，可指向隔离实例
+# SSE 直连的主机与端口跟随 BASE（此前写死 8000：指向隔离实例时流式请求带着隔离实例的
+# 令牌打到真实实例，全部 401——2026-11-25 实测）
+HOST, PORT = urlsplit(BASE).hostname, urlsplit(BASE).port or 80
 USER, PASS = "wang", "hanhai123"
 TMP_DOCX = os.path.join(os.path.dirname(os.path.abspath(__file__)), "d63_tmp_table.docx")
 OK, FAIL, NOTES = [], [], []
@@ -201,7 +203,7 @@ def make_docx():
 
 
 def db_q(sql, args=()):
-    conn = sqlite3.connect(DB)
+    conn = _db_db_conn()
     try:
         return conn.execute(sql, args).fetchall()
     finally:
@@ -218,7 +220,7 @@ def cleanup():
     if KB_ID and tok:
         st, _ = call("DELETE", f"/api/kb/spaces/{KB_ID}", t=tok)
         print(f"删除临时知识库 kb={KB_ID}: {st}")
-    conn = sqlite3.connect(DB)
+    conn = _db_db_conn()
     try:
         if CONVS:
             ids = ",".join(str(i) for i in set(CONVS))

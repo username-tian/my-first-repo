@@ -3,22 +3,19 @@
 - kind=skill    → 对话输入卡「技能」选择器（key 形如 db:{id}）
 - kind=assistant → 专家助手（对话场景 key 形如 agent:{id}，含人格提示词与建议问题）
 - 内置技能仍在 skills.py 静态注册表；本模块只管用户自建与流转
-- 密级不适用于提示词本身，但发布/共享全程写审计；组织发布双审与知识库一致
+- 提示词按发布 / 共享范围控制可见性，发布/共享全程写审计；组织发布双审与知识库一致
 """
-import datetime as dt
 import io
 import json
 import zipfile
 
-import httpx
 from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
 from pydantic import BaseModel
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from .. import config as cfg
-
-from ..auth import current_user, require_role
+from ..llm_client import build_chain, complete
+from ..auth import require_menu, require_role
 from ..audit import write
 from ..db import (Agent, AgentShare, Approval, Friendship, Notification,
                   Team, TeamMember, User, async_session)
@@ -59,7 +56,7 @@ def _pub_pending(a: Agent) -> bool:
 
 
 @router.get("/agents")
-async def list_agents(kind: str = "assistant", u=Depends(current_user)):
+async def list_agents(kind: str = "assistant", u=Depends(require_menu("assistant", "chat", "sysset"))):
     if kind not in KINDS:
         raise HTTPException(400, "类型非法")
     async with async_session() as s:
@@ -109,7 +106,7 @@ class DraftIn(BaseModel):
 
 
 @router.post("/agents/import")
-async def agent_import(file: UploadFile = File(...), u=Depends(current_user)):
+async def agent_import(file: UploadFile = File(...), u=Depends(require_menu("assistant"))):
     """导入 SKILL.md 技能包（D39，gap#8）：zip 内须含 SKILL.md（YAML 头 name/description + 正文提示词）。
     只解析不落库，返回草稿回填创建表单；正式创建/发布仍走既有通道（与 AI 起草同口径）。
     安全：仅收 .md（≤20 个 / 总 2MB），防 zip-slip，写审计。"""
@@ -165,15 +162,14 @@ async def agent_import(file: UploadFile = File(...), u=Depends(current_user)):
 
 
 @router.post("/agents/draft")
-async def agent_draft(b: DraftIn, u=Depends(current_user)):
+async def agent_draft(b: DraftIn, u=Depends(require_menu("assistant"))):
     """AI 起草技能（D38）：一句话需求 → {name, desc, prompt} 回填创建表单。
     只出草稿不落库；正式创建/发布仍走既有通道（发布经组长+保密管理员双审）。"""
     need = (b.desc or "").strip()[:500]
     if len(need) < 4:
         raise HTTPException(400, "请先描述想要的技能（至少 4 个字）")
-    _name = cfg.user_default_model(u.username)
-    _base, _key = cfg.llm_target(_name)
-    if not _base:
+    _chain = build_chain("", u.username)
+    if not _chain:
         return {"live": False, "name": "", "desc": "", "prompt": "",
                 "error": "未配置推理端点"}
     prompt = ("把用户需求写成一条「瀚海明微」平台的技能草稿。技能＝调用大模型时的提示词模板。"
@@ -181,18 +177,13 @@ async def agent_draft(b: DraftIn, u=Depends(current_user)):
               '"desc":"一句话用途(10-40字)","prompt":"完整提示词：第二人称（你是……），'
               '写清角色、适用场景、执行步骤、输出格式与注意事项，150-400字"}\n'
               f"用户需求：{need}")
-    headers = {"Authorization": f"Bearer {_key}"} if _key else {}
+    _stats: dict = {}
     try:
-        async with httpx.AsyncClient(timeout=90) as cli:
-            resp = await cli.post(f"{_base}/chat/completions", headers=headers,
-                                  json={"model": _name, "stream": False, "max_tokens": 900,
-                                        "thinking": {"type": "disabled"},
-                                        "messages": [{"role": "user", "content": prompt}]})
-            resp.raise_for_status()
-            raw = (resp.json()["choices"][0]["message"]["content"] or "").strip()
-            from ..usage import log_usage_mixed
-            await log_usage_mixed(u.username, _name, resp.json().get("usage"),
-                                  prompt, raw, scene="draft")
+        raw = await complete([{"role": "user", "content": prompt}], _chain,
+                             max_tokens=900, stats=_stats)
+        from ..usage import log_usage_mixed
+        await log_usage_mixed(u.username, _stats.get("model", ""),
+                              _stats.get("usage"), prompt, raw, scene="draft")
     except Exception as e:
         return {"live": False, "name": "", "desc": "", "prompt": "", "error": str(e)[:120]}
     txt = raw.strip().strip("`")
@@ -214,7 +205,7 @@ async def agent_draft(b: DraftIn, u=Depends(current_user)):
 
 
 @router.post("/agents")
-async def agent_create(b: AgentIn, u=Depends(current_user)):
+async def agent_create(b: AgentIn, u=Depends(require_menu("assistant", "sysset"))):
     name, desc, prompt, chips = _validate(b)
     if b.as_global and u.role != "sys":
         raise HTTPException(403, "仅系统管理员可上架全局技能")
@@ -263,7 +254,7 @@ class AgentPatch(BaseModel):
 
 
 @router.post("/agents/{aid}/update")
-async def agent_update(aid: int, b: AgentPatch, u=Depends(current_user)):
+async def agent_update(aid: int, b: AgentPatch, u=Depends(require_menu("assistant"))):
     name, desc, prompt, chips = _validate(AgentIn(kind="assistant", name=b.name,
                                                   desc=b.desc, prompt=b.prompt, chips=b.chips))
     async with async_session() as s:
@@ -286,7 +277,7 @@ async def agent_update(aid: int, b: AgentPatch, u=Depends(current_user)):
 
 
 @router.delete("/agents/{aid}")
-async def agent_delete(aid: int, u=Depends(current_user)):
+async def agent_delete(aid: int, u=Depends(require_menu("assistant"))):
     async with async_session() as s:
         a = await s.get(Agent, aid)
         if not a or a.owner != u.username:
@@ -315,7 +306,7 @@ async def _my_agent(s, aid: int, me: str) -> Agent:
 
 
 @router.get("/agents/{aid}/shares")
-async def share_list(aid: int, u=Depends(current_user)):
+async def share_list(aid: int, u=Depends(require_menu("assistant"))):
     async with async_session() as s:
         await _my_agent(s, aid, u.username)
         rows = (await s.execute(
@@ -324,7 +315,7 @@ async def share_list(aid: int, u=Depends(current_user)):
 
 
 @router.post("/agents/{aid}/share")
-async def share_add(aid: int, b: ShareIn, u=Depends(current_user)):
+async def share_add(aid: int, b: ShareIn, u=Depends(require_menu("assistant"))):
     async with async_session() as s:
         a = await _my_agent(s, aid, u.username)
         target = b.username.strip()
@@ -347,7 +338,7 @@ async def share_add(aid: int, b: ShareIn, u=Depends(current_user)):
 
 
 @router.delete("/agents/{aid}/share/{username}")
-async def share_del(aid: int, username: str, u=Depends(current_user)):
+async def share_del(aid: int, username: str, u=Depends(require_menu("assistant"))):
     async with async_session() as s:
         a = await _my_agent(s, aid, u.username)
         sh = (await s.execute(
@@ -368,7 +359,7 @@ class PublishIn(BaseModel):
 
 
 @router.post("/agents/{aid}/publish")
-async def agent_publish(aid: int, b: PublishIn, u=Depends(current_user)):
+async def agent_publish(aid: int, b: PublishIn, u=Depends(require_menu("assistant"))):
     if b.target not in ("org", "global"):
         raise HTTPException(400, "发布目标非法")
     async with async_session() as s:

@@ -4,11 +4,12 @@ A 授权矩阵：主体×资源×动作，含越权直连高危单元格
 B 负向 API：字段约束与拒绝路径（ANT-## 编号）
 C RAG 检索质量：相关度分离度与越权召回
 每条断言保留证据状态（PASS/FAIL + 实际响应），遵循"未执行不得记通过"。"""
+import os
 import json
 import urllib.error
 import urllib.request
 
-BASE = "http://127.0.0.1:8000"
+BASE = os.environ.get("BASE", "http://127.0.0.1:8000")     # D129：环境变量化，可指向隔离实例
 PASS = [0, 0]
 
 

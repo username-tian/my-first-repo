@@ -1,0 +1,20 @@
+# Ruff 配置（D129）。用法：在 code/server 下 `ruff check hanhai_server`（CI 与提交前钩子同此命令）。
+#
+# 只开「能抓真 bug」的规则族，不做全量格式化改造：
+#   E9  语法错误
+#   F   未用导入/变量、未定义名、重复字典键、f-string 错误（首轮就在存量里抓到 1 处未定义名、
+#       1 处重复键、8 处未用导入/变量）
+#   E7  比较与语句写法（== None / == True、lambda 赋值、易混变量名 l/I/O）
+#
+# 暂不开（有意为之，不是漏配）：
+#   I     导入排序——存量约 70 处纯风格差异，等专项轮再统一；
+#   E501  行宽——公文版式常量与提示词长串多；
+#   E402  模块级导入不在文件头——main / admin 有意把个别导入放在路由之后。
+line-length = 120
+target-version = "py311"
+
+[lint]
+select = ["E9", "F", "E7"]
+
+[lint.per-file-ignores]
+# 工具插件包靠 import 副作用注册，__init__ 已用 __all__ 显式导出，无需额外豁免

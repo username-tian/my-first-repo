@@ -1,0 +1,510 @@
+# -*- coding: utf-8 -*-
+"""文本处理共享模块（D73，遵 docs/开发规范.md import 规则：routers 之间禁止互
+import 私有函数）。文件文本提取 / 段落切块 / 中文 BM25 分词——自 routers/kb.py
+私有函数（_extract_text/_split_chunks/_bm25_tokens）转正迁出，chat/sandbox/bid
+统一从这里引用；kb.py 内部经别名过渡（下次动 kb 时顺手转正调用点）。
+
+文件提取是「先解析后定论」（2026-11-25 上传改造）：所有上传入口（知识库入库、对话
+附件、标书/科研原件、agent 文件工具）都走 extract_text_detail——
+- 先看文件头认真实类型，扩展名只作提示：.doc 改名 .docx、网页存成 .doc、WPS/Office
+  老格式都按真实内容解析（老格式读取器在 formats 包，零依赖）；
+- 读不出内容时给「原因」（可直接展示给用户），绝不把二进制当文本乱读进知识库；
+- 扫描件 / 纯图片稿（Word、PDF、PPT 里每页是一张图、没有文字层）：自动把内嵌图片逐张
+  做文字识别接在文字层后面（ocr.layer_text，2026-11-26）——此前只报「可能只有图片」。
+提取结果按文件缓存在进程内（D134）：上传时解析过一次的附件，对话里不再重复解析。"""
+import json
+import os
+import re
+import threading
+import zipfile
+from collections import OrderedDict
+
+from . import formats as _fmt
+from . import ocr as _ocr
+
+# 提取结果缓存（extract_text_detail）：键 = (绝对路径, 大小, 修改时间纳秒)，值 = (文本, 原因)。
+# 上传件不可变（每次上传新文件名），所以键里没有内容哈希；调用方自己改写文件时修改时间会变。
+_extract_lock = threading.Lock()        # 提取放线程池并发跑，字典操作加锁
+_extract_cache: "OrderedDict[tuple, tuple[str, str]]" = OrderedDict()
+_EXTRACT_CACHE_MAX = 48                 # 条数封顶（单条最长也就几十 KB 文本）
+
+# 可提取文本的扩展名——路由白名单与前端选择框的单一来源（portal/src/upload.js 镜像本表，
+# tests/upload_formats_e2e.py 校验两端一致）。改这里必须同步前端并跑该套件。
+TEXT_EXTS = (".rtf", ".htm", ".html", ".txt", ".md", ".csv", ".tsv", ".json", ".xml", ".log")
+DOC_EXTS = (".pdf", ".doc", ".docx", ".xls", ".xlsx", ".xlsm", ".ppt", ".pptx", ".odt", ".ods", ".odp")
+IMAGE_EXTS = (".jpg", ".jpeg", ".png", ".bmp", ".webp", ".tif", ".tiff")
+MAIL_CAD_EXTS = (".eml", ".dxf")
+KB_EXTS = DOC_EXTS + TEXT_EXTS + IMAGE_EXTS + MAIL_CAD_EXTS + (".zip",)   # 知识库入库；顺序即选择框里的顺序
+ATTACH_EXTS = DOC_EXTS + TEXT_EXTS + IMAGE_EXTS + MAIL_CAD_EXTS            # 对话/标书/科研附件（不收压缩包）
+TENDER_EXTS = (".pdf", ".doc", ".docx", ".odt", ".xls", ".xlsx", ".ods", ".ppt", ".pptx", ".odp", ".rtf", ".txt", ".md")  # 标书/科研上传框
+# 明知不支持但常见的类型：拒绝时给出能照做的提示（键=小写扩展名）
+UNSUPPORTED_HINTS = {
+    ".wps": "WPS 专用格式读不了，请用 WPS「另存为」.doc 或 .docx 后再传",
+    ".et": "WPS 专用格式读不了，请用 WPS「另存为」.xlsx 或 .xls 后再传",
+    ".dps": "WPS 专用格式读不了，请用 WPS「另存为」.pptx 或 .ppt 后再传",
+    ".rar": "压缩包只支持 .zip，请解压后上传，或重新压缩成 .zip",
+    ".7z": "压缩包只支持 .zip，请解压后上传，或重新压缩成 .zip",
+    ".tar": "压缩包只支持 .zip，请解压后上传，或重新压缩成 .zip",
+    ".gz": "压缩包只支持 .zip，请解压后上传，或重新压缩成 .zip",
+    ".ofd": "OFD 版式文件暂不支持，请转成 PDF 后上传",
+    ".xlsb": "Excel 二进制工作簿暂不支持，请在 Excel 里「另存为」.xlsx 后再传",
+    ".docm": "带宏的 Word 文档暂不支持，请「另存为」.docx 后再传",
+    ".pptm": "带宏的演示文稿暂不支持，请「另存为」.pptx 后再传",
+    ".vsd": "Visio 图纸暂不支持，请导出成 PDF 或 PNG 后上传",
+    ".one": "OneNote 笔记暂不支持，请导出成 PDF 后上传",
+    ".msg": "Outlook 邮件暂不支持，请另存为 .eml 后上传",
+    ".pages": "苹果 iWork 文稿暂不支持，请导出成 PDF 或 .docx 后上传",
+    ".key": "苹果 iWork 文稿暂不支持，请导出成 PDF 或 .pptx 后上传",
+    ".numbers": "苹果 iWork 表格暂不支持，请导出成 PDF 或 .xlsx 后上传",
+}
+_KIND_LABEL = ("PDF / Word / Excel / PPT / 图片 / 网页 / 纯文本 / 邮件 / 图纸")
+
+
+def unsupported_reason(name: str, zip_ok: bool = False) -> str:
+    """白名单之外的文件被拒时给用户看的原因：常见类型给可照做的提示，其余给清单。"""
+    ext = os.path.splitext(name)[1].lower()
+    hint = UNSUPPORTED_HINTS.get(ext)
+    if hint:
+        return f"不支持的文件类型（{ext}）：{hint}"
+    kinds = _KIND_LABEL + (" / zip" if zip_ok else "")
+    return f"不支持的文件类型{ext or '（无扩展名）'}，可上传：{kinds}"
+
+
+def _md_table(header: list, rows: list, group: int = 40) -> list[str]:
+    """行组化 markdown 表（F7，D97）：每 group 行重复表头并空行分组——配合
+    split_chunks 的空行切段，得到「表头随行走」的行组切片：大表检索能命中行、
+    query_data 能按行组拼回全表。"""
+    n = max(1, len(header))
+    header = list(header) + [""] * (n - len(header))
+    out = []
+    for i in range(0, len(rows), group):
+        out.append("| " + " | ".join(header) + " |")
+        out.append("|" + " --- |" * n)
+        for r in rows[i:i + group]:
+            r = (list(r) + [""] * n)[:n]
+            out.append("| " + " | ".join(str(c).replace("|", "\\|")[:120] for c in r) + " |")
+        out.append("")
+    return out
+
+
+def _sheets_to_md(sheets: list) -> str:
+    """[(sheet 名, 行列表)] → markdown 文本；2001 行/表封顶（防爆内存，更大表先拆分上传）。"""
+    parts = []
+    for name, rows in sheets:
+        rows = [[("" if c is None else str(c)).strip() for c in r] for r in rows]
+        rows = [r for r in rows if any(r)]
+        if not rows:
+            continue
+        parts.append(f"## {name}")
+        parts += _md_table(rows[0], rows[1:2001])
+    return "\n".join(parts)
+
+
+def decode_text(data: bytes) -> str:
+    """文本解码：BOM 优先（UTF-8 / UTF-16）；无 BOM 的 UTF-16 按零字节分布判断；
+    再 UTF-8 严格，回落 GBK（Windows 记事本中文默认）。"""
+    if data.startswith(b"\xef\xbb\xbf"):
+        return data[3:].decode("utf-8", "replace")
+    if data[:2] in (b"\xff\xfe", b"\xfe\xff"):
+        return data.decode("utf-16", "replace")
+    sample = data[:4096]
+    odd = sample[1::2].count(0)
+    even = sample[0::2].count(0)
+    if odd > 16 and odd > 8 * max(1, even):
+        return data.decode("utf-16-le", "replace")
+    if even > 16 and even > 8 * max(1, odd):
+        return data.decode("utf-16-be", "replace")
+    try:
+        return data.decode("utf-8")
+    except UnicodeDecodeError:
+        return data.decode("gbk", errors="ignore")
+
+
+_HTMLISH = re.compile(rb"<(table|tr|td|th|br|p|div|span|body|html|meta)\b", re.I)
+
+
+def _plain_text(data: bytes, ext: str) -> str:
+    """兜底的文本直读。非文本扩展名但内容像网页的（业务系统「导出 Excel」常是网页表格
+    存成 .xls）按网页解析；二进制内容拒绝，不乱读。"""
+    if ext not in TEXT_EXTS and _HTMLISH.search(data[:8192]):
+        return _fmt.html_text(data)
+    text = decode_text(data)
+    sample = text[:8192]
+    ctl = sum(1 for c in sample if ord(c) < 32 and c not in "\t\n\r\f\x1b")
+    if "\x00" in sample or (sample and ctl / len(sample) > 0.05):
+        raise _fmt.FormatError("文件是二进制内容，不是可读文本：请确认文件没有损坏，或换用导出的原始格式上传")
+    return text
+
+
+def _ole_text(data: bytes) -> str:
+    """OLE 复合文档（Word/Excel/PowerPoint 97-2003）：按流名分流到 formats 的读取器。"""
+    ole = _fmt.CompoundFile(data)
+    kind = _fmt.ole_kind(ole)
+    if kind == "doc":
+        return _fmt.doc_text(ole)
+    if kind == "xls":
+        return _sheets_to_md(_fmt.xls_sheets(ole))
+    if kind == "ppt":
+        return _fmt.ppt_text(ole)
+    raise _fmt.FormatError("无法识别的老版 Office 文档（可能是 WPS 专用格式、Visio、Word 6.0 等少见类型）："
+                           "请用办公软件打开后另存为 .docx / .xlsx / .pptx 或 PDF 再上传")
+
+
+def _odf_text(zf: zipfile.ZipFile, kind: str) -> str:
+    """ODF（.odt/.ods/.odp）排版成与 docx/xlsx/pptx 路径同口径的文本。"""
+    blocks = _fmt.odf_blocks(zf, kind)
+    if kind == "ods":
+        return _sheets_to_md([(b[1], b[2]) for b in blocks])
+    if kind == "odp":
+        return "\n\n".join(f"【第{i}页】\n" + "\n".join(paras) + (f"\n（备注）{notes}" if notes else "")
+                           for i, (_k, paras, notes) in enumerate(blocks, 1) if paras or notes)
+    out = []
+    for b in blocks:
+        if b[0] == "p":
+            out.append(b[1])
+        elif b[0] == "table":            # 文字稿里的表格：一行一条，单元格竖线分隔
+            out += [" | ".join(row).rstrip(" |") for row in b[1]]
+    return "\n".join(out)
+
+
+def _by_extension(path: str, low: str, data: bytes) -> str:
+    """按扩展名取文本（文件头已经排除了 OLE / zip / RTF / 网页类容器）。失败抛异常，
+    由 extract_text_detail 统一转成原因。"""
+    ext = os.path.splitext(low)[1]
+    if low.endswith((".jpg", ".jpeg", ".png", ".bmp", ".webp")):
+        return _ocr.file_text(path)
+    if low.endswith((".tif", ".tiff")):
+        # D108：多页 tif（工程扫描图常见）——Pillow 逐页转 png 走 OCR
+        import os as _os
+        import tempfile as _tf
+        from PIL import Image
+        out = []
+        with Image.open(path) as im:
+            for i in range(getattr(im, "n_frames", 1)):
+                im.seek(i)
+                with _tf.NamedTemporaryFile(delete=False, suffix=".png") as t:
+                    im.save(t, format="PNG")
+                try:
+                    page_txt = _ocr.file_text(t.name)
+                finally:
+                    _os.unlink(t.name)
+                if page_txt.strip():
+                    out.append(f"【第{i + 1}页】\n{page_txt}")
+        return "\n\n".join(out)
+    if low.endswith(".pptx"):
+        # D108：演示文稿——每页文本框/表格/备注
+        from pptx import Presentation
+        prs = Presentation(path)
+        out = []
+        for i, slide in enumerate(prs.slides, 1):
+            parts = []
+            for shp in slide.shapes:
+                if shp.has_text_frame:
+                    t = shp.text_frame.text.strip()
+                    if t:
+                        parts.append(t)
+                if getattr(shp, "has_table", False):
+                    rows = [[c.text.strip() for c in row.cells]
+                            for row in shp.table.rows]
+                    if any(any(r) for r in rows):
+                        parts.append(_sheets_to_md([("表", rows)]))   # 返回的是整段文本，逐字符 extend 会碎成一字一行
+            if slide.has_notes_slide:
+                nt = (slide.notes_slide.notes_text_frame.text or "").strip()
+                if nt:
+                    parts.append(f"（备注）{nt}")
+            if parts:
+                out.append(f"【第{i}页】\n" + "\n".join(parts))
+        return "\n\n".join(out)
+    if low.endswith(".eml"):
+        # D108：邮件归档——头信息+正文（纯文本优先，HTML 剥标签）+附件名
+        import email
+        import email.policy
+        with open(path, "rb") as f:
+            msg = email.message_from_binary_file(f, policy=email.policy.default)
+        heads = [f"{h}: {msg.get(h, '')}" for h in ("Subject", "From", "To", "Date")
+                 if msg.get(h)]
+        body, atts = "", []
+        if msg.is_multipart():
+            for part in msg.walk():
+                fn = part.get_filename()
+                if fn:
+                    atts.append(fn)
+                elif part.get_content_type() == "text/plain":
+                    body += part.get_content()
+        else:
+            body = msg.get_content()
+        body = re.sub(r"<[^>]+>", " ", body)      # html 剥标签
+        return "\n".join(heads) + f"\n\n{body.strip()}" + (
+            f"\n\n（附件：{'、'.join(atts)}）" if atts else "")
+    if low.endswith(".dxf"):
+        # D108：CAD 图纸（ASCII DXF 子集）——TEXT/MTEXT/ATTRIB 实体的文本值
+        # （标题栏/文字标注/明细表文字；图形几何不做——检索价值在文字层）。
+        # DXF=组码/值行对：实体头组码 0，文本值组码 1
+        with open(path, "r", encoding="utf-8", errors="ignore") as f:
+            lines = f.read().splitlines()
+        ents, cur = [], None
+        for i in range(0, len(lines) - 1, 2):
+            code, val = lines[i].strip(), lines[i + 1].strip()
+            if code == "0":
+                cur = val.upper()
+            elif code == "1" and cur in ("TEXT", "MTEXT", "ATTRIB") and val:
+                ents.append(val)
+        uniq = list(dict.fromkeys(ents))          # 去重保序（图框重复标注多）
+        return "\n".join(uniq[:2000]) if uniq else ""
+    if low.endswith((".xlsx", ".xlsm")):
+        # F7（D97）：Excel → markdown 表（行组切块，表头随行走）——此前 xlsx
+        # 落到文本直读分支返回空（zip 二进制），上传成功但检索永久命不中
+        from openpyxl import load_workbook
+        # 传文件对象而不是路径：openpyxl 按扩展名拒绝 .xls，而这里是按内容认出的 xlsx（可能改过名）。
+        # 只读模式是边读边取，取数必须在文件关闭之前做完
+        with open(path, "rb") as f:
+            wb = load_workbook(f, read_only=True, data_only=True)
+            try:
+                sheets = [(ws.title, [list(r) for r in ws.iter_rows(values_only=True)])
+                          for ws in wb.worksheets]
+            finally:
+                wb.close()
+        return _sheets_to_md(sheets)
+    if low.endswith((".csv", ".tsv")):
+        # F7：CSV 同口径 markdown 表化（此前裸文本直读——无表头结构，检索/查询都差）
+        import csv as _csv
+        rows = [[c.strip() for c in r] for r in
+                _csv.reader(decode_text(data).splitlines(), delimiter="\t" if ext == ".tsv" else ",")]
+        return _sheets_to_md([("数据表", rows[:2002])])
+    if low.endswith(".pdf"):
+        from pypdf import PdfReader
+        reader = PdfReader(path)
+        if reader.is_encrypted and not reader.decrypt(""):
+            raise _fmt.FormatError("PDF 带密码保护，读不出内容：请解除密码后再上传")
+        return "\n".join((p.extract_text() or "") for p in reader.pages)
+    if low.endswith(".docx"):
+        # D55：表格类 docx（调查表/台账）正文段落几乎为空——必须连表格、页眉页脚一起取，
+        # 否则"上传成功但模型读不到内容"（用户实测：市场调查表附件被答「引用为无」）
+        from docx import Document
+        doc = Document(path)
+        parts = [p.text for p in doc.paragraphs if p.text.strip()]
+        for sec in doc.sections:
+            for hf in (sec.header, sec.footer):
+                parts += [p.text for p in hf.paragraphs if p.text.strip()]
+        for t in doc.tables:
+            for row in t.rows:
+                cells = [c.text.strip() for c in row.cells]
+                if any(cells):
+                    parts.append(" | ".join(cells))
+        return "\n".join(parts)
+    return _plain_text(data, ext)
+
+
+def _zip_text(path: str, kind: str, ext: str) -> str:
+    """zip 容器：ODF 走 formats；OOXML 按 [Content_Types].xml 认出来的真实类型分流
+    （改过扩展名的照常解析）；认不出结构就明说。"""
+    if kind in ("odt", "ods", "odp"):
+        with zipfile.ZipFile(path) as zf:
+            return _odf_text(zf, kind)
+    low = {"docx": "x.docx", "xlsx": "x.xlsx", "pptx": "x.pptx"}.get(kind)
+    if low is None:                    # 认不出：按扩展名再试一次（损坏文件由各解析器报错）
+        low = "x" + ext if ext in (".docx", ".xlsx", ".xlsm", ".pptx") else ""
+    if not low:
+        raise _fmt.FormatError("不是可识别的文档（压缩包结构里没有 Word/Excel/PPT/ODF 的内容），"
+                               "文件可能已损坏或改过扩展名")
+    return _by_extension(path, low, b"")
+
+
+# 解析器没吐出文字时按类型给原因
+_EMPTY_REASON = {
+    ".xls": "表格里没有数据", ".xlsx": "表格里没有数据", ".xlsm": "表格里没有数据", ".ods": "表格里没有数据",
+}
+# 这些类型常见「扫描件」：文字层为空或只剩页码数字，不算读到了正文——去识别文档里的图片
+_IMAGE_DOCS = (".pdf", ".docx", ".doc", ".pptx", ".ppt", ".odt", ".odp")
+_NO_TEXT = {
+    ".pdf": "PDF 里读不出文字层", ".docx": "Word 文档里读不出文字", ".doc": "Word 文档里读不出文字",
+    ".pptx": "演示文稿里读不出文字", ".ppt": "演示文稿里读不出文字", ".odt": "文档里读不出文字",
+    ".odp": "演示文稿里读不出文字",
+}
+_NO_PICTURE = {
+    ".doc": "也取不到可识别的图片：请用 Word / WPS 打开后另存为 .docx 再上传（.docx 里的图片会自动做文字识别）",
+    ".pdf": "页面里也没有可识别的图片（文字可能是曲线轮廓）：请换文字版 PDF，或把页面另存为图片后上传",
+}
+
+
+def _scanned_reason(kind: str, pictures: int) -> str:
+    """扫描件读不出时的话：说清「试过识别图片」与下一步怎么办（此前只说「可能只有图片」）。"""
+    head = _NO_TEXT.get(kind, "文档里读不出文字")
+    if not pictures:
+        return head + "，" + _NO_PICTURE.get(
+            kind, "也找不到可识别的图片（可能只有图标或矢量图）：请把内容另存为图片或转成文字版")
+    return head + f"，{pictures} 张图片的文字识别也没有结果（图片可能是矢量图或图标，也可能模糊、" \
+        "手写、分辨率过低）：请换更清晰的扫描件或文字版"
+
+
+def extract_text_detail(path: str, name: str) -> tuple[str, str]:
+    """文件文本提取（先解析后定论）：返回 (文本, 原因)。读到内容时原因为空串；读不出
+    时文本为空串、原因是可直接展示给用户的说明（含怎么办）。
+    支持范围：PDF · Word（docx/doc/odt/rtf）· Excel（xlsx/xlsm/xls/ods/csv/tsv）·
+    PPT（pptx/ppt/odp）· 图片 OCR（jpg/png/bmp/webp/tif）· 网页（html/MHTML）· 文本型直读 ·
+    eml · dxf。文件头与扩展名不符时以文件头为准。
+    扫描件 / 纯图片稿（Word、PDF、PPT 里没有文字层、每页是一张图）：自动识别内嵌图片里的文字，
+    每张图的结果以「【图片 n】」开头接在文字层后面。
+    结果按文件缓存（进程内，D134）：键 = 绝对路径 + 大小 + 修改时间，条数封顶。同一个附件
+    「上传时读一遍、对话每轮再读一遍」不再重复解析——整页文字识别约 10 秒 / 页，扫描件尤其明显。"""
+    try:
+        st = os.stat(path)
+        key = (os.path.abspath(path), st.st_size, st.st_mtime_ns)
+    except OSError:
+        key = None
+    if key is not None:
+        with _extract_lock:
+            hit = _extract_cache.get(key)
+            if hit is not None:
+                _extract_cache.move_to_end(key)
+                return hit
+    out = _extract_text_uncached(path, name)
+    if key is not None:
+        with _extract_lock:
+            _extract_cache[key] = out
+            _extract_cache.move_to_end(key)
+            while len(_extract_cache) > _EXTRACT_CACHE_MAX:
+                _extract_cache.popitem(last=False)
+    return out
+
+
+def _extract_text_uncached(path: str, name: str) -> tuple[str, str]:
+    """extract_text_detail 的解析本体（不带缓存）。"""
+    ext = os.path.splitext(name)[1].lower()
+    try:
+        with open(path, "rb") as f:
+            data = f.read()
+    except OSError as e:
+        return "", f"读取文件失败：{getattr(e, 'strerror', '') or e}"
+    real = _fmt.sniff(data)
+    inner = ext                 # 真实文档类型（zip / OLE 容器按内容认，其余同扩展名）
+    try:
+        if real == "ole":
+            inner = "." + _fmt.ole_kind(_fmt.CompoundFile(data))
+            text = _ole_text(data)
+        elif real == "zip":
+            inner = "." + _fmt.zip_doc_kind(path)
+            text = _zip_text(path, inner[1:], ext)
+        elif real == "rtf":
+            text = _fmt.rtf_text(data)
+        elif real in ("html", "mhtml"):
+            text = _fmt.html_text(data)
+        else:
+            text = _by_extension(path, "x.pdf" if real == "pdf" else name.lower(), data)
+    except _fmt.FormatError as e:
+        return "", str(e)
+    except Exception as e:
+        return "", f"文件解析失败（{type(e).__name__}）：文件可能已损坏、带密码保护，或不是标准格式"
+    kind = {"pdf": ".pdf", "html": ".html", "mhtml": ".html", "rtf": ".rtf"}.get(real, ext)
+    text, pictures = text or "", 0
+    if kind in _IMAGE_DOCS and inner in _IMAGE_DOCS:
+        # 文字层读不出实质内容（空白，或整篇没有一个汉字 / 字母——只剩页码数字），或者文字量相对
+        # 图片张数太薄（封面是打字的、正文是扫描页）：把文档里的图片逐张做文字识别，接在文字层后面
+        if (not text.strip() or not re.search(r"[\u4e00-\u9fffA-Za-z]", text)
+                or _ocr.is_thin(text, inner, path, data)):
+            text, _done, pictures, _left = _ocr.layer_text(text, inner, path, data)
+    if text and text.strip():
+        if kind in _IMAGE_DOCS and not re.search(r"[\u4e00-\u9fffA-Za-z]", text):
+            return "", _scanned_reason(inner, pictures)
+        return text, ""
+    if kind in IMAGE_EXTS:
+        return "", "图片里没有识别出文字"
+    if kind in _IMAGE_DOCS:
+        return "", _scanned_reason(inner, pictures)
+    return "", _EMPTY_REASON.get(kind, "没有解析出文字")
+
+
+def extract_text(path: str, name: str) -> str:
+    """文件文本提取（兼容入口）：读不到返回空串；需要知道「为什么读不到」用
+    extract_text_detail。"""
+    return extract_text_detail(path, name)[0]
+
+
+def split_chunks(content: str, chunk_size: int = 500) -> list[str]:
+    """按空行段落聚合切块（与批量入库同一算法，重解析时复用）。"""
+    paras = [p.strip() for p in re.split(r"\n\s*\n", content) if p.strip()]
+    buf, chunks = "", []
+    for p in paras:
+        if len(buf) + len(p) + 1 > chunk_size and buf:
+            chunks.append(buf)
+            buf = p
+        else:
+            buf = f"{buf}\n{p}".strip()
+    if buf:
+        chunks.append(buf)
+    return chunks
+
+
+def json_loose(s: str):
+    """容错 JSON 解析（D123 自 bid 转正共享）：截取最外层的 [..] 或 {..} 再 loads；
+    尾逗号兜底；失败返回 None。LLM 回传 JSON 的统一入口。
+
+    D129：原先固定先截 [..]——对象里只要带数组（科研提示词要的 {"title":…,"items":[…]}），
+    截出来的就是内层数组，调用方按「不是字典」把整个结果丢弃（立项信息卡 / 材料摘要卡
+    因此一直是空的）。改为起点靠前者先试：最外层是对象就取对象，是数组就取数组。"""
+    s = (s or "").strip()
+    starts = sorted(i for i, _a, _b in ((s.find(a), a, b) for a, b in (("[", "]"), ("{", "}"))) if i >= 0)
+    for i in starts:
+        a = s[i]
+        j = s.rfind("]" if a == "[" else "}")
+        if j <= i:
+            continue
+        frag = s[i:j + 1]
+        for cand in (frag, re.sub(r",\s*([\]}])", r"\1", frag)):
+            try:
+                return json.loads(cand)
+            except Exception:
+                continue
+    return None
+
+
+def overlap_chunks(query: str, chunks: list[str], k: int = 3, cap: int = 420,
+                   sentences: bool = False) -> list[str]:
+    """字符二元组重叠度选证据片段（D123 自 bid._overlap_evidence 转正共享；
+    零依赖，向量嵌入版留作演进）。
+    sentences=True：选中的片段不再从头截断 cap 字，而是取其中与问题最相关的句子（到 cap 字为止）。
+    从头截断会把整段里大量无关内容一并交给模型（多份文件拼接后每段开头还多一行文件名），
+    提示词更长、证据更稀；按句取则每条证据都落在要点上。"""
+    toks = set(bm25_tokens(query))
+    scored = []
+    for i, c in enumerate(chunks):
+        inter = len(toks & set(bm25_tokens(c)))
+        if inter >= 2:
+            scored.append((inter, i))
+    scored.sort(reverse=True)
+    if not sentences:
+        return [chunks[i][:cap].replace("\n", " ") for _, i in scored[:k]]
+    out = []
+    for _, i in scored[:k]:
+        parts = [s for s in (x.strip() for x in re.split(r"(?<=[。；！？\n])", chunks[i])) if s]
+        hits = [(j, len(toks & set(bm25_tokens(s)))) for j, s in enumerate(parts)]
+        hits = sorted((h for h in hits if h[1]), key=lambda h: -h[1])     # 只留与问题有重叠的句子，重叠多的先要
+        if not hits:
+            out.append(chunks[i][:cap].replace("\n", " "))
+            continue
+        picked, used = [], 0
+        for j, _n in hits:
+            if used + len(parts[j]) <= cap:
+                picked.append(j)
+                used += len(parts[j])
+        out.append(" ".join(parts[j] for j in sorted(picked)))              # 按原文顺序交给模型
+    return out
+
+
+def bm25_tokens(text: str) -> list[str]:
+    """无分词中文 BM25 口径：CJK 相邻二元组 + 连续 ASCII 字母数字词（小写）。"""
+    out, cur = [], ""
+    n = len(text)
+    for i, c in enumerate(text):
+        if c.isascii() and c.isalnum():
+            cur += c
+            continue
+        if cur:
+            out.append(cur.lower())
+            cur = ""
+        if "\u4e00" <= c <= "\u9fff":
+            nxt = text[i + 1] if i + 1 < n else ""
+            out.append(c + nxt if "\u4e00" <= nxt <= "\u9fff" else c)
+    if cur:
+        out.append(cur.lower())
+    return out

@@ -1,5 +1,6 @@
 # -*- coding: utf-8 -*-
-"""D63 运营域 E2E：工作台(Dash) · 数据大屏(Screen) · 定时任务(Sched) · 代码工坊(CodeLab)。
+"""D63 运营域 E2E：工作台(Dash) · 数据大屏(Screen) · 定时任务(Sched)。
+（F 代码工坊段随 D79 模块下线整体移除，2026-11-16）
 
 覆盖：
 A  大屏 /api/screen/metrics：models 字段完整 + 脱敏口径（全文无端点/密钥字样）+ usage 段字段齐 + 面板数据源非空
@@ -7,24 +8,20 @@ B  usage 联动：wang 跑一轮完整对话 SSE → 大屏 today_total 增长 /
 C  工作台数据接口：kb/spaces、agents?kind=skill、chat/history（Dash.vue 实际调用的三个）
 D  定时任务：规则 CRUD + next_run 计算（daily/interval/weekly）+ 暂停/启用 + 立即运行 + 删除清理
 E  /api/sched 列表聚合字段（D56：runs_count / ok_count / last_answer）
-F  代码工坊：runtimes + python/JS 运行 + 入口后缀路由 + lang 缺省回落 + 子目录入口 + 64KB 截断 + 保存/列表
-   （超时只做代码审查：TTL/强杀逻辑在源码中静态断言，不实测）
 G  Vue 静态审查：Screen 面板 flex 修复 / 模型服务与用量面板字段绑定 / Sched TABS·rulePreview·relNext /
-   CodeLab isRunnable·draftLang / Dash 资产卡与最近会话 conv 参数
+   Dash 资产卡与最近会话 conv 参数（CodeLab 审查随 D79 下线移除）
 
 直接跑在 dev 后端 127.0.0.1:8000（llama.cpp 8081 在线）。"""
 import datetime as dt
 import json
 import os
-import shutil
 import time
 import urllib.error
 import urllib.request
 
-BASE = "http://127.0.0.1:8000"
+BASE = os.environ.get("BASE", "http://127.0.0.1:8000")     # D129：环境变量化，可指向隔离实例
 VUE = r"E:\hanhai\code\portal\src\views"
 PY_SERVER = r"E:\hanhai\code\server\hanhai_server"
-WS = r"E:\hanhai\code\server\uploads\codelab\wang"
 OK, FAIL = [], []
 
 
@@ -84,12 +81,12 @@ def call(m, p, b=None, t=None, timeout=120, _retried=False):
 
 
 def sse_chat(user, q, timeout=120):
-    """跑一轮完整对话 SSE，返回 (收到saved帧, 服务端事件名列表)"""
+    """跑一轮完整对话 SSE，返回 (收到saved帧, 服务端事件名列表, stats.model)"""
     req = urllib.request.Request(BASE + "/api/chat/stream", method="POST")
     req.add_header("Content-Type", "application/json")
     req.add_header("Authorization", "Bearer " + (TOK.get(user) or login(user)))
     body = json.dumps({"query": q, "kb_ids": []}).encode()
-    saved, types = False, []
+    saved, types, model = False, [], ""
     with urllib.request.urlopen(req, body, timeout=timeout) as r:
         for line in r.read().decode("utf-8", "replace").splitlines():
             if line.startswith("data: "):
@@ -98,9 +95,11 @@ def sse_chat(user, q, timeout=120):
                     types.append(j.get("type"))
                     if j.get("type") == "saved":
                         saved = True
+                    if j.get("type") == "stats":
+                        model = j.get("model") or model
                 except Exception:
                     pass
-    return saved, types
+    return saved, types, model
 
 
 def fmt(t: dt.datetime) -> str:
@@ -150,8 +149,8 @@ def sec_a():
     st2, m2 = call("GET", "/api/screen/metrics", t="wang")
     check("A11 业务账号（scene）访问大屏 403（治理视角口径）", st2 == 403, (st2, m2))
     # A13 软删除文档不入大屏（docs KPI 与 kb_top 只数 active，与检索口径一致）
-    import sqlite3
-    conn = sqlite3.connect(r"E:\hanhai\code\server\hanhai.db")
+    from _db import db_conn as _db_db_conn   # D80 双库路由（原行内 import sqlite3 随切换退役）
+    conn = _db_db_conn()
     docs_active = conn.execute(
         "SELECT COUNT(*) FROM documents WHERE status='active'").fetchone()[0]
     kb_real = dict(conn.execute(
@@ -175,7 +174,7 @@ def sec_b():
     st, before = call("GET", "/api/screen/metrics", t="qianjin")
     ub = (before.get("usage") or {})
     b_today, b_calls = ub.get("today_total", 0), ub.get("calls_today", 0)
-    saved, types = sse_chat("wang", "用一句话说明什么是知识库")
+    saved, types, used_model = sse_chat("wang", "用一句话说明什么是知识库")
     check("B1 对话 SSE 完整跑完（saved 帧）", saved, types)
     time.sleep(1.5)                                     # 计量行 finally 异步落库
     st, after = call("GET", "/api/screen/metrics", t="qianjin")
@@ -183,9 +182,19 @@ def sec_b():
     check("B2 today_total 增长", ua.get("today_total", 0) > b_today, (b_today, ua))
     check("B3 calls_today +1（并发他人只增不减，≥b+1 即过）",
           ua.get("calls_today", 0) >= b_calls + 1, (b_calls, ua.get("calls_today")))
-    check("B4 by_model 含所用模型（wang 默认 qwen2.5-1.5b）",
-          any(r.get("name") == "qwen2.5-1.5b" and r.get("v", 0) > 0
-              for r in ua.get("by_model") or []), ua.get("by_model"))
+    # 2026-11-16 修订：原断言硬编码 qwen2.5-1.5b（旧引擎代）已过时——SSE done 帧不带
+    # model，改直读 usage_logs 取 wang 本轮实际落库模型比对，语义不降级。
+    # 2026-11-20 D123 修订：直读对象从退役的 SQLite hanhai.db（D80 起主库=PG，旧文件
+    # 只剩迁移前陈旧行——B4 曾因此拿旧模型名假失败）改为 tests/_db 双库路由，语义不变。
+    from _db import db_conn as _dbc
+    _cc = _dbc()
+    used_model = (_cc.execute(
+        "SELECT model FROM usage_logs WHERE username='wang' ORDER BY id DESC LIMIT 1"
+    ).fetchone() or [""])[0]
+    _cc.close()
+    check("B4 by_model 含所用模型（本轮 usage_logs 实测）",
+          bool(used_model) and any(r.get("name") == used_model and r.get("v", 0) > 0
+              for r in ua.get("by_model") or []), (used_model, ua.get("by_model")))
 
 
 # ================================================================ C 工作台数据接口
@@ -208,9 +217,23 @@ def sec_c():
                                            for c in hist[:3]), (st, str(hist)[:150]))
     check("C5 Dash 侧切片 ≤12 条（接口返回 ≤100，取前 12 展示）",
           st == 200 and len(hist) <= 100, len(hist) if st == 200 else hist)
-    st2, hist2 = call("GET", "/api/chat/history", t="qianjin")   # 只本人会话（分保）
-    only_wang = all(True for _ in hist)
-    check("C6 history 仅返回本人会话（口径：username 过滤）", st2 == 200, st2)
+    # 2026-11-25 D129 修订：审计员没有业务菜单，/api/chat/history 现为 403（预期拒绝）——比原先
+    # 「200 但只看到自己的空列表」更严，验收含义未放松。「只返回本人会话」改用两个业务账号 + 直读库核对。
+    st2, _hist2 = call("GET", "/api/chat/history", t="qianjin")
+    check("C6 审计员访问 /api/chat/history → 403（预期拒绝，D129 菜单闸门）", st2 == 403, st2)
+    login("zhang")
+    st3, hist3 = call("GET", "/api/chat/history", t="zhang")
+    from _db import db_conn as _dbc6
+    _cc6 = _dbc6()
+    n_w = _cc6.execute("SELECT COUNT(*) FROM conversations WHERE username='wang'").fetchone()[0]
+    n_z = _cc6.execute("SELECT COUNT(*) FROM conversations WHERE username='zhang'").fetchone()[0]
+    _cc6.close()
+    ids_w = {c.get("id") for c in hist} if st == 200 else set()
+    ids_z = {c.get("id") for c in hist3} if st3 == 200 else set()
+    check("C6 history 仅返回本人会话（两账号列表互不相交，条数 = 库中本人会话数，上限 100）",
+          st == 200 and st3 == 200 and not (ids_w & ids_z)
+          and len(hist) == min(n_w, 100) and len(hist3) == min(n_z, 100),
+          (st, st3, len(hist), n_w, len(hist3), n_z))
 
 
 # ================================================================ D/E 定时任务
@@ -327,98 +350,6 @@ def sec_d():
             call("DELETE", f"/api/sched/{t['id']}", t="wang")
 
 
-# ================================================================ F 代码工坊
-def sec_f():
-    print("\n===== F 代码工坊 =====")
-    login("wang")
-    marker = str(int(time.time()))
-    st, rt = call("GET", "/api/codelab/runtimes", t="wang")
-    ids = {r.get("id"): r for r in (rt or [])}
-    check("F1 runtimes 列出 python+node 且均 ready",
-          st == 200 and {"python", "node"} <= set(ids)
-          and ids["python"]["ready"] and ids["node"]["ready"], rt)
-
-    # F2 python 草稿
-    st, r = call("POST", "/api/codelab/run", {"code": f'print("PY-D63-{marker}")', "lang": "python"},
-                 t="wang")
-    check("F2 python 运行 stdout 正确（独特标记）",
-          st == 200 and r.get("exit") == 0 and f"PY-D63-{marker}" in (r.get("stdout") or ""), r)
-
-    # F3 JS 草稿（便携 node）
-    st, r = call("POST", "/api/codelab/run",
-                 {"code": f'console.log("JS-D63-{marker}")', "lang": "node"}, t="wang")
-    check("F3 node 运行 stdout 正确（便携 node）",
-          st == 200 and r.get("exit") == 0 and f"JS-D63-{marker}" in (r.get("stdout") or ""), r)
-
-    # F4 lang 缺省回落 python
-    st, r = call("POST", "/api/codelab/run", {"code": f'print("DEF-D63-{marker}")'}, t="wang")
-    check("F4 lang 缺省回落 python",
-          st == 200 and r.get("exit") == 0 and f"DEF-D63-{marker}" in (r.get("stdout") or ""), r)
-
-    # F5/F6 入口后缀路由 + 子目录入口（dir63/main.py vs dir63/main.js 同目录）
-    call("POST", "/api/codelab/save", {"name": "dir63/main.py", "content": 'print("BAD")'}, t="wang")
-    call("POST", "/api/codelab/save", {"name": "dir63/main.js", "content": 'console.log("BAD")'}, t="wang")
-    st, r = call("POST", "/api/codelab/run", {"code": f'print("ENT-PY-D63-{marker}")',
-                                              "entry": "dir63/main.py"}, t="wang")
-    check("F5 子目录入口 dir63/main.py 按 python 路由",
-          st == 200 and r.get("exit") == 0 and f"ENT-PY-D63-{marker}" in (r.get("stdout") or ""), r)
-    st, r = call("POST", "/api/codelab/run", {"code": f'console.log("ENT-JS-D63-{marker}")',
-                                              "entry": "dir63/main.js"}, t="wang")
-    check("F6 同目录 main.js 按 node 路由（编辑器内容写回后真跑）",
-          st == 200 and r.get("exit") == 0 and f"ENT-JS-D63-{marker}" in (r.get("stdout") or ""), r)
-    st, r = call("GET", "/api/codelab/file?name=dir63/main.py", t="wang")
-    check("F6b 入口写回：dir63/main.py 内容即编辑器内容",
-          st == 200 and f"ENT-PY-D63-{marker}" in r.get("content", ""), r)
-
-    # F7 沙箱：超长输出截断 ≤64KB
-    big = 'print("X" * 300000)'
-    st, r = call("POST", "/api/codelab/run", {"code": big, "lang": "python"}, t="wang")
-    check("F7 超长输出截断 ≤65536 字节",
-          st == 200 and r.get("exit") == 0 and len(r.get("stdout") or "") <= 65536,
-          len(r.get("stdout") or ""))
-
-    # F8 超时路径：代码审查（TTL 常量 + wait_for + kill 强杀），不实测避免拖时间
-    src = open(os.path.join(PY_SERVER, "routers", "codelab.py"), encoding="utf-8").read()
-    check("F8 超时治理在源码在位（TTL=30 / wait_for / kill）",
-          "TTL = 30" in src and "asyncio.wait_for" in src and "proc.kill()" in src)
-
-    # F9 保存/列表
-    probe_content = "# d63 probe"
-    st, r = call("POST", "/api/codelab/save", {"name": f"d63_probe_{marker}.py",
-                                               "content": probe_content}, t="wang")
-    check("F9a save 返回 ok+name+size", st == 200 and r.get("ok") and r.get("name")
-          and r.get("size") == len(probe_content), r)
-    st, files = call("GET", "/api/codelab/files", t="wang")
-    names = {f["name"] for f in files}
-    check("F9b files 列出保存文件与子目录文件且带 lang",
-          f"d63_probe_{marker}.py" in names and "dir63/main.py" in names and "dir63/main.js" in names
-          and all("lang" in f for f in files[:3]), sorted(names)[:8])
-    check("F9c 草稿文件（_lab 前缀）不上文件列表",
-          not any(n.startswith("_lab") for n in names), [n for n in names if n.startswith("_lab")])
-
-    # F10 沙箱边界：不支持的入口后缀 / 路径穿越 / 盘符
-    st, r = call("POST", "/api/codelab/run", {"code": "x", "entry": "dir63/main.go"}, t="wang")
-    check("F10a 不支持语言的入口 400（列出当前支持）", st == 400 and "运行时未接入" in str(r.get("detail", "")), (st, r))
-    st, r = call("GET", "/api/codelab/file?name=../../hanhai_server/config.py", t="wang")
-    check("F10b 路径穿越（..）被拒 400", st == 400, (st, r))
-    st, r = call("POST", "/api/codelab/save", {"name": "E:/evil.py", "content": "x"}, t="wang")
-    check("F10c 盘符绝对路径被拒 400", st == 400, (st, r))
-
-    # 清理工坊临时文件（直接落盘清：dir63/ 与探针文件）
-    try:
-        shutil.rmtree(os.path.join(WS, "dir63"), ignore_errors=True)
-        p = os.path.join(WS, f"d63_probe_{marker}.py")
-        if os.path.exists(p):
-            os.remove(p)
-        for d in ("_lab_main.py", "_lab_main.js"):
-            p = os.path.join(WS, d)
-            if os.path.exists(p):
-                os.remove(p)
-        print("     （工坊临时文件已清理）")
-    except Exception as e:
-        print("     （清理警告：", e, "）")
-
-
 # ================================================================ G Vue 静态审查
 def rd(name):
     return open(os.path.join(VUE, name), encoding="utf-8").read()
@@ -445,13 +376,7 @@ def sec_g():
     g6 = all(k in s for k in ("ms < 0", "h >= 24", "h >= 1", "分钟后"))
     check("G6 relNext 相对时间分支（负值/天/小时/分钟）", g6)
 
-    # CodeLab.vue
-    s = rd("CodeLab.vue")
-    g7 = "runnableExts" in s and "f.endsWith(e)" in s and "draftLang" in s
-    check("G7 CodeLab isRunnable（按运行时后缀）/draftLang 在位", g7)
-    g8 = "entry: isRunnable.value ? curFile.value : ''" in s.replace("\n", " ") \
-        or "entry: isRunnable.value" in s
-    check("G8 run 请求 entry/lang 二选一随 isRunnable", g8)
+    # G7/G8 CodeLab.vue 静态审查随 D79 模块下线移除（2026-11-16）
 
     # Dash.vue
     s = rd("Dash.vue")
@@ -465,7 +390,7 @@ def sec_g():
 def main():
     t0 = time.time()
     try:
-        sec_a(); sec_b(); sec_c(); sec_d(); sec_f(); sec_g()
+        sec_a(); sec_b(); sec_c(); sec_d(); sec_g()
     finally:
         print(f"\n==== D63 运营域: {len(OK)} 通过, {len(FAIL)} 失败（{time.time()-t0:.0f}s）====")
         if FAIL:

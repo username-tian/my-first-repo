@@ -1,89 +1,104 @@
 <template>
   <div>
-    <h2 class="ph">
-      助手与技能
-      <span class="sub">自建 → 好友共享（只读使用）→ 组织双审发布 · 与知识库同构</span>
-      <el-button type="primary" size="small" style="float:right" @click="openCreate">＋ 新建{{ KIND_CN[tab] }}</el-button>
+    <h2 class="hh-page-head">
+      专家与技能
+      <span class="hh-sub">专家帮你定好角色和工作方法 · 技能帮你按特定的方式做事</span>
+      <span class="hh-ops">
+        <el-button type="primary" size="small" @click="openCreate">＋ 新建{{ KIND_CN[tab] }}</el-button>
+      </span>
     </h2>
 
-    <div class="tabs">
-      <button :class="{ on: tab === 'assistant' }" @click="switchTab('assistant')">专家助手</button>
+    <div class="hh-tabs">
+      <button :class="{ on: tab === 'assistant' }" @click="switchTab('assistant')">专家</button>
       <button :class="{ on: tab === 'skill' }" @click="switchTab('skill')">技能</button>
     </div>
 
-    <!-- 内置 -->
+    <!-- 内置：说明 + 示例；「用这个专家/技能」只把示例填进输入框，不直接发送 -->
     <h3 class="sec">内置 · 全员可用</h3>
     <div class="grid">
-      <div v-if="tab === 'assistant'" v-for="(v, k) in SCENES" :key="k" class="card builtin">
-        <div class="nm">{{ v.label }}<el-tag size="small" type="info" effect="plain">内置</el-tag></div>
-        <div class="d">专业场景问答</div>
-        <div class="ops"><el-button size="small" type="primary" plain @click="$router.push('/chat?assistant=' + k)">去对话</el-button></div>
-      </div>
-      <div v-else v-for="s in builtinSkills" :key="s.key" class="card builtin">
-        <div class="nm">{{ s.name }}<el-tag size="small" type="info" effect="plain">内置</el-tag></div>
-        <div class="d">{{ s.desc }}</div>
-        <div class="ops"><el-button size="small" type="primary" plain @click="$router.push('/chat?skill=' + encodeURIComponent(s.key))">去对话</el-button></div>
-      </div>
+      <template v-if="tab === 'assistant'">
+        <div v-for="(v, k) in builtinScenes" :key="k" class="hh-card hh-card--snug card">
+          <div class="nm">{{ v.label }}<el-tag size="small" type="info" effect="plain">内置</el-tag></div>
+          <div class="d">{{ v.desc }}</div>
+          <div v-if="v.example" class="ex">示例：{{ v.example }}</div>
+          <div class="ops">
+            <el-button size="small" type="primary" plain @click="useBuiltin('assistant', k, v.example)">用这个专家</el-button>
+          </div>
+        </div>
+      </template>
+      <template v-else>
+        <div v-for="s in builtinSkills" :key="s.key" class="hh-card hh-card--snug card">
+          <div class="nm">{{ s.name }}<el-tag size="small" type="info" effect="plain">内置</el-tag></div>
+          <div class="d">{{ s.desc }}</div>
+          <div v-if="SKILL_EXAMPLE[s.key]" class="ex">示例：{{ SKILL_EXAMPLE[s.key] }}</div>
+          <div class="ops">
+            <el-button size="small" type="primary" plain @click="useBuiltin('skill', s.key, SKILL_EXAMPLE[s.key])">用这个技能</el-button>
+          </div>
+        </div>
+      </template>
     </div>
 
-    <!-- 自建 / 共享 / 已发布 -->
-    <h3 class="sec">自建与共享</h3>
+    <!-- 自建 / 共享给我 / 已发布 -->
+    <h3 class="sec">我的 · 共享给我 · 已发布</h3>
     <div class="grid">
-      <div v-for="a in customs" :key="a.id" class="card">
+      <div v-for="a in customs" :key="a.id" class="hh-card hh-card--snug card">
         <div class="nm">
           {{ a.name }}
           <el-tag v-if="a.mine" size="small" type="primary">我的</el-tag>
-          <el-tag v-else-if="a.shared_to_me" size="small" type="warning">共享</el-tag>
+          <el-tag v-else-if="a.shared_to_me" size="small" type="warning">共享给我</el-tag>
           <el-tag v-if="a.mine" size="small" :type="PUB_ST[a.pub_status]?.t || 'info'">{{ PUB_ST[a.pub_status]?.l || a.pub_status }}</el-tag>
         </div>
-        <div class="d">{{ a.desc || '（无描述）' }}</div>
+        <div class="d">{{ a.desc || '（没有填写说明）' }}</div>
         <div v-if="a.chips?.length" class="chipsrow">
           <span v-for="c in a.chips" :key="c" class="chip">{{ c }}</span>
         </div>
         <div class="ops">
-          <el-button size="small" type="primary" plain @click="useAgent(a)">使用</el-button>
+          <el-button size="small" type="primary" plain @click="useAgent(a)">{{ tab === 'assistant' ? '用这个专家' : '用这个技能' }}</el-button>
           <template v-if="a.mine">
-            <el-button link size="small" type="primary" @click="openShare(a)">共享</el-button>
-            <el-button v-if="a.pub_status !== 'published'" link size="small" type="primary" @click="openPublish(a)">发布</el-button>
+            <el-button link size="small" @click="openShare(a)">共享</el-button>
+            <el-button v-if="a.pub_status !== 'published'" link size="small" @click="openPublish(a)">发布</el-button>
             <el-button link size="small" @click="openEdit(a)">编辑</el-button>
-            <el-button link size="small" type="danger" @click="del(a)">删除</el-button>
+            <el-button link size="small" type="danger" :loading="delBusy === a.id" @click="del(a)">删除</el-button>
           </template>
-          <span v-else-if="a.shared_to_me" class="ronly">好友共享 · 只读使用</span>
-          <span v-else class="ronly">组织发布</span>
+          <span v-else-if="a.shared_to_me" class="ronly">来自好友共享</span>
+          <span v-else class="ronly">已发布</span>
         </div>
       </div>
-      <div v-if="!customs.length" class="empty">还没有{{ KIND_CN[tab] }}——右上角「＋ 新建{{ KIND_CN[tab] }}」，或等好友共享给您</div>
+      <el-empty v-if="!customs.length" class="span" :image-size="56"
+                :description="`还没有${KIND_CN[tab]}——右上角「＋ 新建${KIND_CN[tab]}」`">
+        <el-button size="small" @click="openCreate">新建{{ KIND_CN[tab] }}</el-button>
+      </el-empty>
     </div>
 
     <!-- 新建/编辑 -->
     <el-dialog v-model="dlg" :title="editing ? `编辑${KIND_CN[tab]}` : `新建${KIND_CN[tab]}`" width="560">
       <el-form label-width="86px">
-        <el-form-item label="自动起草">
+        <el-form-item label="一句话描述">
           <div class="aidraft">
-            <el-input v-model="draftNeed" placeholder="一句话说想要什么，如：把周报素材整理成周报" maxlength="200"
+            <el-input v-model="draftNeed" placeholder="说说想要什么，如：把周报素材整理成周报" maxlength="200"
                       @keyup.enter="aiDraft" />
-            <el-button :loading="drafting" :disabled="draftNeed.trim().length < 4" @click="aiDraft">自动起草</el-button>
-            <el-button :loading="importing" title="导入 SKILL.md 技能包（zip，含 YAML 头与正文提示词）" @click="zipEl?.click()">导入技能包</el-button>
+            <el-button :loading="drafting" :disabled="draftNeed.trim().length < 4" @click="aiDraft">帮我填写</el-button>
+            <el-button :loading="importing" title="导入技能包（zip，含 SKILL.md）" @click="zipEl?.click()">导入技能包</el-button>
             <input ref="zipEl" type="file" accept=".zip" style="display:none" @change="doImportSkill" />
           </div>
-          <div v-if="draftErr" class="fhint derr">{{ draftErr }}</div>
+          <div v-if="draftErr" class="hh-hint derr">{{ draftErr }}</div>
         </el-form-item>
-        <el-form-item label="名称"><el-input v-model="form.name" maxlength="32" placeholder="如：试验调度助手" /></el-form-item>
-        <el-form-item label="描述"><el-input v-model="form.desc" maxlength="120" placeholder="一句话说明用途（选择器里可见）" /></el-form-item>
+        <el-form-item label="名称"><el-input v-model="form.name" maxlength="32" placeholder="如：会议纪要助手" /></el-form-item>
+        <el-form-item label="说明"><el-input v-model="form.desc" maxlength="120" placeholder="一句话说明它做什么（会显示给使用的人）" /></el-form-item>
         <el-form-item label="提示词">
           <el-input v-model="form.prompt" type="textarea" :rows="6" maxlength="4000" show-word-limit
-                    :placeholder="tab === 'assistant' ? '人格设定，如：你是试验调度助手，回答试验计划与进度问题…' : '技能指令，如：你是会议纪要助手，提取议定事项、责任人与时限…'" />
-          <div class="fhint">10-4000 字；对话发送时作为系统提示词前置，仅对您和被共享/发布对象生效</div>
+                    :placeholder="tab === 'assistant' ? '角色要求，如：你是会议纪要助手，负责从讨论中提取议定事项、责任人与时限…' : '做事的要求，如：把讨论内容整理成纪要，列出议定事项、责任人与时限…'" />
+          <div class="hh-hint">10-4000 字；使用时会作为背后的要求，只对使用它的人生效</div>
         </el-form-item>
         <el-form-item v-if="tab === 'assistant'" label="建议问题">
-          <el-input v-model="form.chipsText" type="textarea" :rows="2" placeholder="每行一条，最多 5 条（对话页快捷提问）" />
+          <el-input v-model="form.chipsText" type="textarea" :rows="2" placeholder="每行一条，最多 5 条（回答后会作为可点的追问）" />
         </el-form-item>
         <el-form-item v-if="tab === 'assistant'" label="绑定模型">
           <el-select v-model="form.model" style="width:100%">
-            <el-option value="" label="不绑定（用户在对话页自选）" />
+            <el-option value="" label="不绑定（跟随对话里的选择）" />
             <el-option v-for="m in chatModels" :key="m" :value="m" :label="m" />
           </el-select>
-          <div class="fhint">绑定后用本助手提问即固定走该模型（DAP：应用参数已配好，点开直接用）</div>
+          <div class="hh-hint">绑定后，用这个专家时固定使用该模型</div>
         </el-form-item>
       </el-form>
       <template #footer>
@@ -94,16 +109,16 @@
 
     <!-- 共享 -->
     <el-dialog v-model="shareDlg" :title="`共享「${target?.name || ''}」`" width="480">
-      <div v-if="!friends.length" class="fhint" style="margin-bottom:10px">
-        还没有好友——先到 <router-link to="/friends">好友</router-link> 页添加。
+      <div v-if="!friends.length" class="hh-hint" style="margin-bottom:10px">
+        还没有好友——先到 <router-link to="/friends">好友</router-link> 页添加，共享只对已确认的好友生效。
       </div>
-      <div class="fhint" style="margin-bottom:10px">只读共享：好友可在对话中使用，不能编辑或再共享。</div>
-      <div class="shrlist">
-        <div v-for="sh in shares" :key="sh.to_user" class="shr">
+      <div class="hh-hint" style="margin-bottom:10px">共享后好友可以使用（只读），不能修改或再共享，立即生效。</div>
+      <div class="hh-shrlist">
+        <div v-for="sh in shares" :key="sh.to_user" class="hh-shr">
           <span>{{ sh.to_user }}</span><span class="t">{{ sh.ts }}</span>
-          <el-button link size="small" type="danger" @click="unshare(sh)">撤销</el-button>
+          <el-button link size="small" type="danger" :loading="unBusy === sh.to_user" @click="unshare(sh)">撤销</el-button>
         </div>
-        <div v-if="!shares.length" class="fhint">当前未共享给任何人</div>
+        <div v-if="!shares.length" class="hh-hint">还没有共享给任何人</div>
       </div>
       <el-divider />
       <el-select v-model="shareTarget" filterable placeholder="选择好友" style="width:100%">
@@ -112,59 +127,69 @@
       </el-select>
       <template #footer>
         <el-button @click="shareDlg = false">关闭</el-button>
-        <el-button type="primary" :disabled="!shareTarget" @click="doShare">共享给对方</el-button>
+        <el-button type="primary" :disabled="!shareTarget" :loading="sharing" @click="doShare">共享给对方</el-button>
       </template>
     </el-dialog>
 
-    <!-- 发布（双审） -->
+    <!-- 发布（走审批） -->
     <el-dialog v-model="pubDlg" :title="`发布「${target?.name || ''}」`" width="480">
       <el-alert type="info" :closable="false" style="margin-bottom:12px"
-        title="双审发布：组织内需 组长内容审 + 安全保密管理员保密审；全局公开仅保密审。" />
+        title="发布到组织：需经组长和安全保密管理员审批；全员公开：只需安全保密管理员审批。" />
       <el-radio-group v-model="pubForm.target" style="margin-bottom:12px">
         <el-radio-button value="org">发布到组织</el-radio-button>
-        <el-radio-button value="global">全局公开</el-radio-button>
+        <el-radio-button value="global">全员公开</el-radio-button>
       </el-radio-group>
-      <el-select v-if="pubForm.target === 'org'" v-model="pubForm.org_id" placeholder="选择您所在的组织" style="width:100%">
+      <el-select v-if="pubForm.target === 'org'" v-model="pubForm.org_id" placeholder="选择你所在的组织" style="width:100%">
         <el-option v-for="t in myTeams" :key="t.id" :value="t.id" :label="`${t.name}（组长 ${t.owner}）`" />
       </el-select>
-      <div v-else class="fhint">发布后全员可在对话中使用。</div>
+      <div v-else class="hh-hint">发布后全员都可以使用。</div>
       <template #footer>
         <el-button @click="pubDlg = false">取消</el-button>
-        <el-button type="primary" :disabled="pubForm.target === 'org' && !pubForm.org_id" @click="doPublish">提交双审</el-button>
+        <el-button type="primary" :disabled="pubForm.target === 'org' && !pubForm.org_id" :loading="publishing" @click="doPublish">提交审批</el-button>
       </template>
     </el-dialog>
   </div>
 </template>
 <script setup>
-import { computed, onMounted, ref } from 'vue'
-import { ElMessage, ElMessageBox } from 'element-plus'
-import { useRouter } from 'vue-router'
+/** 专家与技能（2026-11-24 工作台改版：原「助手与技能」，助手改称专家）：内置专家/技能（全员可用，
+ *  卡片带说明与示例）+ 自建（专家/技能两个页签，侧栏两个入口用 ?tab=expert|skill 区分）。
+ *  生命周期与知识库一致：自建 → 共享给好友（只读）→ 发布（组长内容审 → 保密审）。 */
+import { computed, onMounted, ref, watch } from 'vue'
+import { ElMessage } from 'element-plus'
+import { useRoute, useRouter } from 'vue-router'
 import { api, fetchT, getToken } from '../api'
+import { confirmDanger } from '../ui'
+import { SCENES, SKILL_EXAMPLE } from '../scenes'
 import store from '../store'
 
 const router = useRouter()
-const KIND_CN = { assistant: '助手', skill: '技能' }
+const route = useRoute()
+const KIND_CN = { assistant: '专家', skill: '技能' }
 const PUB_ST = {
-  private: { l: '私有', t: 'info' },
-  pending_leader: { l: '待组长审', t: 'warning' },
-  pending_sec: { l: '待保密审', t: 'warning' },
+  private: { l: '仅自己', t: 'info' },
+  pending_leader: { l: '组长审批中', t: 'warning' },
+  pending_sec: { l: '保密审批中', t: 'warning' },
   published: { l: '已发布', t: 'success' },
-  rejected: { l: '已驳回', t: 'danger' }
+  rejected: { l: '未通过', t: 'danger' }
 }
-// 内置专家场景（与 Chat.vue 一致）
-const SCENES = {
-  qa: { label: '通用问答' }, gw: { label: '公文写作' }, data: { label: '数据问答' },
-  expert_zhidu: { label: '制度检索助手' }, expert_gongwen: { label: '公文校核助手' }, expert_guzhang: { label: '故障诊断助手' }
-}
+// 内置专家 = 场景表里没有标记 hidden 的（文案在 scenes.js，与首页入口同一份）
+const builtinScenes = Object.fromEntries(Object.entries(SCENES).filter(([, v]) => !v.hidden))
 
-const tab = ref('assistant')
+/** 页签跟路由走：侧栏「专家」「技能」两个入口共用本页（?tab=expert|skill），切换只改路由，这里同步加载 */
+const tab = ref(route.query.tab === 'skill' ? 'skill' : 'assistant')
+watch(() => route.query.tab, v => {
+  const k = v === 'skill' ? 'skill' : 'assistant'
+  if (k !== tab.value) { tab.value = k; load() }
+})
+function switchTab(k) { router.replace({ query: { ...route.query, tab: k === 'skill' ? 'skill' : 'expert' } }) }
+
 const customs = ref([]), builtinSkills = ref([])
 const dlg = ref(false), saving = ref(false), editing = ref(null)
 const form = ref({ name: '', desc: '', prompt: '', chipsText: '', model: '' })
 const draftNeed = ref(''), drafting = ref(false), draftErr = ref('')
 const zipEl = ref(), importing = ref(false)
 
-/** 导入 SKILL.md 技能包（D39，gap#8）：解析 zip 内 SKILL.md → 回填表单，用户确认后再创建（发布仍走双审） */
+/** 导入技能包（D39）：解析 zip 内 SKILL.md → 回填表单，确认后再创建（发布仍走审批） */
 async function doImportSkill(e) {
   const f = e.target.files?.[0]
   e.target.value = ''
@@ -181,27 +206,28 @@ async function doImportSkill(e) {
     form.value.name = j.name
     form.value.desc = j.desc
     form.value.prompt = j.prompt
-    ElMessage.success(`已导入 ${j.name}（${j.files} 个 md），请检查后创建`)
+    ElMessage.success(`已导入 ${j.name}（${j.files} 个文件），请检查后创建`)
   } catch (err) { draftErr.value = String(err.message || err) }
   finally { importing.value = false }
 }
 
-/** AI 起草（D38）：一句话需求 → 自动回填名称/描述/提示词，用户改完再创建（发布仍走审批） */
+/** 自动起草（D38）：一句话需求 → 回填名称/说明/提示词，改完再创建 */
 async function aiDraft() {
   if (draftNeed.value.trim().length < 4 || drafting.value) return
   drafting.value = true; draftErr.value = ''
   try {
     const r = await api('/api/agents/draft', { method: 'POST', body: { desc: draftNeed.value.trim() } })
-    if (!r.live) throw new Error(r.error || '起草服务暂不可用')
+    if (!r.live) throw new Error(r.error || '自动填写暂时用不了，请手动填写')
     if (r.name) form.value.name = r.name
     if (r.desc) form.value.desc = r.desc
     form.value.prompt = r.prompt
-    ElMessage.success('草稿已生成，请检查并按需修改')
+    ElMessage.success('已帮你填好，请检查并按需修改')
   } catch (e) { draftErr.value = String(e.message || e) }
   finally { drafting.value = false }
 }
 const chatModels = ref([])
 const shareDlg = ref(false), target = ref(null), shares = ref([]), shareTarget = ref(''), friends = ref([])
+const sharing = ref(false), unBusy = ref(''), publishing = ref(false), delBusy = ref(0)
 const pubDlg = ref(false), pubForm = ref({ target: 'org', org_id: null }), teams = ref([])
 const user = computed(() => store.user)
 const friendOpts = computed(() => {
@@ -209,8 +235,6 @@ const friendOpts = computed(() => {
   return friends.value.filter(f => !shared.has(f.username))
 })
 const myTeams = computed(() => teams.value.filter(t => t.members.includes(user.value?.username) || t.owner === user.value?.username))
-
-function switchTab(k) { tab.value = k; load() }
 
 async function load() {
   customs.value = await api('/api/agents?kind=' + tab.value)
@@ -235,7 +259,7 @@ function openEdit(a) {
   // 提示词不随列表下发（防拖库），编辑时需重新填写
   form.value = { name: a.name, desc: a.desc || '', prompt: '', chipsText: (a.chips || []).join('\n'), model: a.model || '' }
   api('/api/llm/models').then(r => { chatModels.value = r.models || [] }).catch(() => {})
-  ElMessage.info('列表不回显提示词原文（防泄露）；编辑请重新填写提示词（10-4000 字）')
+  ElMessage.info('出于安全考虑，提示词不随列表显示：编辑时请重新填写（10-4000 字）')
   dlg.value = true
 }
 
@@ -255,7 +279,7 @@ async function submit() {
                 chips: tab.value === 'assistant' ? parseChips() : [],
                 model: tab.value === 'assistant' ? (f.model || '') : '' }
       })
-      ElMessage.success(r.unpublished ? '已保存；因修改已发布内容，自动转为私有，重新发布需再走双审（写审计）' : '已保存（写审计）')
+      ElMessage.success(r.unpublished ? '已保存；因为改的是已发布的内容，需要重新提交审批后才会再次发布' : '已保存')
     } else {
       await api('/api/agents', {
         method: 'POST',
@@ -263,16 +287,21 @@ async function submit() {
                 prompt: f.prompt.trim(), chips: tab.value === 'assistant' ? parseChips() : [],
                 model: tab.value === 'assistant' ? (f.model || '') : '' }
       })
-      ElMessage.success(`已创建「${f.name.trim()}」，可在对话中选择使用`)
+      ElMessage.success(`已创建「${f.name.trim()}」，点「用这个${KIND_CN[tab.value]}」就能用`)
     }
     dlg.value = false
     await load()
   } catch (e) { ElMessage.error(String(e.message || e)) } finally { saving.value = false }
 }
 
+/** 「用这个专家/技能」：带着示例进对话页——只预填到输入框，不直接发送 */
+function useBuiltin(kind, key, example) {
+  const q = example ? { q: example } : {}
+  router.push({ path: '/chat', query: kind === 'assistant' ? { assistant: key, ...q } : { skill: key, ...q } })
+}
 function useAgent(a) {
-  if (a.kind === 'assistant') router.push('/chat?assistant=' + encodeURIComponent('agent:' + a.id))
-  else router.push('/chat?skill=' + encodeURIComponent('db:' + a.id))
+  const q = a.chips?.[0] ? { q: a.chips[0] } : {}
+  router.push({ path: '/chat', query: tab.value === 'assistant' ? { assistant: 'agent:' + a.id, ...q } : { skill: 'db:' + a.id } })
 }
 
 async function openShare(a) {
@@ -283,20 +312,23 @@ async function openShare(a) {
 }
 
 async function doShare() {
+  if (sharing.value) return
+  sharing.value = true
   try {
     await api(`/api/agents/${target.value.id}/share`, { method: 'POST', body: { username: shareTarget.value } })
-    ElMessage.success(`已共享给 ${shareTarget.value}（只读使用）`)
+    ElMessage.success(`已共享给 ${shareTarget.value}`)
     shares.value = await api(`/api/agents/${target.value.id}/shares`)
     shareTarget.value = ''
-  } catch (e) { ElMessage.error(String(e.message || e)) }
+  } catch (e) { ElMessage.error(String(e.message || e)) } finally { sharing.value = false }
 }
 
 async function unshare(sh) {
+  unBusy.value = sh.to_user
   try {
     await api(`/api/agents/${target.value.id}/share/${sh.to_user}`, { method: 'DELETE' })
-    ElMessage.success(`已撤销对 ${sh.to_user} 的共享`)
+    ElMessage.success('已撤销共享')
     shares.value = await api(`/api/agents/${target.value.id}/shares`)
-  } catch (e) { ElMessage.error(String(e.message || e)) }
+  } catch (e) { ElMessage.error(String(e.message || e)) } finally { unBusy.value = '' }
 }
 
 async function openPublish(a) {
@@ -308,51 +340,45 @@ async function openPublish(a) {
 }
 
 async function doPublish() {
+  if (publishing.value) return
+  publishing.value = true
   try {
     const r = await api(`/api/agents/${target.value.id}/publish`, {
       method: 'POST', body: { target: pubForm.value.target, org_id: pubForm.value.org_id || 0 }
     })
-    ElMessage.success(r.status === 'pending_sec' ? '已提交保密审' : '已提交双审：组长内容审 → 保密审')
+    ElMessage.success(r.status === 'pending_sec' ? '已提交，等待安全保密管理员审批' : '已提交，等待组长和安全保密管理员审批')
     pubDlg.value = false
     await load()
-  } catch (e) { ElMessage.error(String(e.message || e)) }
+  } catch (e) { ElMessage.error(String(e.message || e)) } finally { publishing.value = false }
 }
 
 async function del(a) {
-  try {
-    await ElMessageBox.confirm(`删除「${a.name}」？共享授权同时撤销，不可恢复。`, '删除确认', { type: 'warning' })
-  } catch (e) { return }
+  if (!(await confirmDanger(`删除「${a.name}」？已经共享给别人的会同时失效，删了不能恢复。`, '删除' + KIND_CN[tab.value], '删除'))) return
+  delBusy.value = a.id
   try {
     await api('/api/agents/' + a.id, { method: 'DELETE' })
-    ElMessage.success('已删除（写审计）')
+    ElMessage.success('已删除')
     await load()
-  } catch (e) { ElMessage.error(String(e.message || e)) }
+  } catch (e) { ElMessage.error(String(e.message || e)) } finally { delBusy.value = 0 }
 }
 
 onMounted(() => { load(); loadBuiltin() })
 </script>
 <style scoped>
-.ph { font-size: 18px; font-weight: 600; margin-bottom: 16px; overflow: hidden; }
-.sub { font-size: 12px; color: var(--hh-text3); font-weight: 400; margin-left: 10px; }
-.tabs { display: flex; gap: 22px; border-bottom: 1px solid var(--hh-border); margin-bottom: 14px; }
-.tabs button { border: 0; background: none; padding: 8px 2px 10px; margin-bottom: -1px; font-size: 13.5px; font-weight: 500; color: var(--hh-text2); cursor: pointer; border-bottom: 2px solid transparent; }
-.tabs button.on { color: var(--hh-primary); font-weight: 600; border-bottom-color: var(--hh-primary); }
 .sec { font-size: 13px; font-weight: 600; color: var(--hh-text2); margin: 14px 0 10px; }
 .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(250px, 1fr)); gap: 12px; }
-.card { background: var(--hh-surface); border: 1px solid var(--hh-border); border-radius: 9px; padding: 13px 14px; }
-.card.builtin { background: var(--hh-side); }
+.card { display: flex; flex-direction: column; }
+.hh-card.builtin { background: var(--hh-side); }
 .nm { font-size: 13.5px; font-weight: 600; display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
-.d { font-size: 12px; color: var(--hh-text3); margin-top: 4px; min-height: 18px; }
+.d { font-size: 12.5px; color: var(--hh-text2); margin-top: 4px; }
+.ex { margin-top: 8px; padding: 6px 9px; border: 1px dashed var(--hh-border-strong); border-radius: 8px;
+  background: var(--hh-bubble); font-size: 12px; line-height: 1.6; color: var(--hh-text2); }
 .chipsrow { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 8px; }
 .chip { font-size: 11px; color: var(--hh-text2); background: var(--hh-raised); border-radius: 999px; padding: 2px 10px; }
-.ops { margin-top: 10px; display: flex; align-items: center; gap: 2px; flex-wrap: wrap; }
+.ops { margin-top: auto; padding-top: 10px; display: flex; align-items: center; gap: 2px; flex-wrap: wrap; }
 .ronly { font-size: 11px; color: var(--hh-text3); }
-.empty { font-size: 12.5px; color: var(--hh-text3); padding: 18px 0; grid-column: 1 / -1; text-align: center; }
-.fhint { font-size: 11.5px; color: var(--hh-text3); margin-top: 4px; }
+.span { grid-column: 1 / -1; }
 .aidraft { display: flex; gap: 8px; width: 100%; }
 .aidraft .el-input { flex: 1; }
-.derr { color: var(--el-color-danger, #d92d20); }
-.shrlist { display: grid; gap: 4px; }
-.shr { display: flex; align-items: center; gap: 10px; font-size: 13px; padding: 6px 10px; border: 1px solid var(--hh-border); border-radius: 8px; }
-.shr .t { flex: 1; font-size: 11px; color: var(--hh-text3); }
+.derr { color: var(--el-color-danger); }
 </style>

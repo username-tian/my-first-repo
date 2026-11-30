@@ -21,7 +21,9 @@ New-Item -ItemType Directory -Force -Path "$BUILD\app" | Out-Null
 Copy-Item -Recurse "$SRV\hanhai_server" "$BUILD\app\hanhai_server"
 Copy-Item "$SRV\requirements.txt" "$BUILD\app\"
 Copy-Item -Recurse "$PRTL\dist" "$BUILD\app\static"          # 前端产物 → 后端单进程托管
-Copy-Item "$ROOT\code\deploy\install.sh" "$BUILD\"
+# 裸机包装的是裸机安装脚本：此前拷的是同名的 Docker 版 install.sh（查 docker、load 镜像、
+# compose up）——在没有 Docker 的目标机上第一步就报「未安装 docker」。包内统一叫 install.sh
+Copy-Item "$ROOT\code\deploy\install-baremetal.sh" "$BUILD\install.sh"
 Get-ChildItem -Recurse "$BUILD\app" -Include __pycache__,*.pyc -Force |
   Where-Object { $_.PSIsContainer -or $_.Name -like "*.pyc" } |
   Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
@@ -35,9 +37,11 @@ foreach ($pyver in 311, 312) {
   pip download -r "$SRV\requirements.txt" `
     --platform manylinux2014_x86_64 --platform manylinux_2_28_x86_64 --python-version $pyver --only-binary=:all: `
     -d "$BUILD\wheels"
-  pip download python-docx lxml `
+  pip download python-docx lxml uvloop `
     --platform manylinux2014_x86_64 --platform manylinux_2_28_x86_64 --python-version $pyver --only-binary=:all: `
     -d "$BUILD\wheels"
+  # uvloop 单列的原因：uvicorn[standard] 对它的依赖带 sys_platform!='win32' 标记，
+  # pip download 在 Windows 宿主上按宿主平台求值会静默跳过（2026-11-10 首次部署踩坑）
   if ($LASTEXITCODE -ne 0) { throw "wheel 下载失败（python $pyver）" }
 }
 

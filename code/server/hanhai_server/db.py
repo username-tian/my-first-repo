@@ -1,25 +1,37 @@
-"""数据模型（SQLite 演示版；生产切 PG+pgvector，模型结构一致）。"""
+"""数据模型（D80 起模拟生产：PostgreSQL 为主，SQLite 为无 PG 环境回落；模型结构一致）。"""
 import datetime as dt
 
-from sqlalchemy import (Boolean, JSON, BigInteger, ForeignKey, Integer, SmallInteger,
+from sqlalchemy import (Boolean, JSON, BigInteger, Float, ForeignKey, Integer, SmallInteger,
                         String, Text, event)
 from sqlalchemy.ext.asyncio import (AsyncSession, async_sessionmaker,
                                     create_async_engine)
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
-from .config import DB_PATH
+from .config import DB_PATH, PG_URL
 
-engine = create_async_engine(f"sqlite+aiosqlite:///{DB_PATH}")
+IS_PG = bool(PG_URL)
+# 模拟生产（D80）：.env.pg / HANHAI_PG_URL 在 → PostgreSQL(asyncpg)；否则 SQLite 演示回落
+# D83 连接池扩容（高并发标准）：11-14 压测 P0-1 实锤——默认池 5+10=15 连接、池等待
+# 30s，登录风暴 200 并发 0/200 全灭（一次登录短持 1-2 连接，PBKDF2 期间占用主连接）。
+# PG 下按 200 在线目标扩池；SQLite 单写者不受益，维持默认（进程内单测口径不变）。
+_engine_kwargs = {"pool_pre_ping": True}
+if IS_PG:
+    _engine_kwargs.update(pool_size=32, max_overflow=64, pool_timeout=10,
+                          pool_recycle=1800)
+engine = create_async_engine(PG_URL if IS_PG else f"sqlite+aiosqlite:///{DB_PATH}",
+                             **_engine_kwargs)
 
 
-@event.listens_for(engine.sync_engine, "connect")
-def _sqlite_pragma(dbapi_conn, _record):
-    """WAL + 等待锁 + 外键：并发写不报 database is locked，FK 真正生效。"""
-    cur = dbapi_conn.cursor()
-    cur.execute("PRAGMA journal_mode=WAL")
-    cur.execute("PRAGMA busy_timeout=5000")
-    cur.execute("PRAGMA foreign_keys=ON")
-    cur.close()
+if not IS_PG:
+    @event.listens_for(engine.sync_engine, "connect")
+    def _sqlite_pragma(dbapi_conn, _record):
+        """WAL + 等待锁 + 外键：并发写不报 database is locked，FK 真正生效。"""
+        cur = dbapi_conn.cursor()
+        cur.execute("PRAGMA journal_mode=WAL")
+        cur.execute("PRAGMA busy_timeout=5000")
+        cur.execute("PRAGMA foreign_keys=ON")
+        cur.close()
+
 async_session = async_sessionmaker(engine, class_=AsyncSession,
                                    expire_on_commit=False)
 
@@ -39,11 +51,11 @@ class User(Base):
     display_name: Mapped[str] = mapped_column(String(64))
     dept: Mapped[str] = mapped_column(String(64), default="")
     role: Mapped[str] = mapped_column(String(16))          # user/data/scene/sec/audit/sys
-    clearance: Mapped[int] = mapped_column(SmallInteger, default=1)  # 1公开..4机密
+    clearance: Mapped[int] = mapped_column(SmallInteger, default=1)  # 【已废弃】密级体系已放弃（D129），无代码读写；列暂留以免库迁移
     pwd: Mapped[str] = mapped_column(String(128), default="")        # pbkdf2$iter$salt$dk
     status: Mapped[str] = mapped_column(String(16), default="active")
-    pwd_changed_at: Mapped[int] = mapped_column(Integer, default=0)  # 早于此时间签发的 token 失效
-    last_active: Mapped[int] = mapped_column(Integer, default=0)     # 最近活跃毫秒（登录/请求节流刷新；不活跃禁用依据）
+    pwd_changed_at: Mapped[int] = mapped_column(BigInteger, default=0)  # 早于此时间签发的 token 失效（毫秒，PG 需 bigint）
+    last_active: Mapped[int] = mapped_column(BigInteger, default=0)     # 最近活跃毫秒（登录/请求节流刷新；不活跃禁用依据）
 
 
 class LoginFail(Base):
@@ -67,7 +79,7 @@ class KbSpace(Base):
     id: Mapped[int] = mapped_column(primary_key=True)
     name: Mapped[str] = mapped_column(String(128))
     scope: Mapped[str] = mapped_column(String(16))         # global/dept/personal
-    max_classification: Mapped[int] = mapped_column(SmallInteger, default=2)
+    max_classification: Mapped[int] = mapped_column(SmallInteger, default=2)  # 【已废弃】同 User.clearance
     note: Mapped[str] = mapped_column(String(256), default="")
     owner: Mapped[str] = mapped_column(String(64), default="")       # 个人库归属人
     org_id: Mapped[int] = mapped_column(Integer, default=0)          # 发布归属组织（0=无）
@@ -81,7 +93,7 @@ class Document(Base):
     id: Mapped[int] = mapped_column(primary_key=True)
     kb_id: Mapped[int] = mapped_column(ForeignKey("kb_spaces.id"))
     title: Mapped[str] = mapped_column(String(256))
-    classification: Mapped[int] = mapped_column(SmallInteger, default=1)
+    classification: Mapped[int] = mapped_column(SmallInteger, default=1)  # 【已废弃】同 User.clearance
     status: Mapped[str] = mapped_column(String(16), default="active")  # active/deleted
     enabled: Mapped[bool] = mapped_column(default=True)   # 停用条目：保留可审计但不进检索
     version: Mapped[int] = mapped_column(Integer, default=1)
@@ -166,7 +178,8 @@ class Friendship(Base):
 
 
 class KbShare(Base):
-    """知识库共享授权（只读）：好友密级不足时内容仍按密级过滤，共享不破密级。"""
+    """知识库共享授权（只读）：可见性 = 库级授权（共享 / 部门 / 个人归属），见 kb.visible_kbs；
+    不按内容再过滤（密级体系已放弃，D129）。"""
     __tablename__ = "kb_shares"
     id: Mapped[int] = mapped_column(primary_key=True)
     kb_id: Mapped[int] = mapped_column(ForeignKey("kb_spaces.id"))
@@ -230,7 +243,7 @@ class AgentShare(Base):
 class DocJob(Base):
     __tablename__ = "doc_jobs"
     id: Mapped[int] = mapped_column(primary_key=True)
-    job_type: Mapped[str] = mapped_column(String(32))   # fill/annotate/watermark/convert
+    job_type: Mapped[str] = mapped_column(String(32))   # fill/watermark/convert/chatdoc/bidcheck（annotate 随 D79 标注模块下线）
     input_name: Mapped[str] = mapped_column(String(128))
     status: Mapped[str] = mapped_column(String(16), default="queued")  # queued/running/done/failed
     owner: Mapped[str] = mapped_column(String(64))
@@ -245,6 +258,51 @@ class Notification(Base):
     title: Mapped[str] = mapped_column(String(128))
     body: Mapped[str] = mapped_column(String(256), default="")
     ts: Mapped[str] = mapped_column(String(32), default="")
+    is_read: Mapped[int] = mapped_column(Integer, default=0)   # D118 通知已读（账号级）
+
+
+class BidTask(Base):
+    """标书任务（D71）：审查（招标×投标逐条比对→偏离表）/ 制作（大纲→分章起草→合并稿）。
+    result 存 JSON：审查=要求明细+统计；制作=大纲+各章要点+产物 DocJob 指针。"""
+    __tablename__ = "bid_tasks"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    kind: Mapped[str] = mapped_column(String(16))          # review / draft
+    owner: Mapped[str] = mapped_column(String(64))
+    status: Mapped[str] = mapped_column(String(16), default="queued")  # queued/running/done/failed
+    progress: Mapped[str] = mapped_column(String(128), default="")
+    result: Mapped[str] = mapped_column(Text, default="")
+    input_name: Mapped[str] = mapped_column(String(128), default="")
+    created_at: Mapped[str] = mapped_column(String(32), default="")
+
+
+class ResearchTask(Base):
+    """科研任务（D123，四方股份蓝图第一批）：立项审查 lixiang / 结题审查 jieti /
+    申报成册 chengce。result 存 JSON：审查=申报信息卡+逐维意见；成册=材料清单+产物 DocJob 指针。"""
+    __tablename__ = "research_tasks"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    kind: Mapped[str] = mapped_column(String(16))          # lixiang / jieti / chengce
+    owner: Mapped[str] = mapped_column(String(64))
+    status: Mapped[str] = mapped_column(String(16), default="queued")  # queued/running/done/failed
+    progress: Mapped[str] = mapped_column(String(128), default="")
+    result: Mapped[str] = mapped_column(Text, default="")
+    input_name: Mapped[str] = mapped_column(String(128), default="")
+    created_at: Mapped[str] = mapped_column(String(32), default="")
+
+
+class GenJob(Base):
+    """生成类任务（D81 能力面板接真）：文转图 t2i / 视频制作 vid。
+    与 DocJob 同范式（留痕+通知+产物白名单），但产物类型 png/mp4、执行在
+    推理端点（llm_client 唯一出口），不经沙箱 worker。"""
+    __tablename__ = "gen_jobs"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    kind: Mapped[str] = mapped_column(String(8))            # t2i / vid
+    model: Mapped[str] = mapped_column(String(64), default="")
+    prompt: Mapped[str] = mapped_column(Text, default="")
+    status: Mapped[str] = mapped_column(String(16), default="queued")  # queued/running/done/failed
+    owner: Mapped[str] = mapped_column(String(64))
+    artifact: Mapped[str] = mapped_column(Text, default="")
+    error: Mapped[str] = mapped_column(String(256), default="")
+    created_at: Mapped[str] = mapped_column(String(32), default="")
 
 
 class Conversation(Base):
@@ -253,6 +311,10 @@ class Conversation(Base):
     username: Mapped[str] = mapped_column(String(64))
     title: Mapped[str] = mapped_column(String(256), default="")
     created_at: Mapped[str] = mapped_column(String(32), default="")
+    # D127 手动上下文压缩：早期轮次摘要 + 截止消息 id（id ≤ ctx_upto 的消息不再送模型，
+    # 原文保留可随时撤销；0=未压缩）
+    ctx_summary: Mapped[str] = mapped_column(Text, default="")
+    ctx_upto: Mapped[int] = mapped_column(Integer, default=0)
 
 
 class Message(Base):
@@ -302,12 +364,41 @@ class UsageLog(Base):
     day: Mapped[str] = mapped_column(String(10), default="")            # YYYY-MM-DD（聚合键）
     username: Mapped[str] = mapped_column(String(64), default="")
     model: Mapped[str] = mapped_column(String(64), default="")
-    scene: Mapped[str] = mapped_column(String(16), default="chat")      # chat/draft/codelab/sched
+    scene: Mapped[str] = mapped_column(String(16), default="chat")      # chat/draft/sched（codelab 场景随 D79 下线）
     prompt_tokens: Mapped[int] = mapped_column(Integer, default=0)
     completion_tokens: Mapped[int] = mapped_column(Integer, default=0)
     total_tokens: Mapped[int] = mapped_column(Integer, default=0)
     source: Mapped[str] = mapped_column(String(8), default="est")       # api/est
     conv_id: Mapped[int] = mapped_column(Integer, default=0)
+
+
+class RateHit(Base):
+    """限流计数（L8，D99）：按域+键的窗口限流 DB 化——多实例共享、重启不清零。
+    scope=限流域（apply 开户申请等），key=通常 IP，ts_ms=毫秒时间戳。"""
+    __tablename__ = "rate_hits"
+    id: Mapped[int] = mapped_column(BigInteger().with_variant(Integer, "sqlite"),
+                                    primary_key=True, autoincrement=True)
+    scope: Mapped[str] = mapped_column(String(32), index=True)
+    key: Mapped[str] = mapped_column(String(64), index=True)
+    ts_ms: Mapped[int] = mapped_column(BigInteger().with_variant(Integer, "sqlite"),
+                                       default=0)
+
+
+class Memory(Base):
+    """用户记忆（F-B，D98）：偏好/事实/经验/事件四类，让 agent 越用越好用。
+    涉密红线：记忆随人走（username 过滤，不跨账号）；scope 预留库/助手域绑定；
+    内容不进审计链（沿「对话内容不进审计」口径），审计只记动作 meta。"""
+    __tablename__ = "memories"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    username: Mapped[str] = mapped_column(String(64), index=True)
+    scope: Mapped[str] = mapped_column(String(16), default="personal")   # personal / kb / assistant
+    scope_key: Mapped[str] = mapped_column(String(128), default="")     # kb:{id} / assistant:{id}
+    kind: Mapped[str] = mapped_column(String(16), default="fact")       # pref/fact/exp/event
+    content: Mapped[str] = mapped_column(Text)
+    confidence: Mapped[float] = mapped_column(Float, default=0.8)
+    hits: Mapped[int] = mapped_column(Integer, default=0)               # 注入命中次数（反馈信号）
+    source_conv: Mapped[int] = mapped_column(Integer, default=0)        # 来源会话（蒸馏追溯）
+    ts: Mapped[str] = mapped_column(String(32), default="")
 
 
 class LoginSession(Base):
@@ -317,8 +408,42 @@ class LoginSession(Base):
     id: Mapped[int] = mapped_column(primary_key=True)
     username: Mapped[str] = mapped_column(String(64))
     token_hash: Mapped[str] = mapped_column(String(64), unique=True)    # sha256(token)
-    iat: Mapped[int] = mapped_column(Integer, default=0)                # 签发毫秒
-    exp: Mapped[int] = mapped_column(Integer, default=0)                # 过期毫秒
+    iat: Mapped[int] = mapped_column(BigInteger, default=0)             # 签发毫秒（PG bigint）
+    exp: Mapped[int] = mapped_column(BigInteger, default=0)             # 过期毫秒（PG bigint）
     revoked: Mapped[bool] = mapped_column(Boolean, default=False)
     revoked_by: Mapped[str] = mapped_column(String(64), default="")     # 踢出原因标记
     ts: Mapped[str] = mapped_column(String(32), default="")
+
+
+class KbIngestJob(Base):
+    """知识库批量入库异步任务（D109）：deep VL 图纸解析慢（10-30s/张）超出
+    同步接口承受——上传即返回 job，后台逐文件入库，进度可查，完成站内通知。
+    文本/OCR 快路径仍走同步端点（实测 50×txt=1s，不异步化）。"""
+    __tablename__ = "kb_ingest_jobs"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    kb_id: Mapped[int] = mapped_column(Integer, default=0)
+    username: Mapped[str] = mapped_column(String(64))
+    total: Mapped[int] = mapped_column(Integer, default=0)
+    done: Mapped[int] = mapped_column(Integer, default=0)
+    failed: Mapped[int] = mapped_column(Integer, default=0)
+    status: Mapped[str] = mapped_column(String(16), default="running")   # running/done
+    results: Mapped[list] = mapped_column(JSON, default=list)
+    created_at: Mapped[str] = mapped_column(String(32), default="")
+    finished_at: Mapped[str] = mapped_column(String(32), default="")
+
+
+class AgentTask(Base):
+    """长程智能体任务（D107）：丢一个目标后台自主跑——工具循环复用插件注册表，
+    每轮步骤增量落库（前端轮询进度），完成/失败站内通知。防失控：轮数/时长/
+    连续失败三闸与 chat 工具轮同口径。"""
+    __tablename__ = "agent_tasks"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    username: Mapped[str] = mapped_column(String(64))
+    goal: Mapped[str] = mapped_column(Text, default="")                 # 目标（自然语言）
+    status: Mapped[str] = mapped_column(String(16), default="running")  # running/done/failed
+    steps: Mapped[list] = mapped_column(JSON, default=list)             # [{round,tool,label,ok,brief}]
+    answer: Mapped[str] = mapped_column(Text, default="")               # 最终交付（全文）
+    artifact_id: Mapped[int] = mapped_column(Integer, default=0)        # 产物 job（可多个时存 steps）
+    err: Mapped[str] = mapped_column(String(256), default="")
+    created_at: Mapped[str] = mapped_column(String(32), default="")
+    finished_at: Mapped[str] = mapped_column(String(32), default="")

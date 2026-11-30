@@ -1,0 +1,39 @@
+# 瀚海明微 · 单容器 SQLite 拓扑（与 systemd 部署等价的容器化版本）
+# 用法：把本文件与 Dockerfile、.env 放进离线包解压目录，然后
+#   docker compose up -d --build
+# 数据全部落在宿主机 ./data 与 ./uploads（容器随便删，数据不丢）
+services:
+  hanhai:
+    build:
+      context: .
+      # 离线环境（拉不到 Docker Hub）用 Dockerfile.offline：
+      # .env 里设 DOCKERFILE_NAME=Dockerfile.offline
+      dockerfile: ${DOCKERFILE_NAME:-Dockerfile}
+    image: hanhai:latest
+    container_name: hanhai
+    restart: unless-stopped
+    ports:
+      - "8000:8000"
+    environment:
+      # 必填：随机 JWT 密钥（同目录 .env 提供；生成法见 README）
+      HANHAI_JWT_SECRET: ${HANHAI_JWT_SECRET:?请在 .env 中设置 HANHAI_JWT_SECRET}
+      # 1=演示数据；正式上线建好账号后改 0 并 docker compose up -d 重建
+      HANHAI_SEED: ${HANHAI_SEED:-1}
+      # 本拓扑用 SQLite（演示/练手）：显式放行开发模式闸——生产启动要求 PostgreSQL（见 hanhai_server/config.py）
+      HANHAI_ALLOW_DEV: "1"
+      # 可选：LLM 推理端点（OpenAI 兼容；留空走内置模拟回答）
+      HANHAI_LLM_BASE_URL: ${HANHAI_LLM_BASE_URL:-}
+      HANHAI_LLM_API_KEY: ${HANHAI_LLM_API_KEY:-}
+    volumes:
+      # 数据库（hanhai.db + WAL 伴生文件整目录落卷）
+      - ./data:/opt/hanhai/data
+      # 上传产物
+      - ./uploads:/opt/hanhai/app/uploads
+    # 容器内资源上限（按需调整；4G 内存的练手 VM 给 2G 稳妥）
+    deploy:
+      resources:
+        limits:
+          memory: 2g
+    logging:
+      driver: json-file
+      options: { max-size: "10m", max-file: "3" }

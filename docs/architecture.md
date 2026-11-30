@@ -1,9 +1,40 @@
-# 总体架构 v0.2（讨论稿）
+# 总体架构（现状 v0.9 + 目标态 v0.2 规划）
 
-> 相对 v1.0 开发文档的变化：去掉 Dify，自研门户与编排；新增沙箱执行器与插件体系；
-> 检索/审计/数据模型沿用原文档 §4–§6 设计不变。
+> **阅读指引**：§0 是已实现的现状（代码为准）；§1–§6 为**目标态规划**（原 v0.2 讨论稿，未实现，
+> 切换前置条件见架构体检报告升级路线）。两态混读会得出错误结论——凡「规划」「目标」字样均未落地。
 
-## 1. 组件视图
+## 0. 现状架构（v0.9.18 起，代码为准）
+
+```
+ 浏览器（Vue 3 SPA，Element Plus；由后端 static/ 托管，同源无 Nginx）
+    │ HTTP / SSE（同源）
+ ┌──▼──────────────────────────────────────────────┐
+ │ FastAPI 模块化单体（hanhai_server，单进程 --workers 1）│
+ │  认证 JWT 60min + D57 单会话顶替（login_sessions 表）  │
+ │  审计哈希链（进程内写锁串行——多副本会分叉，B1）        │
+ │  沙箱：python 子进程（同机，超时强杀），无容器/独立 worker│
+ │  调度/限流/运行时配置：进程内（M7）                    │
+ │  守护：run_server.py（uvicorn 挂 3s 自动拉起，装 .jwt_secret）│
+ └──┬─────────────────────────┬───────────────────┘
+    │ PostgreSQL 16 + pgvector（D80 起主库；   │ OpenAI 兼容端点（httpx：
+    │ E:\hanhai\tools\pgsql 免安装版，.env.pg  │ 本地 llama.cpp 或外联，可配多模型）
+    │ 凭据 gitignored；SQLite 为无 PG 回落）    │
+```
+
+- **D80（2026-11-16）模拟生产切换**：主库 SQLite→PostgreSQL 16.9（asyncpg，连接串取
+  `code/server/.env.pg` 的 `HANHAI_PG_URL`，无该文件回落 SQLite——进程内单测可用）；
+  全量数据迁移 32698 行对账一致；备份链路 pg_dump -Fc（恢复走离线 pg_restore）；
+  模型层四列毫秒时间戳 Integer→BigInteger（PG int32 严格性暴露的潜在溢出）。
+  pgvector 向量列/HNSW/检索 SQL 化见当轮 CHANGELOG（若未落地则以 CHANGELOG 为准）。
+- **无** Redis / MinIO / Nginx / portal-server 副本 / sandbox-worker：
+  `deploy/docker-compose.yml` 是与代码脱节的规划稿（M5，勿按其部署）；
+- 单进程是审计链与调度器的硬约束（B1/M7）；扩容路径见 [audit/2026-11-14-架构体检报告](audit/2026-11-14-架构体检报告.md) 升级路线；
+- 会话安全现状：JWT 60min + 改密/停用即时吊销 + 登录失败锁定 + D57 并发会话上限（默认 1），
+  **无**分钟级空闲重认证（D9 目标项未做）。
+
+---
+
+## 1. 组件视图（目标态规划 · 未实现）
 
 ```
  浏览器（Vue 3 门户，Element Plus）
@@ -53,14 +84,14 @@
 - 一切"能不能看"的判定只在 retrieval 做（SQL 内过滤 + 返回前二次校验）；
 - 一切"跑不跑得起来"的判定只在 sandbox 做（容器加固清单）；
 - 一切敏感动作必进 audit（检索/原文查看/文档任务/导出/密级变更/审批/**生成的 SQL**）；
-- 会话安全硬项（D9）：JWT≤30min + Redis 会话表即时吊销、登录失败锁定、空闲 15 分钟重认证、
-  并发会话=1、敏感操作重认证；账号生命周期与双账号制见 decisions.md D9；
+- 会话安全硬项（D9 目标态）：JWT≤30min + Redis 会话表即时吊销、登录失败锁定、空闲 15 分钟重认证、
+  并发会话=1、敏感操作重认证。**现状实现见 §0**（60min + 登记表顶替，无 Redis/空闲重认证）；
 - **公文工作台（P1）= doc-ops + 审批中心 + 公文状态机（起草→核稿→审阅→定稿）编排**，
   复用同一套沙箱与审计，不引入通用工作流引擎；
 - **数据问答（P1）**：业务库走只读副本接入，表级权限随角色过滤，仅 SELECT（白名单解析校验），
   超时 10s / 最多返回 500 行，SQL 与结果行数全量审计。
 
-## 4. 并发与扩展（20 → 200 人）
+## 4. 并发与扩展（目标态规划 · 未实现；现状实测容量见 launch-test-report）
 
 | 层 | 扩展手段 |
 |---|---|
@@ -73,7 +104,9 @@
 
 ## 5. 部署形态
 
-- 开发/联调：`code/deploy/docker-compose.yml`（server + portal + PG + Redis + MinIO + sandbox）；
+- **现状交付**：`pack-offline.ps1` 离线包 + `install.sh`（systemd、单进程、SQLite）；
+- 目标态联调拓扑：`code/deploy/docker-compose.yml`（**规划稿，与代码脱节 M5，勿用**：引用不存在的
+  Dockerfile 与 HANHAI_DB_URL，双副本违反审计链单写者约束 B1）；
 - 离线交付：`offline/` 打包流程沿用 v1.0 §7（镜像 tar、wheels、模型权重、SHA256SUMS、
   前滚/回滚迁移成对交付），新增：doc/code 两个沙箱镜像、LibreOffice 与中文字体、插件包。
 - **国产算力适配（若为海光 DCU，见 decisions.md D7）**：推理镜像用 DTK 适配版 vLLM

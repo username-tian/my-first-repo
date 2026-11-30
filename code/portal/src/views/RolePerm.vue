@@ -1,14 +1,14 @@
 <template>
   <div>
-    <h2 class="ph">角色与权限 <span class="sub">保密管理员配置 · 变更写审计 · 三员边界制度固定</span></h2>
+    <h2 class="hh-page-head">角色与权限 <span class="hh-sub">保密管理员配置 · 变更写审计 · 三员边界制度固定</span></h2>
 
-    <div class="toolbar">
+    <div class="hh-toolbar">
       <el-button type="primary" :loading="saving" @click="saveAll">保存修改</el-button>
       <el-button @click="newDlg = true">＋ 新建自定义角色</el-button>
-      <span class="hint">勾选业务/自定义角色可用的功能菜单；「工作台」恒有；治理与系统入口不进分配池。</span>
+      <span class="hint">勾选业务/自定义角色可用的功能菜单；「工作台」恒有；受控功能（文转图/视频/标书/代码工坊等）默认关闭，按需开放。</span>
     </div>
 
-    <div class="panel">
+    <div class="hh-card hh-card--roomy">
       <el-table :data="m.rows">
         <el-table-column prop="name" label="功能菜单" min-width="130" fixed />
         <el-table-column v-for="c in m.cols" :key="c.key" align="center" min-width="112">
@@ -20,23 +20,21 @@
             </div>
           </template>
           <template #default="{ row }">
+            <!-- D122：矩阵只含可分配行（治理/系统页不再显示"—"）；工作台恒有 -->
             <el-checkbox v-if="row.menu === 'dash'" :model-value="true" disabled />
-            <el-checkbox v-else-if="row.assignable" v-model="edit[c.key][row.menu]" />
-            <el-tooltip v-else content="治理/系统入口仅三员固定拥有，不进分配池" placement="top">
-              <span class="lockcell">—</span>
-            </el-tooltip>
+            <el-checkbox v-else v-model="edit[c.key][row.menu]" />
           </template>
         </el-table-column>
       </el-table>
     </div>
 
-    <div class="panel">
+    <div class="hh-card hh-card--roomy">
       <div class="phd"><h3>三员管理角色（制度锁定，不可调整）</h3></div>
       <div class="admrow" v-for="a in m.admin" :key="a.key">
         <b>{{ a.label }}</b>
         <span>{{ a.menus.join(' · ') }}</span>
       </div>
-      <div class="fhint">依据分级保护要求：系统管理员不得审批安全策略/查看审计；保密管理员不配业务功能；审计员只读且自身操作留痕。</div>
+      <div class="hh-hint">依据分级保护要求：系统管理员不得审批安全策略/查看审计；保密管理员不配业务功能；审计员只读且自身操作留痕。</div>
     </div>
 
     <!-- 新建自定义角色 -->
@@ -57,8 +55,11 @@
   </div>
 </template>
 <script setup>
+/** 角色与权限：业务/自定义角色的功能菜单分配矩阵（保密管理员配置）。
+ *  三员角色制度锁定不可调；保存/新建/删除均写审计，账号重新登录后生效。 */
 import { onMounted, reactive, ref } from 'vue'
-import { ElMessage, ElMessageBox } from 'element-plus'
+import { ElMessage } from 'element-plus'
+import { confirmDanger } from '../ui'
 import { api } from '../api'
 
 const m = ref({ cols: [], rows: [], admin: [] })
@@ -86,7 +87,7 @@ async function saveAll() {
       if (JSON.stringify([...menus].sort()) === JSON.stringify([...cur].sort())) continue
       await api('/api/roleperm/menus', { method: 'POST', body: { role: c.key, menus } })
     }
-    ElMessage.success('角色菜单已保存（写审计），相关账号重新登录后生效')
+    ElMessage.success('菜单已保存，相关账号重新登录后生效')
     await load()
   } catch (e) { ElMessage.error(String(e.message || e)) }
   finally { saving.value = false }
@@ -107,14 +108,10 @@ async function createRole() {
 }
 
 async function delRole(c) {
-  try {
-    await ElMessageBox.confirm(
-      `删除自定义角色「${c.label}」？仍占用该角色的用户会删除失败。`, '删除确认',
-      { type: 'warning' })
-  } catch (e) { return }
+  if (!(await confirmDanger(`删除自定义角色「${c.label}」？仍占用该角色的用户会删除失败。`, '删除确认', '删除'))) return
   try {
     await api(`/api/roleperm/roles/${c.key}`, { method: 'DELETE' })
-    ElMessage.success('已删除（写审计）')
+    ElMessage.success('已删除')
     await load()
   } catch (e) { ElMessage.error(String(e.message || e)) }
 }
@@ -122,20 +119,15 @@ async function delRole(c) {
 onMounted(load)
 </script>
 <style scoped>
-.ph { font-size: 18px; font-weight: 600; margin-bottom: 16px; }
-.sub { font-size: 12px; color: var(--hh-text3); font-weight: 400; margin-left: 10px; }
-.toolbar { display: flex; align-items: center; gap: 10px; margin-bottom: 12px; }
 .hint { font-size: 11.5px; color: var(--hh-text3); }
-.panel { background: var(--hh-surface); border: 1px solid var(--hh-border); border-radius: 9px; padding: 16px 18px; margin-bottom: 14px; }
-.panel h3 { font-size: 14px; font-weight: 600; margin-bottom: 10px; }
+.hh-card { margin-bottom: 14px; }
+.hh-card h3 { font-size: 14px; font-weight: 600; margin-bottom: 10px; }
 .phd { margin-bottom: 10px; }
 .colhd { display: flex; align-items: center; justify-content: center; gap: 6px; }
 .colhd .del { border: 0; background: transparent; color: var(--hh-text3); cursor: pointer; font-size: 11px; padding: 0 2px; border-radius: 4px; }
 .colhd .del:hover { color: #d92d20; background: rgba(217, 45, 32, .12); }
-.lockcell { color: var(--hh-text3); }
 .admrow { display: flex; gap: 12px; padding: 8px 2px; border-bottom: 1px solid var(--hh-border); font-size: 13px; align-items: baseline; }
 .admrow:last-of-type { border-bottom: 0; }
 .admrow b { flex: none; width: 190px; }
 .admrow span { color: var(--hh-text2); font-size: 12.5px; }
-.fhint { font-size: 11.5px; color: var(--hh-text3); margin-top: 10px; }
 </style>

@@ -1,10 +1,11 @@
 # -*- coding: utf-8 -*-
 """DAP 化改造回归：团队授权（使用/编辑）· 组织管理 · 运维四件套 · 导出登记制 · 去密级"""
+import os
 import json
 import urllib.request
 import urllib.error
 
-BASE = "http://127.0.0.1:8000"
+BASE = os.environ.get("BASE", "http://127.0.0.1:8000")     # D129：环境变量化，可指向隔离实例
 PASS = [0, 0]
 
 

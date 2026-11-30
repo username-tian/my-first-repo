@@ -2,7 +2,10 @@
   <div class="cl-page">
     <div class="ph">
       <h2>代码工坊</h2>
-      <span class="d">本地项目导入 · 编程助手 · 沙箱运行（Python / JavaScript）</span>
+      <span class="d">本地项目导入 · 编程助手 · 代码运行（Python / JavaScript）</span>
+      <!-- D129：运行环境的隔离等级如实标注——受限模式不冒充完整隔离，悬停看明细 -->
+      <el-tag v-if="sandbox.level" class="sb" size="small" effect="plain"
+              :type="sandbox.level === 'isolated' ? 'success' : 'warning'" :title="sandbox.detail">{{ sandbox.label }}</el-tag>
     </div>
 
     <div class="cl-grid">
@@ -66,6 +69,8 @@
               <el-tag v-if="!r.dir && r.lang" size="small" effect="plain" class="ftag">{{ r.lang }}</el-tag>
               <span v-if="!r.dir" class="fs">{{ r.size }} 字节</span>
               <span v-if="!r.dir" class="dl" title="下载到本机" @click.stop="dlFile(r.path)">下载</span>
+              <span v-if="!r.dir" class="dl rm" title="删除该文件" @click.stop="rmFile(r.path)">删除</span>
+              <span v-else-if="r.depth === 0" class="dl rm" title="删除整个项目目录" @click.stop="rmProject(r.path)">删项目</span>
             </div>
             <div v-if="!files.length" class="empty">暂无文件——保存 / 运行生成 / 导入 zip 项目</div>
           </div>
@@ -93,8 +98,13 @@
 </template>
 
 <script setup>
+/** 代码工坊：Python/Node 隔离执行 + 个人持久工作区 + AI 编程助手（D16/D35/D54 形态）。
+ *  D79 下线，D120 恢复——受控开关：菜单默认不配任何角色，保密管理员在「角色与权限」
+ *  矩阵按角色开放（与标书工作台 D119 同款）；后端全端点菜单闸门。
+ *  D129：执行走后端隔离执行器，页头按 /api/codelab/sandbox 如实标注隔离等级。 */
 import { computed, onMounted, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
+import { confirmDanger } from '../ui'
 import { VideoPlay, Document, Folder, FolderOpened } from '@element-plus/icons-vue'
 import { api, fetchT, getToken } from '../api'
 
@@ -137,6 +147,11 @@ async function loadRuntimes() {
       draftLang.value = (runtimes.value.find(r => r.ready) || {}).id || 'python'
     }
   } catch (e) { /* 探测失败按仅 Python 兜底 */ }
+}
+// D129 隔离等级（隔离运行 / 受限运行）：取不到就不标注，不写死文案
+const sandbox = ref({})
+async function loadSandbox() {
+  try { sandbox.value = await api('/api/codelab/sandbox', { silent: true }) } catch (e) { /* 不标注 */ }
 }
 
 // 工作区文件树：目录可折叠，文件按相对路径组织（D35）
@@ -244,6 +259,25 @@ async function dlFile(name) {
   a.href = URL.createObjectURL(blob); a.download = name.split('/').pop(); a.click(); URL.revokeObjectURL(a.href)
 }
 function pickZip() { zipEl.value?.click() }
+/** D123 真实使用补全：工作区文件/项目删除（原来导入导错只能越积越多） */
+async function rmFile(name) {
+  if (!(await confirmDanger(`删除文件 ${name}？不可恢复。`, '删除文件', '删除'))) return
+  try {
+    await api(`/api/codelab/file?name=${encodeURIComponent(name)}`, { method: 'DELETE' })
+    if (curFile.value === name) { curFile.value = ''; code.value = '' }
+    await loadFiles()
+    ElMessage.success(`已删除 ${name}`)
+  } catch (e) { ElMessage.error(String(e.message || e)) }
+}
+async function rmProject(name) {
+  if (!(await confirmDanger(`删除整个项目目录 ${name}/（含全部文件）？不可恢复。`, '删除项目', '删除'))) return
+  try {
+    const r = await api(`/api/codelab/project?name=${encodeURIComponent(name)}`, { method: 'DELETE' })
+    if (curFile.value.startsWith(name + '/')) { curFile.value = ''; code.value = '' }
+    await loadFiles()
+    ElMessage.success(`已删除项目 ${name}（${r.files} 个文件）`)
+  } catch (e) { ElMessage.error(String(e.message || e)) }
+}
 async function doImport(e) {
   const f = e.target.files?.[0]
   e.target.value = ''
@@ -278,6 +312,7 @@ function syncScroll(e) {
 onMounted(async () => {
   loadFiles()
   loadRuntimes()
+  loadSandbox()
   try {
     const r = await api('/api/llm/models?type=chat')
     aiModels.value = r.models || []
@@ -291,6 +326,7 @@ onMounted(async () => {
 .ph { display: flex; align-items: baseline; gap: 12px; margin-bottom: 12px; }
 .ph h2 { font-family: var(--hh-serif); font-size: 19px; font-weight: 600; color: var(--hh-ink); }
 .ph .d { font-size: 12.5px; color: var(--hh-text3); }
+.ph .sb { align-self: center; }
 .cl-grid { flex: 1; min-height: 0; display: grid; grid-template-columns: 1.35fr 1fr; gap: 14px; }
 .panel { background: var(--hh-surface); border: 1px solid var(--hh-border); border-radius: 9px;
   box-shadow: var(--hh-shadow-sm); padding: 12px 14px; display: flex; flex-direction: column; min-height: 0; }
@@ -333,6 +369,7 @@ h3 i { width: 4px; height: 14px; background: linear-gradient(var(--hh-primary), 
 .frow .ftag { flex: none; transform: scale(.9); }
 .ai-panel { flex: none; max-height: 272px; }
 .frow .dl { flex: none; font-size: 11px; color: var(--hh-primary); cursor: pointer; padding: 0 2px; }
+.frow .dl.rm { color: var(--el-color-danger); }
 .aim { display: block; margin-top: 6px; font-size: 11px; color: var(--hh-text3); text-align: right; }
 .airow { display: flex; gap: 8px; margin-bottom: 8px; }
 .ctxsel { width: 100%; margin-bottom: 8px; }

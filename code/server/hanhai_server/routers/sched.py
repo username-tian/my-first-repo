@@ -7,20 +7,22 @@
 """
 import asyncio
 import datetime as dt
+import time
 
-import httpx
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 from sqlalchemy import case, delete, func, select
 
 from .. import config as cfg
 from ..audit import write
-from ..auth import current_user
-from ..config import LLM_API_KEY
-from ..db import (Notification, SchedRun, SchedTask, User, async_session)
+from ..auth import current_user, require_menu
+from ..llm_client import build_chain, complete
+from ..db import (Notification, RateHit, SchedRun, SchedTask, User, async_session)
 from .kb import _rank, _visible_ids
 
-router = APIRouter(prefix="/api", tags=["sched"])
+# D129 菜单闸门：「定时任务」入口可被保密员从角色收回，接口必须同样拒绝（非只藏入口）
+router = APIRouter(prefix="/api", tags=["sched"],
+                   dependencies=[Depends(require_menu("sched"))])
 
 _WD = "一二三四五六日"
 
@@ -88,7 +90,6 @@ async def _execute(task_id: int) -> None:
         return
     _running.add(task_id)
     try:
-        now = dt.datetime.now().strftime("%Y-%m-%d %H:%M")
         async with async_session() as s:
             t = await s.get(SchedTask, task_id)
             if not t or not t.enabled:
@@ -100,9 +101,21 @@ async def _execute(task_id: int) -> None:
             if owner is None:
                 run.err = "创建人账号已注销，任务停用"
                 t.enabled = False
+            elif owner.status != "active":
+                # D129：停用账号的任务不执行、不打扰（停用期间不产生失败通知），也不自动
+                # 停用——账号恢复后按规则自动继续。推进 next_run 防止每个 tick 反复查库，
+                # 留一条 sched_skip 审计便于事后核对。
+                t.next_run = _next_run(t.rule, dt.datetime.now())
+                await write(s, t.username, "sched_skip", f"{t.name} {rule_text(t.rule)}",
+                            {"reason": "创建人账号已停用，本次未执行"})
+                await s.commit()
+                return
             else:
-                vis = await _visible_ids(s, owner)
-                if t.kb_id not in vis:
+                # D129：运行时同样复核菜单——角色被收回「定时任务」或「知识库」菜单后，
+                # 存量任务不能再以该身份检索（藏入口不拦请求＝假权限，与接口闸门同口径）
+                if not {"sched", "kb"} <= set(cfg.effective_menus(owner.role)):
+                    run.err = "创建人角色已无「定时任务」或「知识库」菜单，本次未执行——请联系保密管理员恢复权限"
+                elif t.kb_id not in await _visible_ids(s, owner):
                     run.err = "知识库授权已变更（不再对该账号开放），本次未执行——请编辑任务重选库"
                 else:
                     from ..db import Chunk, Document, KbSpace
@@ -118,32 +131,27 @@ async def _execute(task_id: int) -> None:
                                                kb_row.embed_model if kb_row else "")
                     hits = _rank(t.query, rows, 5, qvs)
                     ctx = "".join(
-                        f"[{i}] {r['doc_title']} 第 {r['page_no']} 页：{r['content']}\n"
+                        f"[{i}] {r['doc_title']} 第 {r['page_no']} 段：{r['content']}\n"
                         for i, r in enumerate(hits, 1))
                     run.records = hits
-                    _base, _key = cfg.llm_target(cfg.user_default_model(t.username))
-                    if _base:
+                    _chain = build_chain(cfg.user_default_model(t.username), t.username)
+                    if _chain:
                         prompt = (f"你是涉密内网知识助手，仅依据以下引用内容回答，逐条标注出处；"
                                   f"没有依据就直说不知道。\n\n引用：\n{ctx or '（无）'}\n\n问题：{t.query}")
-                        headers = {"Authorization": f"Bearer {_key}"} if _key else {}
+                        _stats: dict = {}
                         try:
-                            async with httpx.AsyncClient(timeout=90) as cli:
-                                resp = await cli.post(
-                                    f"{_base}/chat/completions", headers=headers,
-                                    json={"model": cfg.LLM_MODEL, "stream": False,
-                                          "messages": [{"role": "user", "content": prompt}]})
-                                resp.raise_for_status()
-                                run.answer = resp.json()["choices"][0]["message"]["content"] or ""
-                                run.ok = True
-                                from ..usage import log_usage_mixed
-                                await log_usage_mixed(t.username, cfg.LLM_MODEL,
-                                                      resp.json().get("usage"),
-                                                      prompt, run.answer, scene="sched")
+                            run.answer = await complete(
+                                [{"role": "user", "content": prompt}], _chain, stats=_stats)
+                            run.ok = True
+                            from ..usage import log_usage_mixed
+                            await log_usage_mixed(t.username, _stats.get("model", cfg.LLM_MODEL),
+                                                  _stats.get("usage"),
+                                                  prompt, run.answer, scene="sched")
                         except Exception as e:
                             run.err = f"模型调用失败：{str(e)[:120]}"
                     else:
                         run.answer = (f"根据现行制度（命中 {len(hits)} 条依据）：\n"
-                                      + "".join(f"[{i}] {r['doc_title']} 第 {r['page_no']} 页："
+                                      + "".join(f"[{i}] {r['doc_title']} 第 {r['page_no']} 段："
                                                 f"{r['content']}\n" for i, r in enumerate(hits, 1))
                                       + f"\n以上为「{t.query}」的依据；未命中依据恕无法作答。（未配置推理端点，模拟模式）")
                         run.ok = True
@@ -164,13 +172,111 @@ async def _execute(task_id: int) -> None:
         _running.discard(task_id)
 
 
+# ---------- 回收助手（删库 / 删号时由 social.admin 在同一事务内调用）----------
+
+async def purge_tasks_for_kb(s, kb_id: int, kb_name: str = "") -> int:
+    """删库前回收引用该库的定时任务（含运行记录）并通知任务主，返回移除条数。
+
+    sched_tasks.kb_id 有外键指向 kb_spaces：不先清理，删库会在提交时外键违例（500）。
+    好友在被共享的库上建的定时任务也一并移除（库没了任务无从执行）。"""
+    rows = (await s.execute(
+        select(SchedTask.username, SchedTask.name).where(SchedTask.kb_id == kb_id))).all()
+    if not rows:
+        return 0
+    await s.execute(delete(SchedRun).where(SchedRun.task_id.in_(
+        select(SchedTask.id).where(SchedTask.kb_id == kb_id)))
+        .execution_options(synchronize_session=False))
+    await s.execute(delete(SchedTask).where(SchedTask.kb_id == kb_id)
+                    .execution_options(synchronize_session=False))
+    for owner, name in rows:
+        s.add(Notification(username=owner, title="定时任务已移除",
+                           body=f"「{name}」所用的知识库「{kb_name or kb_id}」已被删除，任务随之移除",
+                           ts=dt.datetime.now().strftime("%m-%d %H:%M")))
+    return len(rows)
+
+
+async def purge_tasks_for_user(s, username: str) -> int:
+    """删号时回收其名下定时任务（含运行记录）——与知识库/会话同属「名下内容已回收」。
+    必须先于删其知识库执行（外键）。"""
+    sub = select(SchedTask.id).where(SchedTask.username == username)
+    await s.execute(delete(SchedRun).where(SchedRun.task_id.in_(sub))
+                    .execution_options(synchronize_session=False))
+    res = await s.execute(delete(SchedTask).where(SchedTask.username == username)
+                          .execution_options(synchronize_session=False))
+    return int(res.rowcount or 0)
+
+
 # ---------- 调度循环（main.lifespan 启动） ----------
+
+async def daily_alerts() -> None:
+    """F5（D97）数据预警（调度循环每日首 tick）：坐席 ≥90%/超席、1 小时登录失败 ≥100
+    ——站内通知三员 + write_bg 审计（软口径，不阻断业务）。"""
+    from sqlalchemy import func as _f
+    from ..db import Setting, User, Notification
+    from ..audit import write_bg
+    from .. import config as cfg
+    from ..licensing import verify
+    alerts: list[str] = []
+    async with async_session() as s:
+        n = (await s.execute(
+            select(_f.count()).select_from(User)
+            .where(User.status == "active",
+                   User.role.notin_(cfg.ADMIN_ROLES)))).scalar() or 0
+        row = await s.get(Setting, "license")
+        lic = verify(row.value) if row and row.value else None
+        if lic and int(lic.get("seats") or 0):
+            seats = int(lic["seats"])
+            if n > seats:
+                alerts.append(f"超席：在职业务账号 {n} 超授权坐席 {seats}（软告警）")
+            elif n >= seats * 0.9:
+                alerts.append(f"坐席将满：{n}/{seats}（≥90%）")
+        # 数据源＝security.record_fail 落的失败流水（rate_hits，scope=login_fail）。
+        # 此前查的是 login_fails.ts——该表没有 ts 列，必抛 AttributeError 又被吞，预警从未生效
+        try:
+            hour_ago_ms = int((time.time() - 3600) * 1000)
+            fails = (await s.execute(
+                select(_f.count()).select_from(RateHit)
+                .where(RateHit.scope == "login_fail",
+                       RateHit.ts_ms >= hour_ago_ms))).scalar() or 0
+            if fails >= 100:
+                alerts.append(f"1 小时内登录失败 {fails} 次（疑似暴力尝试）")
+        except Exception as e:
+            print("[sched] 登录失败预警查询出错:", type(e).__name__, e)
+    if alerts:
+        msg = "；".join(alerts)
+        async with async_session() as s:
+            admins = (await s.execute(
+                select(User.username).where(User.status == "active",
+                                            User.role.in_(cfg.ADMIN_ROLES)))).scalars().all()
+            for a in admins:
+                s.add(Notification(username=a, title="数据预警", body=msg[:200], ts="刚刚"))
+            await s.commit()
+        await write_bg("system", "alert", msg[:120])
+
 
 async def scheduler_loop() -> None:
     print("[sched] 定时任务调度循环已启动（30s tick）")
     _usage_cleaned_day = ""     # D59：用量表滚动清理节流（每天一次）
+    _alerts_day = ""            # F5（D97）：数据预警节流（每天一次）
+    # M7（D99）：多实例唯一调度——PG 下以会话级 advisory 锁竞选 leader，
+    # 未取得者待机（不跑任务不清理不预警）；单实例/SQLite 不受影响
+    _leader, _lead_conn = True, None
+    try:
+        from ..db import IS_PG, engine
+        from sqlalchemy import text
+        if IS_PG:
+            _lead_conn = await engine.connect()
+            _leader = bool((await _lead_conn.execute(
+                text("SELECT pg_try_advisory_lock(97007)"))).scalar())
+            if not _leader:
+                print("[sched] 未取得 leader 锁——本实例待机（M7 多实例唯一调度）")
+    except Exception:
+        _leader = True           # 取锁失败保守回落单实例行为
     while True:
         try:
+            if not _leader:
+                await asyncio.sleep(30)
+                continue
             now = dt.datetime.now().strftime("%Y-%m-%d %H:%M")
             # D59：usage_logs 只增不减会无限膨胀——每天首个 tick 删 90 天前的计量行
             # （大屏与统计只看 7 日；90 天足够对账回溯）
@@ -186,6 +292,12 @@ async def scheduler_loop() -> None:
                         await s.commit()
                 except Exception:
                     pass        # 清理失败不影响调度
+            if _alerts_day != today:             # F5：每日首 tick 跑预警
+                _alerts_day = today
+                try:
+                    await daily_alerts()
+                except Exception:
+                    pass
             async with async_session() as s:
                 due = (await s.execute(
                     select(SchedTask.id).where(
@@ -194,7 +306,8 @@ async def scheduler_loop() -> None:
                         SchedTask.next_run <= now))).scalars().all()
             for tid in due:
                 if tid not in _running:
-                    asyncio.create_task(_execute(tid))
+                    from ..bgtask import spawn   # 持引用防 GC（D75）
+                    spawn(_execute(tid))
         except Exception as e:      # 单轮异常不终止循环
             print("[sched] tick error:", e)
         await asyncio.sleep(30)

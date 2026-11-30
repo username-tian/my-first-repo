@@ -1,26 +1,37 @@
-"""瀚海明微后端入口（演示版）。启动：uvicorn hanhai_server.main:app --port 8000"""
+"""瀚海明微后端入口。启动：uvicorn hanhai_server.main:app --port 8000
+
+装配职责：路由注册 → CORS（默认同源，白名单走 HANHAI_CORS_ORIGINS）→ 静态 SPA 托管（static/）。
+lifespan 启停：恢复副本替换 → 建表 + 轻量 ALTER 补列（重复启动忽略已存在）→ 种子 →
+僵尸任务恢复 → LLM/角色配置回读（Settings 表）→ 进程内 30s 调度循环。
+版本号在此处与 admin.py /status 一致维护（单一来源 CHANGELOG.md）。
+"""
 import asyncio
 import os
 from contextlib import asynccontextmanager
 
 from fastapi import Depends, FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
 from .auth import login as do_login
-from .auth import current_user, user_info
+from .auth import current_user, revoke_token, user_info
 from .db import Base, async_session, engine
-from .routers import account, admin, agents, audit, chat, codelab, kb, sched, screen, social
+from .routers import (account, admin, agent_tasks, agents, audit, bid, chat, codelab, gen, kb,
+                      memory, nav, research,
+                      sched, screen, social)
 from . import sandbox, security, skills
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    # sys 在页面发起的恢复：暂存副本在首个数据库连接前原子替换（重启生效）
+    # sys 在页面发起的恢复：暂存副本在首个数据库连接前原子替换（重启生效；
+    # D80 PG 模式恢复走离线 pg_restore，此处文件替换仅 SQLite 生效）
     import os as _os
     import shutil as _sh
     from .config import DB_PATH
+    from .db import IS_PG
     _pending = DB_PATH + ".pending-restore"
-    if _os.path.exists(_pending):
+    if not IS_PG and _os.path.exists(_pending):
         for suffix in ("", "-wal", "-shm"):
             try:
                 _os.remove(DB_PATH + suffix)
@@ -53,11 +64,58 @@ async def lifespan(app: FastAPI):
             "ALTER TABLE messages ADD COLUMN meta JSON DEFAULT '{}'",
             # 会话与账号策略（D47b）：不活跃禁用依据
             "ALTER TABLE users ADD COLUMN last_active INTEGER DEFAULT 0",
+            # D118 通知已读位（账号级未读数/逐条已读）
+            "ALTER TABLE notifications ADD COLUMN is_read INTEGER DEFAULT 0",
+            # D127 手动上下文压缩：早期轮次摘要 + 截止消息 id
+            "ALTER TABLE conversations ADD COLUMN ctx_summary TEXT DEFAULT ''",
+            "ALTER TABLE conversations ADD COLUMN ctx_upto INTEGER DEFAULT 0",
+        ):
+            # D81 修正：每条 DDL 独立事务——PG 下同事务首个报错（列已存在）会中止
+            # 整个事务并把 create_all 的新表一并回滚（gen_jobs 消失事故的根因）
+            try:
+                async with engine.begin() as c2:
+                    await c2.execute(text(ddl))
+            except Exception as e:
+                # D104：只静默「列已存在」（PG: already exists / SQLite: duplicate
+                # column）；其余（连接/权限/语法）真错误显式告警——原 except:pass
+                # 连真故障一起吞，迁移失败无从发现
+                # 2026-11-23 补：PG 中文区域（lc_messages=Chinese_China.936）报「关系 "列" 的
+                # 属性 "表" 已经存在」——原只认英文，16 条 DDL 每次启动全部误告警，真故障淹没其中
+                _m = str(e).lower()
+                if not any(k in _m for k in ("already exists", "duplicate column", "已经存在")):
+                    print(f"[hanhai] 迁移 DDL 告警（非列已存在，请排查）: "
+                          f"{ddl[:60]}… → {e}")
+    print(f"[hanhai] 数据库：{'PostgreSQL' if IS_PG else 'SQLite（开发模式）'}")
+    if IS_PG:
+        # 生产库就绪度（幂等 DDL，每次启动补齐；单条失败只告警不阻断启动，与上面补列同口径）：
+        # ① 向量列与 HNSW 索引——此前只由 pg_vectorize.py 负责建列/建索引，新库没人跑它时
+        #    pgvector 那条 SQL 向量腿永不启用（检索一直走内存余弦）；
+        # ② 热路径索引——create_all 只建表不补索引：切片/条目/消息/通知等全是裸外键，
+        #    PG 下按归属过滤每次都是全表扫描
+        for ddl in (
+            "CREATE EXTENSION IF NOT EXISTS vector",
+            "ALTER TABLE chunks ADD COLUMN IF NOT EXISTS vec vector(1024)",
+            "CREATE INDEX IF NOT EXISTS idx_chunks_vec_hnsw ON chunks USING hnsw (vec vector_cosine_ops)",
+            "CREATE INDEX IF NOT EXISTS ix_chunks_doc_id ON chunks (doc_id)",
+            "CREATE INDEX IF NOT EXISTS ix_documents_kb_id ON documents (kb_id)",
+            "CREATE INDEX IF NOT EXISTS ix_messages_conv_id ON messages (conv_id)",
+            "CREATE INDEX IF NOT EXISTS ix_conversations_username ON conversations (username)",
+            "CREATE INDEX IF NOT EXISTS ix_notifications_username ON notifications (username)",
+            "CREATE INDEX IF NOT EXISTS ix_usage_logs_day ON usage_logs (day)",
+            "CREATE INDEX IF NOT EXISTS ix_sched_runs_task_id ON sched_runs (task_id)",
+            "CREATE INDEX IF NOT EXISTS ix_login_sessions_username ON login_sessions (username)",
+            "CREATE INDEX IF NOT EXISTS ix_audit_logs_ts ON audit_logs (ts)",
+            # 审计时间按「YYYY-MM-DD%」做前缀匹配（大屏今日动作）：非 C 区域设置下
+            # 普通索引不吃 LIKE 前缀，需要 text_pattern_ops 变体
+            "CREATE INDEX IF NOT EXISTS ix_audit_logs_ts_pattern ON audit_logs (ts text_pattern_ops)",
+            "CREATE INDEX IF NOT EXISTS ix_team_members_username ON team_members (username)",
+            "CREATE INDEX IF NOT EXISTS ix_kb_grants_team_id ON kb_grants (team_id)",
         ):
             try:
-                await conn.execute(text(ddl))
-            except Exception:
-                pass  # 列已存在（重复启动）
+                async with engine.begin() as c3:
+                    await c3.execute(text(ddl))
+            except Exception as e:
+                print(f"[hanhai] 生产库 DDL 未就绪（请排查）: {ddl[:72]}… → {str(e)[:160]}")
     async with async_session() as s:
         from .seed import seed
         await seed(s)
@@ -66,6 +124,41 @@ async def lifespan(app: FastAPI):
     recovered = await recover_zombie_jobs()
     if recovered:
         print(f"[hanhai] 已恢复 {recovered} 个僵尸任务（running → failed）")
+    from .routers.bid import recover_zombie_tasks
+    recovered_bid = await recover_zombie_tasks()
+    if recovered_bid:
+        print(f"[hanhai] 已恢复 {recovered_bid} 个僵尸标书任务")
+    # D107 长程智能体任务：上次进程遗留的 running → failed（不留假活动）
+    from .routers.agent_tasks import recover_zombie_tasks as _recover_agent
+    _ra = await _recover_agent()
+    if _ra:
+        print(f"[hanhai] 已恢复 {_ra} 个中断的智能体任务（标记失败）")
+    # D123 科研任务僵尸回收（立项/结题审查、申报成册）
+    from .routers.research import recover_zombie_tasks as _recover_research
+    _rr = await _recover_research()
+    if _rr:
+        print(f"[hanhai] 已恢复 {_rr} 个中断的科研任务（标记失败）")
+    # 生成任务与批量入库任务同样回收——此前启动恢复只覆盖上面 4 张任务表：
+    # gen_jobs / kb_ingest_jobs 重启后永远停在 running。前者还占着「每账号进行中 ≤3」
+    # 的名额，攒够后该用户再也提交不了；后者让前端的进度轮询永不退出
+    from sqlalchemy import select as _sel_j, update as _sa_update
+    from .db import GenJob, KbIngestJob
+    _now = __import__("datetime").datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    async with async_session() as s:
+        _rg = (await s.execute(_sa_update(GenJob).where(
+            GenJob.status.in_(("queued", "running")))
+            .values(status="failed", error="服务重启，任务中断，请重新提交"))).rowcount
+        _ki = (await s.execute(
+            _sel_j(KbIngestJob).where(KbIngestJob.status == "running"))).scalars().all()
+        for _k in _ki:
+            _k.status, _k.finished_at = "done", _now
+            _k.results = list(_k.results or []) + [{
+                "filename": "（未处理的文件）", "ok": False,
+                "error": "服务重启，入库任务中断；已入库的文件保留，其余请重新上传"}]
+        await s.commit()
+    if _rg or _ki:
+        print(f"[hanhai] 已回收中断的生成任务 {_rg} 个（标记失败）、"
+              f"批量入库任务 {len(_ki)} 个（标记结束）")
     # LLM 配置 / 角色菜单配置从 Settings 表恢复（页面配置重启不丢）
     from .routers.admin import load_llm_settings, load_role_settings
     await load_llm_settings()
@@ -78,7 +171,7 @@ async def lifespan(app: FastAPI):
     await engine.dispose()
 
 
-app = FastAPI(title="瀚海明微 API", version="0.1.0-dev", lifespan=lifespan)
+app = FastAPI(title="瀚海明微 API", version="0.9.63", lifespan=lifespan)
 # CORS 收紧：默认同源（生产单进程托管前端）；开发环境 Vite 5173 代理白名单
 _allowed = os.environ.get("HANHAI_CORS_ORIGINS", "http://localhost:5173,http://127.0.0.1:5173")
 app.add_middleware(CORSMiddleware, allow_origins=[o.strip() for o in _allowed.split(",") if o.strip()],
@@ -94,8 +187,14 @@ app.include_router(account.router)
 app.include_router(skills.router)
 app.include_router(screen.router)
 app.include_router(sched.router)
-app.include_router(codelab.router)
+app.include_router(bid.router)
 app.include_router(agents.router)
+app.include_router(gen.router)      # D81 生成类能力（文生图/视频制作）
+app.include_router(nav.router)      # D81 导航视窗
+app.include_router(memory.router)   # F-B 记忆系统（D98）
+app.include_router(agent_tasks.router)   # D107 长程智能体任务（目标后台自主跑）
+app.include_router(codelab.router)       # D120 代码工坊恢复（受控开关，菜单默认全关）
+app.include_router(research.router)      # D123 科研工作台（受控开关：立项/结题审查、申报成册）
 
 
 @app.get("/healthz")
@@ -106,17 +205,31 @@ async def healthz():
 @app.post("/api/auth/login")
 async def login(form: dict, request: Request):
     # D57：登录来源（IP/UA）随审计入链——审计员核对登录地点的依据
+    # D104：经可信代理（front 反代）时取 X-Forwarded-For 真实客户端 IP
+    from .netip import client_ip
     return await do_login(form.get("username", ""),
                           form.get("password", ""),
-                          ip=(request.client.host if request.client else ""),
+                          ip=client_ip(request),
                           ua=request.headers.get("user-agent", ""))
+
+
+_bearer = HTTPBearer(auto_error=False)
+
+
+@app.post("/api/auth/logout")
+async def logout(cred: HTTPAuthorizationCredentials = Depends(_bearer)):
+    """登出：吊销当前令牌的会话登记并入审计链。此前退出登录只清前端本地存储——
+    令牌在到期前（最长 60 分钟）仍然有效，登出动作也不入审计。
+    无凭证或令牌无效按幂等处理（revoke_token 内部不发模型/库以外的任何请求）。"""
+    if not cred:
+        return {"ok": True}
+    return {"ok": True, "revoked": await revoke_token(cred.credentials)}
 
 
 @app.get("/api/me")
 async def me(u=Depends(current_user)):
     info = user_info(u)
     # 全局水印开关（D39，gap#3）：默认开，sys 可在系统设置切换；涉密基线防截屏溯源
-    from sqlalchemy import select as _sel
     from .db import Setting, async_session as _sess
     async with _sess() as s:
         row = await s.get(Setting, "wm_on")
@@ -151,6 +264,10 @@ if os.path.isdir(_STATIC):
             resp = await call_next(request)
             if "text/html" in resp.headers.get("content-type", ""):
                 resp.headers["Cache-Control"] = "no-cache"
+            # D117：带 hash 的资产名不变即内容不变——immutable 长缓存，刷新不再逐个
+            # 回源协商 ETag（后端重启窗口内协商失败曾致"偶尔旧页/半截页"观感）
+            elif request.url.path.startswith("/assets/"):
+                resp.headers["Cache-Control"] = "public, max-age=31536000, immutable"
             return resp
 
     app.add_middleware(SpaCacheControl)

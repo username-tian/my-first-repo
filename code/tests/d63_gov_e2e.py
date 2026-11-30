@@ -4,13 +4,14 @@
 直接跑在 127.0.0.1:8000；临时数据 t63gov_* 用完清理；角色菜单/系统设置改完还原。
 注意：并发会话策略 max_sessions=1（D57 单点在线），同账号每次登录顶掉旧 token——
 TOKENS 登记表 + call_as 自动重登可免疫；刻意验证 401 的场景用裸 call。"""
+import os
 import json
 import sqlite3
 import time
 import urllib.error
 import urllib.request
 
-BASE = "http://127.0.0.1:8000"
+BASE = os.environ.get("BASE", "http://127.0.0.1:8000")     # D129：环境变量化，可指向隔离实例
 DB = r"E:\hanhai\code\server\hanhai.db"
 OK, FAIL = [], []
 TAG = "t63gov"
@@ -88,7 +89,11 @@ def call_as(user, m, p, b=None, pwd="hanhai123", raw=False):
 
 
 def db_exec(fn):
-    conn = sqlite3.connect(DB, timeout=10)
+    # D83：D80 迁移漏网之鱼——本套件此前仍连旧 hanhai.db（SQLite 时代残留），B2 计数
+    # 断言在陈旧库上"空真"、B5b 首次真查状态即 None 崩溃。换 _db.db_conn（PG 主库
+    # 双态路由 + qmark 适配，lambda 体 c.execute(...).fetchone() 原样兼容）。
+    from _db import db_conn
+    conn = db_conn()
     try:
         return fn(conn)
     finally:
@@ -256,12 +261,13 @@ def sec_b():
     check("B14 stage1 驳回审计动作记为组长环节（kb_publish_leader）",
           row and row[1] == "kb_publish_leader", row)
 
-    # 自审自批禁止：sec 自己申请全局发布 → 自己审 → 403；由临时二号 sec 驳回收尾
+    # 自审自批禁止：sec 自己申请全局发布 → 自己审 → 403
+    # D93 修订：三员账号不由界面创建——二号保密员建号现为 403（新口径断言）；
+    # 遗留 pending 单由 _clean 的 approvals 清理兜底，不再依赖二号 sec 收尾
     st, r = call_as("zhaomin", "POST", "/api/admin/users",
                     {"username": f"{TAG}_s2", "display_name": "二号保密员",
                      "dept": "D63测试处", "role": "sec", "password": "hanhai1234"})
-    check("B15 建临时二号 sec（收尾用）", st == 200, (st, r))
-    login(f"{TAG}_s2", "hanhai1234")
+    check("B15 建二号 sec → 403（D93 三员不由界面创建）", st == 403, (st, r))
     st, r = call_as("zhaomin", "POST", "/api/kb/spaces", {"name": "D63自审验证库"})
     kb4 = r.get("id")
     st, r = call_as("zhaomin", "POST", f"/api/kb/spaces/{kb4}/publish", {"target": "global"})
@@ -272,9 +278,6 @@ def sec_b():
     st, r = call_as("zhaomin", "POST", "/api/approvals/verdict",
                     {"id": own[0]["id"], "approve": True})
     check("B16 不得自审自批（403）", st == 403 and "自审自批" in str(r.get("detail", "")), (st, r))
-    st, r = call_as(f"{TAG}_s2", "POST", "/api/approvals/verdict",
-                    {"id": own[0]["id"], "approve": False, "note": "测试收尾"})
-    check("B17 二号 sec 驳回收尾（不悬挂 pending）", st == 200, (st, r))
     return kb1, kb2, kb3, kb4
 
 
@@ -355,7 +358,9 @@ def sec_d():
     st, r = call_as("wang", "DELETE", f"/api/org/teams/{TEAM1}/members/zhang")
     check("D7 组长移除成员即时生效", st == 200, (st, r))
     mem, _ = team_members(TEAM1)
-    check("D7b 移除后组内不可见", mem and "zhang" not in mem, mem)
+    # D80 修订：组长（owner）不在成员表——移除 zhang 后成员可为空列表，
+    # 断言语义是「zhang 不在成员表」而非「成员表非空」
+    check("D7b 移除后组内不可见", "zhang" not in (mem or []), mem)
 
 
 # ============================================================ E 用户安全
@@ -586,17 +591,19 @@ def cleanup(kbs):
     mark(f"删 {TAG}_s2", st in (200, 404))
     st, _ = call_as("zhaomin", "DELETE", f"/api/roleperm/roles/{G_ROLE}")
     mark(f"删自定义角色 {G_ROLE}", st in (200, 404))
-    # 残留申请单/团队/成员关系（sqlite 兜底；只清本套件的精确名字，防止误删并行测试数据）
+    # 残留申请单/团队/成员关系/审批单（DB 兜底；只清本套件的精确名字，防止误删并行测试数据。
+    # D83 增 approvals 清理：套件中途崩溃时审批单残留会污染下一跑的 B4 轮次断言）
     def _clean(c):
         c.execute(f"DELETE FROM account_requests WHERE username LIKE '{TAG}%'")
         c.execute("DELETE FROM team_members WHERE team_id IN "
                   "(SELECT id FROM teams WHERE name = 'D63临时测试组')")
         c.execute("DELETE FROM teams WHERE name = 'D63临时测试组'")
+        c.execute("DELETE FROM approvals WHERE obj LIKE '%D63%'")
         c.execute("DELETE FROM kb_shares WHERE kb_id NOT IN (SELECT id FROM kb_spaces)")
         c.commit()
     try:
         db_exec(_clean)
-        mark("sqlite 清残留申请/团队/孤儿共享", True)
+        mark("DB 清残留申请/团队/孤儿共享/审批单", True)
     except Exception as e:
         mark(f"sqlite 清理失败:{e}", False)
     # 角色菜单 settings 行恢复原值（内存已由 G6 API 还原）
