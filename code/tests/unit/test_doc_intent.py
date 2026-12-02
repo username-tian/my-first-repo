@@ -76,9 +76,12 @@ def test_style_from_query(q, style):
 def test_style_change_and_rotation():
     assert chat._wants_style_change("这个样式不好看换个样式")
     assert chat._wants_style_change("太素了") and not chat._wants_style_change("用科技蓝")
-    # 默认(空 / gov-red) → 科技蓝 → 极简黑白 → 商务深蓝 → 默认
-    rot = [chat._next_style(p) for p in ("", "tech-blue", "minimal-bw", "business-navy", "gov-red")]
-    assert rot == ["tech-blue", "minimal-bw", "business-navy", "gov-red", "tech-blue"]
+    # 默认(空 / gov-red) → 科技蓝 → 极简黑白 → 商务深蓝 → 炫彩科技（D153）→ 默认
+    rot = [chat._next_style(p) for p in ("", "tech-blue", "minimal-bw", "business-navy", "tech-dark", "gov-red")]
+    assert rot == ["tech-blue", "minimal-bw", "business-navy", "tech-dark", "gov-red", "tech-blue"]
+    # D153（用户反馈「格式太单调了」没反应、纯问答里的常用词不能误触发）
+    assert chat._wants_style_change("格式太单调了") and chat._wants_style_change("版式太素了，不够炫")
+    assert not chat._wants_style_change("普通发票报销流程是什么") and not chat._wants_style_change("岗位轮换避免工作单调")
 
 
 @pytest.mark.parametrize("q,style", [

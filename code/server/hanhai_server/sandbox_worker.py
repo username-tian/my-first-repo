@@ -1,6 +1,7 @@
 """沙箱 worker（子进程执行体，D70 公文版式）：stdin 传入任务参数 JSON，产物写到 cwd（临时目录），stdout 回传产物文件名。
 
-由 sandbox._run_job 以「python -c <本文件源码>」拉起——与此前内嵌字符串同一机制（子进程 sys.path[0] 是空的临时工作目录，程序包目录不进它的 import 路径）。
+由 sandbox._run_job 以「python -P <本文件路径>」拉起（D153 起不再经 -c 传源码：Windows 命令行有 32767 字符上限；
+-P 不把脚本目录放进 import 路径，程序包目录同样不会进 worker 的 import 路径）。
 本文件只依赖标准库与文档库（python-docx / fpdf2 / Pillow），不得 import 平台其它模块：
 它在独立进程里跑，导入 config / db 会把服务端的配置与数据库连接带进文档渲染进程。
 
@@ -328,14 +329,100 @@ def std_doc(title):
     return doc
 
 
-def _chart_slide(prs, ch, set_font, wm):
+# ---------- PPT 主题与内容净化（D153） ----------
+# 此前 render_ppt 只用 python-pptx 默认模板（白底 + 标题 + 项目符号），样式包对 PPT 只改一个标题色；
+# 模型写的「配色建议 / 动画说明 / 视觉指令」被逐行打成项目符号、模型规划的封面页排成正文页、条目开头的
+# 年份被当成序号删掉（「1997：深蓝…」→「：深蓝…」）——用户反馈「多次要改 PPT 格式都没改」。
+_PPT_DEFAULT = {"bg": "FFFFFF", "title": "C00000", "accent": "C00000", "accent2": "",
+                "body": "262626", "sub": "6E6E6E", "dark": False, "band": False, "font": "Noto Sans SC"}
+_PPT_NOTE = re.compile(r"^(?:备注|讲者提示|演讲提示|口播|讲解|讲授)[:：]\s*(.*)$")     # 讲者提示 → 演讲者备注
+# 本地 4B 把设计建议也写成「备注：建议配合深空蓝黑背景与霓虹光效…」——这是设计说明，不是讲者提示
+_PPT_NOTE_DESIGN = re.compile(r"配色|底纹|背景|动画|动效|光效|发光|粒子|渐变|字体|版式|视觉|霓虹|科技感")
+_PPT_DESIGN = re.compile(
+    r"^(?:整体)?(?:配色|颜色|色彩|主色|强调色|底纹|背景|动画|动效|转场|视觉(?:建议|效果|基调|指令|风格|说明)?|"
+    r"版式|字体|排版|设计(?:说明|规范|指令)?|风格|光效|发光|渐变|粒子|图标|配图|插图|示意图|视觉基调)"
+    r"(?:建议|说明|效果|基调|风格|指令)?\s*[:：]")                           # 设计说明行：不进幻灯片
+_PPT_COVER = re.compile(r"^(?:\d{1,2}\s*[\.、·]?\s*)?(?:封面|标题页|首页)(?:页)?\s*(?:[:：｜|—-]\s*(.*))?$")
+_PPT_BULLET = re.compile(r"^(?:[-*•·▪–—]+\s+|\d{1,2}[.、)）]\s*|[（(]\d{1,2}[)）]\s*)")   # 两位以内的序号才是序号
+_PPT_NUM = re.compile(r"^\d{1,2}\s*(?:[\.、·]\s*)?(?=\s|[\u4e00-\u9fff])")           # 页标题开头的「01 」/「01 · 」（不碰「3D 打印」「2024 年」）
+_PPT_EMOJI = re.compile(r"[\U0001F000-\U0001FAFF\u2600-\u27BF\u2B00-\u2BFF\uFE0F\u200D]")
+# 「视觉基调（全篇）」这类设计说明小标题：其后到空行为止的条目都是设计描述
+_PPT_DESIGN_HEAD = re.compile(
+    r"^[-*•·\s]*(?:整体)?(?:配色|颜色|色彩|视觉|风格|版式|动画|动效|主色|基调|字体|排版|光效|"
+    r"设计说明|设计规范|设计指令)[^：:，。]{0,14}$")
+# 模型对用户说的说明（「以下按 PPT 结构组织，采用您偏好的…风格」）：不是幻灯片内容
+_PPT_CHATTER = re.compile(r"以下|下面|如下|已按|已根据|按您|采用您|遵循您|请您|您可以|您可以复制|升级版|设计稿")
+_PPT_BLANK = re.compile(r"^[\s_＿×xX※*·•—\-–（）()【】\[\]「」“”\"'、，,。.]*$")     # 「____」「××」这类占位不算内容
+
+
+def _ppt_clean(s):
+    """一行文字 → 幻灯片上的纯文本：去 Markdown 记号、表情符号、引用符、列表符。"""
+    s = _md(_PPT_EMOJI.sub("", s)).strip()
+    s = re.sub(r"^(?:>\s?)+", "", s).strip()
+    return _PPT_BULLET.sub("", s).strip()
+
+
+def _ppt_split(lines):
+    """一段正文 → (要点, 讲者备注, 表格块)。设计说明行与小标题块丢弃；代码块（ASCII 示意图）整块丢弃。"""
+    bullets, notes, tables, tbl, fence, design = [], [], [], [], False, False
+    for raw in lines:
+        s = raw.strip()
+        if not s:
+            design = False
+            continue
+        if s.startswith("```"):
+            fence = not fence
+            continue
+        if fence:
+            continue
+        t0 = _PPT_EMOJI.sub("", _md(s))
+        if design and (s.startswith(("-", "*", "•")) or len(t0) <= 60):
+            continue                        # 设计说明块里的条目
+        design = False
+        m = _PPT_NOTE.match(t0.lstrip(">*- ").strip())
+        if m:
+            if m.group(1).strip() and not _PPT_NOTE_DESIGN.search(m.group(1)):
+                notes.append(m.group(1).strip()[:200])
+            continue
+        if _PPT_DESIGN.match(t0.lstrip(">*- ").strip()):
+            continue
+        if len(t0) <= 24 and _PPT_DESIGN_HEAD.match(t0):
+            design = True
+            continue
+        if len(t0) > 12 and _PPT_CHATTER.search(t0) and re.search(
+                r"风格|版式|动画|PPT|ppt|演示|视觉|设计|复制|升级", t0):
+            continue
+        if s.startswith("|"):
+            cells = [c.strip() for c in s.strip("|").split("|")]
+            if cells and not all(re.fullmatch(r":?-{2,}:?", c) for c in cells):
+                tbl.append(cells)
+            continue
+        if tbl:
+            tables.append(tbl)
+            tbl = []
+        t = re.sub(r"\s*[｜|「」]\s*", " ", _ppt_clean(s)).strip()
+        if not t or re.fullmatch(r"[-—–=·\s]{3,}", t):
+            continue
+        if s.startswith("#"):
+            t = _ppt_clean(s.lstrip("#"))
+        if t:
+            bullets.append(t[:90])
+    if tbl:
+        tables.append(tbl)
+    return bullets, notes, tables
+
+
+def _chart_slide(prs, ch, set_font, wm, th=None):
     """F-A⑤（D97）：原生图表页——chart XML 真对象（查看端可编辑数据），非贴图。
     set_font / wm 由 render_ppt 传入（那里的字体与水印助手）。2026-11-25：这两个名字此前在本函数里
     直接按内层函数名调用——模块级函数看不到别的函数的局部定义，每次都 NameError，被调用处的
-    「单图失败跳过」吞掉，图表页从功能上线起就没生成过；本文件外提成真正的模块后才被静态检查查出。"""
+    「单图失败跳过」吞掉，图表页从功能上线起就没生成过；本文件外提成真正的模块后才被静态检查查出。
+    D153：图表页跟随 PPT 主题（标题色 / 底色；深色主题下图表区铺白底，否则坐标文字看不清）。"""
     from pptx.chart.data import CategoryChartData
+    from pptx.dml.color import RGBColor
     from pptx.enum.chart import XL_CHART_TYPE
     from pptx.util import Emu as _E
+    th = th or _PPT_DEFAULT
     kind = {"bar": XL_CHART_TYPE.COLUMN_CLUSTERED,
             "line": XL_CHART_TYPE.LINE_MARKERS,
             "pie": XL_CHART_TYPE.PIE}.get(str(ch.get("type", "bar")).lower(),
@@ -351,43 +438,80 @@ def _chart_slide(prs, ch, set_font, wm):
             except (TypeError, ValueError):
                 vals.append(0)
         cd.add_series(str(s.get("name") or "系列")[:30], vals)
-    sl = prs.slides.add_slide(prs.slide_layouts[5])   # 空白版式
-    box = sl.shapes.add_textbox(_E(600000), _E(350000), _E(11000000), _E(700000))
+    sl = prs.slides.add_slide(prs.slide_layouts[6])   # 空白版式
+    sl.background.fill.solid()
+    sl.background.fill.fore_color.rgb = RGBColor.from_string(th["bg"])
+    box = sl.shapes.add_textbox(_E(700000), _E(430000), _E(10800000), _E(800000))
     r = box.text_frame.paragraphs[0].add_run()
     r.text = str(ch.get("title") or "图表")[:40]
-    set_font(r, 24, bold=True, color=ACCENT or None)
-    sl.shapes.add_chart(kind, _E(600000), _E(1150000), _E(11000000), _E(4900000), cd)
+    set_font(r, 26, bold=True, color=th["title"])
+    gf = sl.shapes.add_chart(kind, _E(700000), _E(1400000), _E(10800000), _E(4600000), cd)
+    if th.get("dark"):
+        gf.chart.format.fill.solid()                  # 深色主题：图表区铺白底
+        gf.chart.format.fill.fore_color.rgb = RGBColor.from_string("FFFFFF")
     if ch.get("note"):
-        nb = sl.shapes.add_textbox(_E(600000), _E(6150000), _E(11000000), _E(400000))
+        nb = sl.shapes.add_textbox(_E(700000), _E(6100000), _E(10800000), _E(400000))
         nr = nb.text_frame.paragraphs[0].add_run()
         nr.text = str(ch.get("note"))[:120]
-        set_font(nr, 10, gray=True)
+        set_font(nr, 10, color=th["sub"])
     wm(sl)
+    return sl
+
+
+def _ppt_transition(slide):
+    """页面切换动效（淡入）：python-pptx 没有转场 API，按 PowerPoint 2010+ 自己写出的结构插入
+    （mc:AlternateContent：p14 带时长 / 回退不带时长）。位置固定在 clrMapOvr 之后。"""
+    from pptx.oxml import parse_xml
+    from pptx.oxml.ns import qn
+    el = parse_xml(
+        '<mc:AlternateContent xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006">'
+        '<mc:Choice xmlns:p14="http://schemas.microsoft.com/office/powerpoint/2010/main" Requires="p14">'
+        '<p:transition xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" '
+        'spd="slow" p14:dur="700"><p:fade/></p:transition></mc:Choice><mc:Fallback>'
+        '<p:transition xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" spd="slow">'
+        '<p:fade/></p:transition></mc:Fallback></mc:AlternateContent>')
+    sld = slide._element
+    anchor = sld.find(qn("p:clrMapOvr"))
+    if anchor is None:
+        anchor = sld.find(qn("p:cSld"))
+    anchor.addnext(el)
 
 
 def render_ppt(title, content, owner, charts=None):
-    """对话回答 → PPT（D81 能力面板 PPT 制作）：16:9、标题页+内容页（按 #/中文序号
-    切分）、每页右下角操作人水印；charts（F-A⑤）追加原生图表页。python-pptx 惰性导入。"""
+    """对话回答 → PPT（D81 能力面板 PPT 制作；D153 主题化重写）：16:9，封面 + 内容页（按 #/## 或中文序号
+    切分、每页至多 6 条要点）+ 原生图表页；每页右下角操作人水印。
+    版式取样式包的 ppt 主题（extra.style.ppt：底色 / 标题条 / 强调色 / 正文字色），没给按默认红头；
+    模型写的「封面页」并进封面（标题 / 副标题 / 汇报人 / 日期），讲者提示（备注：）进演讲者备注，
+    设计说明行不进幻灯片；extra.animate 时每页加淡入切换。python-pptx 惰性导入。"""
     from pptx import Presentation
+    from pptx.dml.color import RGBColor
+    from pptx.enum.shapes import MSO_SHAPE
     from pptx.util import Emu, Pt as PPt
+
+    th = dict(_PPT_DEFAULT)
+    if isinstance(_sty.get("ppt"), dict):
+        th.update(_sty["ppt"])
+    animate = bool(extra.get("animate"))
+    dark, band = bool(th.get("dark")), bool(th.get("band"))
+    font = th.get("font") or _PPT_DEFAULT["font"]
 
     prs = Presentation()
     prs.slide_width, prs.slide_height = Emu(12192000), Emu(6858000)   # 16:9
+    W = prs.slide_width
 
     def _set_font(run, size, bold=False, gray=False, color=None):
-        from pptx.dml.color import RGBColor
         from pptx.oxml.ns import qn
         run.font.size = PPt(size)
         run.font.bold = bold
         run.font.color.rgb = (RGBColor(0x90, 0x90, 0x90) if gray
-                              else RGBColor.from_string(color or "262626"))
-        run.font.name = "Noto Sans SC"          # 自托管思源黑体（查看端缺失时回退系统字体）
+                              else RGBColor.from_string(color or th["body"]))
+        run.font.name = font               # 查看端缺失时回退系统字体
         rPr = run._r.get_or_add_rPr()
         ea = rPr.find(qn("a:ea"))
         if ea is None:
             ea = rPr.makeelement(qn("a:ea"), {})
             rPr.append(ea)
-        ea.set("typeface", "Noto Sans SC")
+        ea.set("typeface", font)
 
     import datetime as _dt
     _mark = f"内部 · {owner} · {_dt.date.today().isoformat()} · 瀚海明微"
@@ -395,65 +519,255 @@ def render_ppt(title, content, owner, charts=None):
     def _wm(slide):
         if not WM:                     # D139：无水印产物不加角标
             return
-        from pptx.util import Emu as _E
-        box = slide.shapes.add_textbox(_E(7600000), _E(6500000), _E(4400000), _E(300000))
+        box = slide.shapes.add_textbox(Emu(7600000), Emu(6500000), Emu(4400000), Emu(300000))
         p = box.text_frame.paragraphs[0]
         p.alignment = 2                            # 右对齐
         _set_font(p.add_run(), 10, gray=True)
         p.runs[0].text = _mark
 
-    # 标题页
-    s0 = prs.slides.add_slide(prs.slide_layouts[0])
-    _set_font(s0.placeholders[0].text_frame.paragraphs[0].add_run(), 36, bold=True,
-              color=ACCENT or None)
-    s0.placeholders[0].text_frame.paragraphs[0].runs[0].text = title[:40] or "瀚海明微"
-    if len(s0.placeholders) > 1:
-        _set_font(s0.placeholders[1].text_frame.paragraphs[0].add_run(), 16, gray=True)
-        s0.placeholders[1].text_frame.paragraphs[0].runs[0].text = _mark if WM else "瀚海明微"
-    _wm(s0)
+    def _bg(slide):
+        slide.background.fill.solid()
+        slide.background.fill.fore_color.rgb = RGBColor.from_string(th["bg"])
 
-    # 正文切分：#/##/### 或既有中文序号正则（_CN_H1/H2/H3、_NUM）起 section
-    # 2026-11-30（D139 单测实锤）：此前当前 section 只在遇到下一个标题时才入列，而且入列的是
-    # 新建的空 section——首章节永远丢失；全篇只有一个「一、…」章节时正文全丢、渲染成
-    # 「概述（无正文内容）」。改为每个 section 建出来就入列，正文往同一个对象里追加。
-    secs, cur = [], ["概述", []]
-    secs.append(cur)
+    def _rect(slide, x, y, w, h, color=None, grad=False):
+        sh = slide.shapes.add_shape(MSO_SHAPE.RECTANGLE, x, y, w, h)
+        sh.line.fill.background()
+        sh.shadow.inherit = False
+        try:
+            if grad and th.get("accent2"):
+                sh.fill.gradient()
+                stops = sh.fill.gradient_stops
+                stops[0].color.rgb = RGBColor.from_string(th["accent"])
+                stops[len(stops) - 1].color.rgb = RGBColor.from_string(th["accent2"])
+                sh.fill.gradient_angle = 0.0
+            else:
+                sh.fill.solid()
+                sh.fill.fore_color.rgb = RGBColor.from_string(color or th["accent"])
+        except Exception:
+            sh.fill.solid()
+            sh.fill.fore_color.rgb = RGBColor.from_string(th["accent"])
+        return sh
+
+    def _text(slide, x, y, w, h):
+        box = slide.shapes.add_textbox(x, y, w, h)
+        box.text_frame.word_wrap = True
+        return box.text_frame
+
+    def _page_no(slide):
+        tf = _text(slide, Emu(700000), Emu(6420000), Emu(3000000), Emu(300000))
+        r = tf.paragraphs[0].add_run()
+        _set_font(r, 9, color=th["sub"])
+        r.text = str(len(prs.slides))
+
+    def _new_slide(with_band=True):
+        sl = prs.slides.add_slide(prs.slide_layouts[6])   # 空白版式：版面全部自己画
+        _bg(sl)
+        if band and with_band:
+            _rect(sl, 0, 0, W, Emu(70000), grad=dark)
+        if animate:
+            _ppt_transition(sl)
+        return sl
+
+    def _glow(slide, x, y, d, color, alpha=14000):
+        """半透明圆（深色主题的装饰）：python-pptx 没有透明度 API，给 solidFill 的颜色加 a:alpha。"""
+        from pptx.oxml.ns import qn
+        sh = slide.shapes.add_shape(MSO_SHAPE.OVAL, x, y, d, d)
+        sh.line.fill.background()
+        sh.shadow.inherit = False
+        sh.fill.solid()
+        sh.fill.fore_color.rgb = RGBColor.from_string(color)
+        clr = sh.fill._xPr.find(qn("a:solidFill")).find(qn("a:srgbClr"))
+        clr.append(clr.makeelement(qn("a:alpha"), {"val": str(alpha)}))
+        return sh
+
+    def _title(sl, text, size=26):
+        tf = _text(sl, Emu(700000), Emu(430000), Emu(10800000), Emu(800000))
+        r = tf.paragraphs[0].add_run()
+        _set_font(r, size, bold=True, color=th["title"])
+        r.text = text[:40]
+
+    # ---- 正文切分：#/##/### 或既有中文序号正则（_CN_H1/H2/H3、_NUM）起 section；首个标题之前的行是前言 ----
+    # 2026-11-30（D139 单测实锤）：此前当前 section 只在遇到下一个标题时才入列，首章节永远丢失；
+    # 改为每个 section 建出来就入列，正文往同一个对象里追加。
+    pre, secs, cur = [], [], None
     for ln in (content or "").splitlines():
         s = ln.strip()
         if not s:
             continue
         m = s.lstrip("#").strip()
         if s.startswith("#") and m:
-            cur = [m[:40], []]
+            cur = [_PPT_EMOJI.sub("", _md(m)).strip(), [], len(s) - len(s.lstrip("#"))]
             secs.append(cur)
         elif _CN_H1.match(s) or _CN_H2.match(s) or ((_NUM.match(s) or _CN_H3.match(s))
                                                      and len(s) <= 30):
-            cur = [s[:40], []]
+            cur = [_md(s)[:40], [], 3]
             secs.append(cur)
+        elif cur is None:
+            pre.append(s)
         else:
-            cur[1].append(s.lstrip("-* ").lstrip("0123456789.、")[:80])
-    if not any(b for _, b in secs):
-        secs = [["概述", ["（无正文内容）"]]]
+            cur[1].append(s)
 
-    for sec_title, bullets in [s for s in secs if s[1]]:
-        chunks = [bullets[i:i + 7] for i in range(0, len(bullets), 7)]
-        for ci, chunk in enumerate(chunks):
-            sl = prs.slides.add_slide(prs.slide_layouts[1])
-            _set_font(sl.placeholders[0].text_frame.paragraphs[0].add_run(), 30, bold=True,
-                      color=ACCENT or None)
-            sl.placeholders[0].text_frame.paragraphs[0].runs[0].text = (
-                sec_title + ("（续）" if ci else ""))
-            tf = sl.placeholders[1].text_frame
+    # ---- 封面：模型规划的「封面页」并进封面；标题 / 副标题 / 汇报人 / 日期从封面页与前言里取 ----
+    cover_title, sub, reporter, date = "", "", "", ""
+    body_of = []
+    for i, (t, body, _lv) in enumerate(secs):
+        mt = _PPT_COVER.match(_PPT_NUM.sub("", t))
+        if mt:
+            cover_title = (mt.group(1) or "").strip(" 「」\"'“”")
+            body_of = body
+            secs.pop(i)
+            break
+    if secs:                               # 没写封面页时，模型常把「汇报人 / 日期」塞在第一页：挪到封面
+        _keep = []
+        for raw in secs[0][1]:
+            t = _ppt_clean(raw)
+            m = (re.search(r"(?:汇报人|主讲人|报告人|演讲人)\s*[:：]\s*([^｜|，,；;]+)", t)
+                 if len(t) <= 40 and ("：" in t or ":" in t) else None)
+            d = (re.search(r"(?:汇报日期|日期|时间)\s*[:：]\s*([^｜|，,；;]+)", t)
+                 if len(t) <= 40 and ("：" in t or ":" in t) else None)
+            if m or d:
+                if m and not _PPT_BLANK.match(m.group(1)):
+                    reporter = reporter or m.group(1).strip()[:30]
+                if d and not _PPT_BLANK.match(d.group(1)):
+                    date = date or d.group(1).strip()[:30]
+                continue
+            _keep.append(raw)
+        secs[0][1] = _keep
+    rest = []
+    for raw in pre:
+        t = _ppt_clean(raw)
+        m = re.match(r"^(?:演示主旨|主旨|副标题|主题|标语)[:：]\s*(.+)$", t)
+        if m:
+            sub = sub or m.group(1).strip()[:120]
+            continue
+        m = re.match(r"^(?:主标题|标题)[:：]\s*(.+)$", t)
+        if m:
+            cover_title = cover_title or m.group(1).strip()[:40]
+            continue
+        m = re.match(r"^(?:汇报人|主讲人|报告人|演讲人|单位)[:：]\s*(.+)$", t)
+        if m and not _PPT_BLANK.match(m.group(1)):
+            reporter = reporter or re.split(r"[，,；;]", m.group(1))[0].strip()[:30]
+            continue
+        m = re.match(r"^(?:日期|时间)[:：]\s*(.+)$", t)
+        if m and not _PPT_BLANK.match(m.group(1)):
+            date = date or re.split(r"[，,；;]", m.group(1))[0].strip()[:30]
+            continue
+        rest.append(raw)
+    cover_notes = []
+    for raw in body_of:                     # 封面页里的汇报人 / 日期 / 副标题 / 开场备注
+        t = _ppt_clean(raw)
+        m = _PPT_NOTE.match(t)
+        if m and m.group(1).strip() and not _PPT_NOTE_DESIGN.search(m.group(1)):
+            cover_notes.append(m.group(1).strip()[:200])
+        t = _ppt_clean(raw)
+        m = re.match(r"^(?:汇报人|主讲人|报告人|演讲人|单位)[:：]\s*(.+)$", t)
+        if m and not _PPT_BLANK.match(m.group(1)):
+            reporter = reporter or re.split(r"[，,；;]", m.group(1))[0].strip()[:30]
+        m = re.match(r"^(?:日期|时间)[:：]\s*(.+)$", t)
+        if m and not _PPT_BLANK.match(m.group(1)):
+            date = date or re.split(r"[，,；;]", m.group(1))[0].strip()[:30]
+        m = re.match(r"^(?:副标题|主题|标语)[:：]\s*(.+)$", t)
+        if m and not _PPT_BLANK.match(m.group(1)):
+            sub = sub or m.group(1).strip()[:120]
+    h1, h1_body = "", []
+    for i, (t, body, lv) in enumerate(secs):
+        if lv == 1 and t:
+            h1, h1_body = t, body
+            secs.pop(i)                     # 一级标题当了封面标题：它名下的正文并入前言，不再单独成页
+            break
+    h1 = re.sub(r"\s*[·•—-]\s*[^·•—-]*(?:演示|PPT|ppt|汇报)[^·•—-]*$", "", h1).strip()[:40]
+    deck_title = cover_title or h1 or (title[:40] or "瀚海明微")
+    # 前言里剩下的是要点（不是主旨 / 封面信息 / 设计说明）→ 仍出「概述」页
+    pre_bullets, pre_notes, pre_tables = _ppt_split(rest + h1_body)
+    if not cover_title and not h1 and len(pre_bullets) > 1 and len(pre_bullets[0]) <= 30:
+        deck_title, pre_bullets = pre_bullets[0], pre_bullets[1:]   # 首行是短标题：当封面标题，不当要点
+
+    s0 = _new_slide(with_band=False)
+    if band:
+        _rect(s0, 0, 0, W, Emu(130000), grad=dark)            # 顶部强调条（深色主题：青→紫渐变）
+    if dark:
+        _rect(s0, 0, 0, Emu(220000), prs.slide_height, grad=True)   # 左侧渐变竖条
+        _glow(s0, Emu(8600000), Emu(-1400000), Emu(6200000), th["accent2"], 16000)
+        _glow(s0, Emu(10100000), Emu(2600000), Emu(3600000), th["accent"], 12000)
+    tf = _text(s0, Emu(950000), Emu(2050000), Emu(10300000), Emu(1300000))
+    r = tf.paragraphs[0].add_run()
+    _set_font(r, 40, bold=True, color=th["title"])
+    r.text = deck_title[:40]
+    if sub:
+        tf = _text(s0, Emu(1000000), Emu(3450000), Emu(9800000), Emu(1200000))
+        r = tf.paragraphs[0].add_run()
+        _set_font(r, 18, color=th["sub"])
+        r.text = sub
+    tf = _text(s0, Emu(1000000), Emu(4850000), Emu(9800000), Emu(500000))
+    r = tf.paragraphs[0].add_run()
+    _set_font(r, 14, color=th["sub"])
+    r.text = "  ·  ".join(x for x in (reporter, date) if x) or ("瀚海明微" if not WM else "")
+    if cover_notes:
+        s0.notes_slide.notes_text_frame.text = "\n".join(cover_notes)
+    _wm(s0)
+
+    def content_slides(sec_title, bullets, notes, tables):
+        """要点每 6 条一页；表格块各出一页。"""
+        head = _PPT_NUM.sub("", re.sub(r"\s*[｜|「」]\s*", " ", sec_title).strip()).strip()[:40] or "要点"
+        for ci in range(0, len(bullets), 6):
+            chunk = bullets[ci:ci + 6]
+            sl = _new_slide()
+            _title(sl, head + ("（续）" if ci else ""))
+            _rect(sl, Emu(760000), Emu(1240000), Emu(1100000), Emu(38000),
+                  color=th.get("accent2") or th["accent"], grad=dark)   # 标题下短线（商务深蓝用金色）
+            longest = max((len(b) for b in chunk), default=0)
+            size = 20 if (len(chunk) <= 4 and longest <= 40) else (18 if longest <= 60 else 16)
+            tb = _text(sl, Emu(760000), Emu(1500000), Emu(10700000), Emu(4600000))
             for bi, b in enumerate(chunk):
-                p = tf.paragraphs[0] if bi == 0 else tf.add_paragraph()
-                _set_font(p.add_run(), 18)
-                p.runs[0].text = b
+                p = tb.paragraphs[0] if bi == 0 else tb.add_paragraph()
+                p.space_after = PPt(10)
+                p.line_spacing = 1.1
+                r1 = p.add_run()
+                _set_font(r1, size, color=th["accent"])
+                r1.text = "▍ " if dark else "•  "
+                r2 = p.add_run()
+                _set_font(r2, size, color=th["body"])
+                r2.text = b
+            if notes:
+                sl.notes_slide.notes_text_frame.text = "\n".join(notes)
+            _page_no(sl)
             _wm(sl)
+        for rows in tables:
+            nrow, ncol = min(len(rows), 8), min(max(len(x) for x in rows), 5)
+            sl = _new_slide()
+            _title(sl, head + "（续）")
+            gf = sl.shapes.add_table(nrow, ncol, Emu(760000), Emu(1500000), Emu(10700000),
+                                     Emu(457200 * nrow))
+            for ri in range(nrow):
+                cells = (rows[ri] + [""] * ncol)[:ncol]
+                for ci, c in enumerate(cells):
+                    cell = gf.table.cell(ri, ci)
+                    cell.text = _md(c)[:40]
+                    cell.fill.solid()
+                    cell.fill.fore_color.rgb = RGBColor.from_string(th["accent"] if ri == 0 else th["bg"])
+                    for p in cell.text_frame.paragraphs:
+                        for rr in p.runs:
+                            _set_font(rr, 12, bold=(ri == 0),
+                                      color=(th["bg"] if not dark else "0B1020") if ri == 0 else th["body"])
+            _page_no(sl)
+            _wm(sl)
+
+    if pre_bullets or pre_tables:
+        content_slides("概述", pre_bullets, pre_notes, pre_tables)
+    for sec_title, body, _lv in secs:
+        bullets, notes, tables = _ppt_split(body)
+        if bullets or tables:
+            content_slides(sec_title, bullets, notes, tables)
+    if len(prs.slides) == 1 and not (charts or []):
+        content_slides("概述", ["（无正文内容）"], [], [])   # 正文抽不出要点：如实写一页，不出「空演示」
     for ch in (charts or []):                 # F-A⑤：原生图表页（可编辑 chart 对象）
         try:
-            _chart_slide(prs, ch, _set_font, _wm)     # 单图失败不炸整个产物（错误页跳过）
+            sl = _chart_slide(prs, ch, _set_font, _wm, th)
+            _page_no(sl)
+            if animate:
+                _ppt_transition(sl)
         except Exception:
-            continue
+            continue                         # 单图失败不炸整个产物（错误页跳过）
     out = f"job{job_id}_{safe_name}.pptx"
     prs.save(out)
     return out

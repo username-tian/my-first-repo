@@ -299,9 +299,11 @@ function useBuiltin(kind, key, example) {
   const q = example ? { q: example } : {}
   router.push({ path: '/chat', query: kind === 'assistant' ? { assistant: key, ...q } : { skill: key, ...q } })
 }
+/** 自建专家 / 技能的「用这个」：同上，带第一条建议问题进对话页。
+ *  D153：自建技能此前漏带示例（q 只拼在专家那支），与专家入口对齐 */
 function useAgent(a) {
   const q = a.chips?.[0] ? { q: a.chips[0] } : {}
-  router.push({ path: '/chat', query: tab.value === 'assistant' ? { assistant: 'agent:' + a.id, ...q } : { skill: 'db:' + a.id } })
+  router.push({ path: '/chat', query: tab.value === 'assistant' ? { assistant: 'agent:' + a.id, ...q } : { skill: 'db:' + a.id, ...q } })
 }
 
 async function openShare(a) {

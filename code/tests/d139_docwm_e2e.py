@@ -264,7 +264,10 @@ def seg_c():
         if a4.get("job_id"):
             p4 = pptx_text(artifact_bytes(tok, a4["job_id"]))
             check("④ pptx 无水印（wm=false）", OWNER not in p4)
-            check("④ pptx 正文有章节内容（首章节保留修复）", "通知" in p4 and "无正文内容" not in p4)
+            # D153 起演示标题取模型的「# 演示标题」（不再是文件名「…的通知」）、正文按页重组——断言看的是
+            # 「正文有实质章节内容、不是占位页」：页数够、有正文用词、没有「无正文内容」
+            check("④ pptx 正文有章节内容（首章节保留修复）",
+                  "用电" in p4 and len(p4) > 300 and "无正文内容" not in p4, f"len={len(p4)} {p4[:80]}")
 
         r5 = stream(tok, "谢谢，不用出文件，用两句话说一下你改了什么", conv)
         check("⑤ 「不用出文件」→ 无产物", r5["artifact"] is None, r5["artifact"])

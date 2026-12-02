@@ -6,6 +6,7 @@ PPT 原生图表页一直因 NameError 被「单图失败跳过」吞掉、从�
 启动方式仍是独立子进程（-c 传源码）；docx / pdf / 带图表的 pptx 三条渲染路径出真产物。"""
 import json
 import os
+import pathlib
 import subprocess
 import sys
 import zipfile
@@ -24,7 +25,7 @@ CHARTS = [
 def _run(tmp_path, **params):
     """与 sandbox._run_job 同一机制起一个 worker 子进程：独立临时目录 + 净化后的环境。"""
     cmd = sandbox.worker_command()
-    assert cmd[:2] == [sys.executable, "-c"], cmd[:2]
+    assert cmd[:2] == [sys.executable, "-P"], cmd[:2]      # D153：按文件路径执行，-P = 脚本目录不进 import 路径
     p = subprocess.run(cmd, cwd=tmp_path, env=sandbox.worker_env(str(tmp_path)),
                        input=json.dumps(params).encode("utf-8"),
                        capture_output=True, timeout=180)
@@ -36,10 +37,18 @@ def _run(tmp_path, **params):
 
 
 def test_worker_source_is_the_extracted_module():
-    src = sandbox.worker_command()[2]
+    """D153：命令行不再带源码（Windows 上限 32767 字符，worker 已 4.2 万）——按路径执行；
+    路径必须是包里的 sandbox_worker.py，且 worker 的 import 路径里没有程序包目录。"""
+    cmd = sandbox.worker_command()
+    assert cmd[:2] == [sys.executable, "-P"] and len(cmd) == 3, cmd
+    assert os.path.samefile(cmd[2], os.path.join(os.path.dirname(sandbox.__file__), "sandbox_worker.py"))
+    assert len(cmd[2]) < 1000
+    with open(cmd[2], encoding="utf-8") as f:
+        src = f.read()
     assert "def render_ppt" in src and "def _chart_slide" in src
-    with open(os.path.join(os.path.dirname(sandbox.__file__), "sandbox_worker.py"), encoding="utf-8") as f:
-        assert f.read() == src
+    p = subprocess.run(cmd[:2] + ["-c", "import sys; print(sys.path[0:2])"], cwd=os.path.dirname(cmd[2]),
+                       capture_output=True, timeout=60)
+    assert "hanhai_server" not in p.stdout.decode(), p.stdout.decode()   # -P：脚本目录不进 sys.path
 
 
 def test_worker_env_is_the_code_sandbox_allowlist(tmp_path, monkeypatch):
@@ -127,7 +136,7 @@ def test_chatdoc_pdf_wraps_by_char(tmp_path):
     """D141：PDF 直出按字符换行——fpdf2 默认按「词」换行，无空格的长中文段被当成一个词，
     两端对齐把行里仅有的几个空格拉成大空隙（实测「机票   一律乘坐经济舱…       3」）"""
     from pypdf import PdfReader
-    src = sandbox.worker_command()[2]
+    src = pathlib.Path(sandbox.worker_command()[2]).read_text(encoding="utf-8")   # D153：命令行里是路径
     assert src.count('wrapmode="CHAR"') >= 2, "正文与标题的 multi_cell 都要按字符换行"
     para = "夜间乘车 乘车时间超过 6 小时的，可购买硬卧。机票 一律乘坐经济舱，且须提前 3 天通过差旅系统预订，未按程序预订的票据原则上不予报销。" * 3
     path = _run(tmp_path, job_id=770006, job_type="chatdoc", input_name="票据说明", owner="unit",
@@ -216,4 +225,5 @@ def test_run_job_worker_does_not_inherit_server_secrets(clean_db):
         run_async(_cleanup())
     assert "canary=1" in seen[0], seen[0]            # 对照：不净化 → 继承，密钥可见
     assert "canary=0" in seen[1], seen[1]            # 真实路径：净化后不可见（真实 worker_command 不受影响）
-    assert real_cmd()[2].startswith('"""沙箱 worker')
+    real = real_cmd()
+    assert real[1] == "-P" and real[2].endswith("sandbox_worker.py"), real   # D153：按路径执行，-P 不带脚本目录进 import 路径

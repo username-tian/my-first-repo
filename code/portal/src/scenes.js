@@ -29,7 +29,8 @@ export const SKILL_EXAMPLE = {
   jyjiyao: '把附件里的会议记录整理成纪要，列出议定事项、责任人和时限',
   biaoshu: '对照招标文件检查这份投标文件，列出偏离项',
   shuju: '分析附件里的表格，按部门汇总并给出结论',
-  pptmake: '把这份材料的要点整理成汇报 PPT 大纲',
+  // D153：「PPT 制作」改成了说出主题直接出文件——示例不再依赖「这份材料」（首页点进去并没有附件）
+  pptmake: '做一份 10 页的人工智能发展趋势汇报 PPT',
   pdfchenggao: '把这份通知排成公文成稿',
   sanfang: '把这份材料分别导出 Word、PDF 和 PPT'
 }

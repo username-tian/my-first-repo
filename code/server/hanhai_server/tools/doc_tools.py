@@ -5,27 +5,29 @@ from .registry import tool
 
 
 @tool("gen_doc",
-      desc="把完整内容渲染成文档产物（docx/pdf/xlsx）供用户下载。"
+      desc="把完整内容渲染成文档产物（docx/pdf/xlsx/pptx）供用户下载。"
            "仅在用户要求成文/成档/导出且内容已完整生成后调用。"
            "content 只放文档本身（标题、正文、表格、落款）：不要放开场白、结束语、引用标记"
            "或对用户的说明——用户要的是能直接用的文件。用户已提供材料（附件 / 知识库摘录）时"
            "据其直接成稿，缺的个别信息留「____」，不要为补全信息反问用户。"
-           "style 可选样式包：gov-red 公文红头（默认）/ tech-blue 科技蓝 / "
-           "minimal-bw 极简黑白 / business-navy 商务深蓝——用户点名样式时选用。",
+           "PPT 用 fmt=pptx：content 首行「# 演示标题」，每页「## 页标题」+3-5 条要点，"
+           "讲者提示以「备注：」单独成行；不写配色 / 动画 / 视觉指令（版式由平台套用）。"
+           "style 可选样式包：gov-red 公文红头（默认）/ tech-blue 科技蓝 / minimal-bw 极简黑白 / "
+           "business-navy 商务深蓝 / tech-dark 炫彩科技——用户点名样式时选用。",
       params={"type": "object", "properties": {
           "title": {"type": "string", "description": "文档标题"},
           "content": {"type": "string", "description": "完整文档内容（Markdown，表格用 Markdown 表）"},
-          "fmt": {"type": "string", "enum": ["docx", "pdf", "xlsx"],
-                  "description": "产物格式，默认 docx"},
-          "style": {"type": "string", "enum": ["gov-red", "tech-blue", "minimal-bw", "business-navy"],
+          "fmt": {"type": "string", "enum": ["docx", "pdf", "xlsx", "pptx"],
+                  "description": "产物格式，默认 docx；演示文稿用 pptx"},
+          "style": {"type": "string", "enum": ["gov-red", "tech-blue", "minimal-bw", "business-navy", "tech-dark"],
                     "description": "样式包（F-A），默认 gov-red"}},
           "required": ["title", "content"]},
       label="生成文档", timeout=60)
 async def gen_doc(args: dict, ctx) -> dict:
-    from ..sandbox import doc_wm_mode, resolve_wm, spawn_chatdoc, spawn_chatxls
+    from ..sandbox import doc_wm_mode, resolve_wm, spawn_chatdoc, spawn_chatxls, spawn_chatppt
     from ..styles import STYLE_PACKS
     doc = getattr(ctx, "doc", None) or {}   # D139：对话流注入的本轮决策（水印 / 样式 / 继承的格式与文件名）；智能任务直调为空
-    _fmts = ("docx", "pdf", "xlsx")
+    _fmts = ("docx", "pdf", "xlsx", "pptx")
     title = doc.get("title") or str(args.get("title", ""))[:40].strip() or "对话产物"
     fmt = next((f for f in (doc.get("fmt"), args.get("fmt")) if f in _fmts), "docx")
     style = doc.get("style") or (args.get("style") if args.get("style") in STYLE_PACKS else "")
@@ -33,6 +35,9 @@ async def gen_doc(args: dict, ctx) -> dict:
     wm = doc["wm"] if doc.get("wm") is not None else resolve_wm(await doc_wm_mode(), None)   # 模型不决定水印
     if fmt == "xlsx":                 # F-A：表格类内容直出 Excel（同款式样包/水印/审计）
         art = await spawn_chatxls(ctx.user.username, title, content=content, style=style, wm=wm)
+    elif fmt == "pptx":               # D153：演示文稿——此前工具不认识 pptx，PPT 对话里的修改追问只会出 docx
+        art = await spawn_chatppt(ctx.user.username, title, content=content, style=style, wm=wm,
+                                  animate=bool(doc.get("animate")))
     else:
         art = await spawn_chatdoc(ctx.user.username, title, content=content,
                                   fmt=fmt, style=style, wm=wm)

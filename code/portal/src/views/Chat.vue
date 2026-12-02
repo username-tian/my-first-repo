@@ -74,6 +74,8 @@
             <div v-for="(m, i) in shownMsgs" :key="m._k" class="msg" :class="[m.role, { editing: editing === m }]">
               <!-- 用户消息：右对齐浅底气泡；最后一条可编辑后重发（D68） -->
               <div v-if="m.role === 'user'" class="bubble">
+                <!-- D153：这轮提问带了哪种技能 / 专家——回显在气泡上，看得出这一轮到底带没带 -->
+                <div v-for="c in roleChips(m)" :key="c" class="ufile role" :title="c"><el-icon :size="12"><MagicStick /></el-icon>{{ c }}</div>
                 <!-- 这轮提问带的附件（可以有多份，D135）；旧消息只有 file 一个名字 -->
                 <!-- 带 id 的附件可点开预览 / 下载（D141）；旧消息回查不到 id 的只显示文件名 -->
                 <div v-for="(fn, k) in (m.files ?? (m.file ? [m.file] : []))" :key="k" class="ufile"
@@ -360,17 +362,21 @@ const proEntries = computed(() => [
   { key: 'gent2i', t: '文转图', d: '一句话生成配图' },
   { key: 'genvid', t: '视频制作', d: '一句话生成短视频' }
 ].filter(p => hasMenu(p.key)).map(p => ({ ...p, path: '/' + p.key, icon: PRO_ICONS[p.key] })))
-/** 日常办公入口：内置技能在前，我的专家在后，最多 7 个（其余到「更多」） */
+/** 日常办公入口：内置技能在前，我的专家在后，最多 7 个（其余到「更多」）。
+ *  D153：内置专家（制度检索 / 公文校核 / 故障诊断）也占这 7 个位置——D84 加了三个产物技能后 8 个内置技能
+ *  把位置占满，三个内置专家在首页再也不出现（只能从侧栏「专家」页进）；技能按 HOME_SKILL_ORDER 的优先级留位 */
+const HOME_SKILL_ORDER = ['pptmake', 'gwdraft', 'zdwenda', 'jyjiyao', 'shuju', 'biaoshu', 'pdfchenggao', 'sanfang']
 const officeEntries = computed(() => {
-  const mine = customAssistants.value.slice(0, 2).map(a => ({ key: 'a' + a.id, type: 'assistant', value: 'agent:' + a.id,
-    name: a.name, desc: a.desc || '我创建的专家', example: a.chips?.[0] || '' }))
-  const sk = skills.value.filter(s => s.builtin).slice(0, 7 - mine.length).map(s => ({ key: 's' + s.key, type: 'skill', skill: s.key,
-    name: s.name, desc: s.desc, example: SKILL_EXAMPLE[s.key] || s.desc, needKb: s.key === 'zdwenda' }))
-  const out = [...sk, ...mine]
   const experts = Object.entries(SCENES).filter(([k]) => k.startsWith('expert_'))
     .map(([k, v]) => ({ key: 'a' + k, type: 'assistant', value: k, name: v.label, ...v }))
-  for (const e of experts) if (out.length < 7) out.push(e)
-  return out.map(c => ({ ...c, icon: c.icon || SKILL_ICON[c.skill] || MagicStick }))
+  const mine = customAssistants.value.slice(0, 2).map(a => ({ key: 'a' + a.id, type: 'assistant', value: 'agent:' + a.id,
+    name: a.name, desc: a.desc || '我创建的专家', example: a.chips?.[0] || '' }))
+  const room = Math.max(0, 7 - mine.length - experts.length)
+  const sk = [...skills.value].filter(s => s.builtin)
+    .sort((x, y) => HOME_SKILL_ORDER.indexOf(x.key) - HOME_SKILL_ORDER.indexOf(y.key)).slice(0, room).map(s => ({
+      key: 's' + s.key, type: 'skill', skill: s.key, name: s.name, desc: s.desc,
+      example: SKILL_EXAMPLE[s.key] || s.desc, needKb: s.key === 'zdwenda' }))
+  return [...sk, ...mine, ...experts].map(c => ({ ...c, icon: c.icon || SKILL_ICON[c.skill] || MagicStick }))
 })
 /** 点入口：选好技能/专家（要依据的顺手带上知识库），把示例填进输入框——不直接发送 */
 function useEntry(c) {
@@ -403,6 +409,19 @@ function toggleKb(id) {
 function setKbs(ids) { kbSels.value = [...ids] }
 function pickAssistant(v) { scene.value = v }
 function clearAssistant() { scene.value = 'qa' }
+/** 这条提问带了哪种技能 / 专家（D153：提问气泡上回显）——技能名取 /api/skills，专家名取场景表或自建专家；
+ *  只有 expert_* / agent:* 是专家，通用问答、公文写作这些基础场景不挂「专家」标签 */
+function roleChips(m) {
+  const out = []
+  const sk = m.skill && (skills.value.find(s => s.key === m.skill)?.name || m.skill)
+  if (sk) out.push(`技能 · ${sk}`)
+  const sc = String(m.scene || '')
+  const isExpert = sc.startsWith('expert_') || sc.startsWith('agent:')
+  const ex = sc.startsWith('agent:')
+    ? customAssistants.value.find(a => 'agent:' + a.id === sc)?.name : SCENES[sc]?.label
+  if (isExpert && ex) out.push(`专家 · ${ex}`)
+  return out
+}
 const customAssistant = computed(() =>
   scene.value.startsWith('agent:')
     ? customAssistants.value.find(a => 'agent:' + a.id === scene.value)
@@ -844,6 +863,7 @@ function applyHistory(d, live = false) {
     // 这轮提问带的附件名（可以有多份，D135）；旧消息只有 meta.file 一个
     files: m.meta?.files || (m.meta?.file ? [m.meta.file] : []),
     file_ids: Array.isArray(m.meta?.file_ids) ? m.meta.file_ids : [],   // 与 files 对齐的附件 id（D141）：此前映射漏了它，历史里的附件标签点不开
+    skill: m.meta?.skill || '', scene: m.meta?.scene || '',   // D153：这轮提问带的技能 / 专家（气泡上回显；重开任务时沿用）
     filtered_out: m.meta?.filtered_out || 0,
     suggest: m.meta?.suggest || [],
     trunc: !!m.meta?.truncated || m.status === 'truncated',   // 这条回答被单次输出上限截断过（D137；字段名与流式事件一致，否则刷新后提示不显示）
@@ -865,6 +885,14 @@ function applyHistory(d, live = false) {
   // D141：恢复这个任务的版式选择 = 最近一份产物实际用的版式（没产物就回未选）
   const lastSty = [...d.messages].reverse().find(m => m.meta?.artifact_style)?.meta.artifact_style
   convStyle.value = lastSty || ''
+  // D153：这个任务最后一条提问带的技能 / 专家 / 知识范围——继续聊时沿用。此前重开任务一律清空，下一轮追问
+  // 就不带技能 / 专家了（刷新页面、切到别的任务再回来都会丢），用户体感是「调用了技能 / 专家，对话却不读它」。
+  // 取的是这个任务自己的上下文，不是从首页 / 别的任务带入
+  const lastQ = [...d.messages].reverse().find(m => m.role === 'user')
+  if (lastQ?.meta?.skill) skillSel.value = String(lastQ.meta.skill)
+  const lastScene = String(lastQ?.meta?.scene || '')
+  if (lastScene) scene.value = lastScene
+  if (Array.isArray(lastQ?.meta?.kb_ids)) kbSels.value = lastQ.meta.kb_ids.filter(id => kbOptions.value.some(k => k.id === id))
   // D140：末条回答出错——刷新后仍如实标「未完成」并给重试（非末条不给：重试只会重答最后一问）；
   // 被停止的（cancelled）不设 _err，模板按 status 显示「已停止 · 回答不完整」
   const lastM = msgs.value[msgs.value.length - 1]
@@ -1006,7 +1034,8 @@ async function send() {
   // 幂等键记在提问消息上：首轮就失败、服务端没回任务 id 时，「重试」要带同一个键重发（见 retry）
   const pid = newPendingId()
   msgs.value.push({ role: 'user', text: question, files: [...attachNames.value], file: attachNames.value[0] || null,
-    file_ids: attachFiles.value.filter(f => f.id).map(f => f.id), pendingId: pid, _k: ++msgSeq })
+    file_ids: attachFiles.value.filter(f => f.id).map(f => f.id), skill: skillSel.value, scene: scene.value,
+    pendingId: pid, _k: ++msgSeq })
   await stream(question, { pendingId: pid })
 }
 
@@ -1306,20 +1335,22 @@ onMounted(async () => {
   await loadSelectors()
   try { stylePacks.value = (await api('/api/styles', { silent: true })).styles || [] } catch (e) { /* 空目录=默认版式 */ }
   const qk = Number(route.query.kb)
+  const cv = Number(route.query.conv)
+  const rq = String(route.query.q || '')
+  // 草稿恢复：无直达参数时，把上次未发送的输入/附件/上下文原样找回来
+  // （此前写的是 cv <= 0：没带 conv 参数时 Number(undefined) 是 NaN，条件恒假，恢复从未触发——D125 实际没生效）
+  // D153：先恢复草稿、再套路由参数——此前顺序反了，从「专家 / 技能」页点「用这个专家」进来（不带示例时），
+  // 草稿里的旧选择会把刚选的技能 / 专家覆盖掉
+  if (!(cv > 0) && !rq) restoreDraft()
   if (qk > 0 && kbOptions.value.some(k => k.id === qk)) kbSels.value = [qk]
   const a = route.query.assistant
   if (a && (SCENES[a] || String(a).startsWith('agent:'))) scene.value = a
   if (SCENES[scene.value]?.needKb && !kbSels.value.length) setKbs(kbOptions.value.map(k => k.id))
   if (route.query.skill) skillSel.value = String(route.query.skill)
   // 侧栏 / 工作台直达：带 conv 打开该任务本身
-  const cv = Number(route.query.conv)
   if (cv > 0) { await openConv(cv); return }
   // 知识库页「总结本库」等入口：带 kb+q 直达即问（只带 q 则仅预填，不自动发送）
-  const rq = String(route.query.q || '')
   if (rq) { q.value = rq; if (qk > 0) send(); else nextTick(() => heroBox.value?.focus()) }
-  // 草稿恢复：无直达参数时，把上次未发送的输入/附件/上下文原样找回来
-  // （此前写的是 cv <= 0：没带 conv 参数时 Number(undefined) 是 NaN，条件恒假，恢复从未触发——D125 实际没生效）
-  if (!(cv > 0) && !rq) restoreDraft()
 })
 </script>
 <style scoped>
@@ -1369,6 +1400,8 @@ onMounted(async () => {
   background: var(--hh-surface); font-size: 11px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ufile.link { cursor: pointer; }
 .ufile.link:hover, .ufile.link:focus-visible { background: rgba(var(--hh-primary-rgb), .12); color: var(--hh-primary); outline: none; }
+/* D153：这轮提问带的技能 / 专家 */
+.ufile.role { margin-right: 4px; color: var(--hh-primary); background: rgba(var(--hh-primary-rgb), .08); }
 .uwrap { display: flex; flex-direction: column; align-items: flex-end; gap: 4px; }
 .uedit { padding: 2px 8px; border: 0; border-radius: 5px; background: none; color: var(--hh-text3);
   font-family: inherit; font-size: 11px; cursor: pointer; }

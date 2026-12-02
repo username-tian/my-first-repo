@@ -84,9 +84,10 @@ def script_allowed() -> bool:
 
 
 def _worker_command() -> list[str]:
-    """fileops_worker 的启动命令行（与渲染 worker 同一机制：-c 传源码，子进程的 import 路径里没有平台包）。"""
-    with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "fileops_worker.py"), encoding="utf-8") as f:
-        return [sys.executable, "-c", f.read()]
+    """fileops_worker 的启动命令行（与渲染 worker 同一机制：按路径执行并带 -P，子进程的 import 路径里没有平台包）。
+    此前是 -c 传源码：Windows 命令行上限 32,767 字符，源码长过它就是 WinError 206、所有原地修改全挂（D153 在渲染
+    worker 上实锤，这里一并改掉）。"""
+    return [sys.executable, "-P", os.path.join(os.path.dirname(os.path.abspath(__file__)), "fileops_worker.py")]
 
 
 def _worker_env(workdir: str) -> dict:

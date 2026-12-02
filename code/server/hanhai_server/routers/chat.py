@@ -28,7 +28,7 @@ from ..db import Agent, Conversation, DocJob, Message, User, async_session, engi
 from .. import llm_client as _llm
 from ..llm_client import DEFAULT_MAX_TOKENS, build_chain, strong_chain, stream_chat, complete
 from .. import turnstats
-from ..skills import skill_prompt
+from ..skills import PPT_ANY_RULE, PPT_ASK_RULE, SKILLS, skill_prompt
 from ..tools import ensure_ready, openai_schemas, run_tool
 from .agents import agent_visible
 from ..retrieval import RetrQuery, retrieve, visible_kbs, _rewrite_may_apply   # A7：检索统一入口
@@ -761,6 +761,12 @@ PERSONAS = {
     "expert_gongwen": "你是公文校核助手，检查公文格式、行文规范与表述准确性，给出修改建议。",
     "expert_guzhang": "你是故障诊断助手，按现象→可能原因→处置步骤的结构回答，安全事项置顶。",
 }
+_PERSONA_NAMES = {"expert_zhidu": "制度检索助手", "expert_gongwen": "公文校核助手",
+                  "expert_guzhang": "故障诊断助手"}     # 与前端 scenes.js 的 label 同名
+_SKILL_NAMES = {s["key"]: s["name"] for s in SKILLS}
+# D153：技能 / 专家提示词的固定收尾——设定本身只有一两句，不交代「怎么算照着做」，本地模型会回到通用助手口吻
+_ROLE_SUFFIX = ("\n（按以上设定直接交付完整结果：不要自我介绍、不要以平台通用助手的口吻开场、不要解释本设定、"
+                "不要让用户把内容复制到其它工具——需要的文件由平台根据你的回答自动生成。）")
 
 # 平台能力自我认知（D38/D39）：仅当用户问平台功能/怎么用时生效（条件附录，置于知识问答规则之后——
 # 前置会稀释小模型对「仅依据引用」的遵循，实测 A1 漏数字、A2 拿不相关引用硬答）。
@@ -769,7 +775,10 @@ _PLATFORM = (
     "禁止以「无引用/无依据」为由拒绝：你是瀚海明微（涉密内网 AI 知识平台）的助手。"
     "① 技能＝可复用的提示词模板：本页任意一条回答下方都有「存为技能」按钮，一键把当前对话总结成技能草稿；"
     "「助手与技能」页可创建并发布技能（发布到团队/全局须经组长与保密管理员审批）；"
-    "输入框输入「/技能名」可直接调用技能。"
+    "输入框输入「/技能名」可直接调用技能。内置技能「PPT 制作」说出主题即可直接生成 PPT 文件"
+    "（版式可在对话里点名：科技蓝 / 炫彩科技 / 商务深蓝 / 极简黑白 / 公文红头）。"
+    "专家＝在输入框上方选定后整段对话按其角色与方法回答的助手，内置制度检索 / 公文校核 / 故障诊断三个，"
+    "也可在「专家与技能」页自建。"
     "② 知识库：上传 PDF/Word/图片入库，回答自动带引用；③ 定时任务：定期自动执行知识库问答；"
     "④ 代码工坊：Python 沙箱运行＋本地项目 zip 导入＋AI 辅助编程；⑤ 任意回答下方可一键"
     "导出 Word/PDF 文档、PPT 幻灯、Excel 表格文件。）\n")
@@ -888,7 +897,9 @@ _REVISE_KW = ("美化", "润色", "排版", "版式", "样式", "风格", "模�
               "字体", "颜色", "配色", "转成", "转为", "导出", "输出成", "做成")
 _NO_DOC_KW = ("不用出文件", "不要文件", "不用生成文件", "不用导出", "不用出稿", "不要出稿", "别出文件",
               "只要文字", "只发文字", "直接回答", "不需要文件", "不用做文件", "不用再出", "不用转成")
+# D153：炫彩科技（深色演示版式）排在最前——比「科技」更具体，「更炫的科技风」要落到它而不是科技蓝
 _STYLE_ALIAS = (
+    ("tech-dark", ("炫彩", "炫酷", "赛博", "深色", "暗色", "黑底", "霓虹", "夜色", "炫")),
     ("gov-red", ("公文红头", "红头", "公文", "gov")),
     ("tech-blue", ("科技蓝", "科技", "蓝色", "tech")),
     ("minimal-bw", ("极简黑白", "极简", "黑白", "简约", "minimal")),
@@ -896,18 +907,24 @@ _STYLE_ALIAS = (
 )
 _STYLE_CHANGE_KW = ("换个样式", "换个版式", "换样式", "换版式", "换个风格", "换个模板", "样式不好看",
                     "版式不好看", "排版不好看", "不好看", "换个好看", "样式换", "风格换", "换个排版",
-                    "重新排版", "换个配色", "配色不好看", "太素", "太花")
+                    "重新排版", "换个配色", "配色不好看", "太素", "太花",
+                    # D153（用户反馈「格式太单调了」「更炫的科技风」没反应）：单调 / 不够炫也算改版式
+                    "太单调", "单调了", "不够炫", "平淡了", "不够好看", "不够大气", "不够酷",
+                    "炫一点", "酷一点", "花哨点")
 # 明确另起一份新稿：即使会话里已有产物、句中带样式 / 格式词，也不当作对上一份的修改
 _NEW_DOC_KW = ("写一份", "写个", "写篇", "起草", "生成一份", "做个", "做一份", "来一份", "帮我写", "帮我生成")
+# D153：要「动画 / 动效」的演示文稿——渲染器给每页加淡入切换（逐元素的动画 python-pptx 做不了，如实说明）
+_ANIMATE_KW = ("动画", "动效", "切换效果", "转场")
 
 
 def _explicit_fmt(query: str) -> str:
-    """查询里点名的产物格式（pdf > pptx > xlsx > docx），没点名返回空串。"""
+    """查询里点名的产物格式（pdf / pptx / xlsx / docx），没点名返回空串。
+    D153：几种格式同时出现时取**最后提到**的那个——通常是目标（「把 PPT 要点写成 Word 总结」→ Word，
+    「把这份文档做成 PPT」→ PPT）；此前按 pdf > pptx > xlsx > docx 的固定顺序，前一句会被判成 PPT。"""
     ql = (query or "").lower()
-    for fmt in ("pdf", "pptx", "xlsx", "docx"):
-        if any(k in ql for k in _FMT_KW[fmt]):
-            return fmt
-    return ""
+    hits = [(ql.index(k), fmt) for fmt in ("pdf", "pptx", "xlsx", "docx")
+            for k in _FMT_KW[fmt] if k in ql]
+    return max(hits)[1] if hits else ""
 
 
 def _wants_revise(query: str) -> bool:
@@ -940,11 +957,116 @@ def _wants_style_change(query: str) -> bool:
     return any(k in (query or "") for k in _STYLE_CHANGE_KW)
 
 
+_FLASHY_KW = ("炫", "太单调", "单调了", "不够炫", "平淡了", "花哨", "不够酷", "酷一点", "不够大气")
+
+
+def _flashy(query: str) -> bool:
+    """嫌版式单调、要更出彩——直接上深色演示版式（炫彩科技），而不是轮换到更素的那套。"""
+    return any(k in (query or "") for k in _FLASHY_KW)
+
+
 def _next_style(prev: str) -> str:
-    """「换个样式」没点名时轮换到下一套：默认(空/gov-red) → 科技蓝 → 极简黑白 → 商务深蓝 → 默认。"""
+    """「换个样式」没点名时轮换到下一套：默认(空/gov-red) → 科技蓝 → 极简黑白 → 商务深蓝 → 炫彩科技 → 默认。"""
     ids = list(STYLE_PACKS)
     i = ids.index(prev) if prev in ids and prev != ids[0] else 0
     return ids[(i + 1) % len(ids)]
+
+
+# ---- D153 PPT 直出的门槛与写法要求（用户反馈：多次要改 PPT 格式都没改） ----
+# 模型拿不到主题时回的是「请您补充以下信息…」这类反问（conv 3247 第 1 轮），平台照样把它转成了一份
+# 全是反问的 PPT；反问不是幻灯片。只看开头与结尾：中间「备注：请提供汇报人姓名」这类不算反问。
+_ASK_HEAD = re.compile(
+    r"请您?补充|请您提供|请提供(?:具体|主题|一份|相关|材料|内容|数据|文件|更|详细)|请告诉我(?:您|具体)|"
+    r"需要您?提供|未提供(?:具体|的)|无法为您?生成|还需要您|需要您?补充|可以告诉我|请确认以下")
+_ASK_TAIL = re.compile(r"(?:请告诉我|请您?补充|还需要您|需要您补充|可以告诉我)[^。\n]{0,40}[。？?*]*\s*$")
+_PPT_HEAD = re.compile(r"^#{1,3}\s+\S")
+_PPT_ITEM = re.compile(r"^(?:[-*•]|\d{1,2}[.、)])\s*\S")
+_PPT_WRITING = (
+    "写法：首行「# 演示标题」（不超过 20 字，是这份演示的题目，不是用户的原话）；"
+    "每页以「## 页标题」起头，下列 3–5 条要点（每条不超过 30 字，写实质内容）；"
+    "讲者提示单独一行、以「备注：」起头（放进演讲者备注）。不要写配色 / 底纹 / 动画 / 视觉指令 / 设计说明，"
+    "不要写「封面页」，不要给 PowerPoint 操作建议，不要让用户把内容复制到别的工具；"
+    "用户要改版式时照样只重出内容，版式的事交给平台。")
+_PPT_HINT = (
+    "用户要的是 PPT 文件，平台会把你的回答直接渲染成 PPT（版式、配色、动效由平台按用户的要求套用，"
+    "你不用也不该描述它们）。先判断用户这句话里有没有演讲主题：没有主题（只是「做个 PPT」「来一份演讲稿」"
+    "这类要求）时不要自行选定主题，只用一句话问清主题和听众，此时不写任何幻灯片；有主题才按下述写法交付。"
+    + _PPT_WRITING)
+# 用户明说了内容不限（「做一份两页的测试 ppt」）：再反问主题就是多余的——自拟题目直接交付
+_PPT_HINT_ANY = (
+    "用户要的是 PPT 文件，平台会把你的回答直接渲染成 PPT（版式、配色、动效由平台按用户的要求套用，"
+    "你不用也不该描述它们）。用户给了主题就按主题写；如果用户这句话里没有给主题、只是要一份测试 / 示例用的"
+    "演示（内容不限），不要问：自拟一个通俗易懂的题目、按下述写法直接交付完整内容。" + _PPT_WRITING)
+_PPT_ANY_KW = ("测试", "随便", "示例", "样例", "demo", "占位", "看看效果", "试一试", "试一下")
+
+
+def _ppt_any(query: str) -> bool:
+    """用户明说了内容不限（测试 / 随便做一份 / 看看效果）：没有主题也不反问，自拟题目直接交付。"""
+    low = (query or "").lower()
+    return any(k in low for k in _PPT_ANY_KW)
+
+
+_CN_H_TITLE = re.compile(r"^[一二三四五六七八九十]{1,3}、")
+
+
+def _deck_like(text: str) -> bool:
+    """回答已经有成稿的样子：至少两个分页标题，且最后一页底下有至少两条要点（不是「你想要哪一种？」）。"""
+    lines = [ln.strip() for ln in text.splitlines() if ln.strip()]
+    heads = [i for i, ln in enumerate(lines)
+             if _PPT_HEAD.match(ln) or _CN_H_TITLE.match(ln) or _CN_H2_TITLE.match(ln)]
+    if len(heads) < 2:
+        return False
+    return sum(1 for ln in lines[heads[-1] + 1:] if _PPT_ITEM.match(ln)) >= 2
+
+
+def _asks_back(text: str) -> bool:
+    """回答是在反问用户要材料（而不是交付内容）：开头就在要材料，或整段以一句反问收尾。
+    结尾那句只是成稿后的客套（「如需换个主题请告诉我」）、前面已经是成稿时不算——否则稿子写好了却不出文件。"""
+    t = (text or "").strip()
+    if not t:
+        return False
+    if _ASK_HEAD.search(t[:400]):
+        return True
+    return bool(_ASK_TAIL.search(t[-200:])) and not _deck_like(t)
+
+
+def _ppt_ready(text: str) -> bool:
+    """回答能不能直接当幻灯片：不是反问，且有分页结构（Markdown 标题、中文序号章节，或 ≥3 行要点）。"""
+    t = (text or "").strip()
+    if len(t) < 60 or _asks_back(t):
+        return False
+    lines = [ln.strip() for ln in t.splitlines() if ln.strip()]
+    items = sum(1 for ln in lines if _PPT_ITEM.match(ln))
+    return (any(_PPT_HEAD.match(ln) for ln in lines)
+            or (any(_CN_H_TITLE.match(ln) or _CN_H2_TITLE.match(ln) for ln in lines) and len(lines) >= 3)
+            or items >= 3)
+
+
+def _drop_closing_ask(text: str) -> str:
+    """成稿结尾那句客套反问（「请告诉我具体主题，我可以重新生成」）不进幻灯片：只动最后一行，且前面已是成稿。"""
+    t = (text or "").rstrip()
+    if not t or not _deck_like(t) or _ASK_HEAD.search(t[:400]):
+        return text
+    last = t.rsplit("\n", 1)[-1].strip()
+    if last and not last.startswith(("#", "|", "-", "*", "•")) and len(last) <= 80 and _ASK_TAIL.search(last):
+        return t.rsplit("\n", 1)[0].rstrip()
+    return text
+
+
+def _deck_title(text: str, fallback: str) -> str:
+    """演示标题：回答首部的一级标题（模型按写法要求给的「# 演示标题」），没有就用产物名。"""
+    m = re.search(r"^#\s+(.+)$", text or "", re.M)
+    t = re.sub(r"[*#`]", "", m.group(1)).strip() if m else ""
+    return t[:24] if t and not _CN_H_TITLE.match(t) else fallback
+
+
+def _ppt_note(style: str, animate: bool) -> str:
+    """PPT 产物卡的说明。版式名由前端按样式包回显，这里只补动效口径（python-pptx 只能加页面切换，
+    逐元素的动画做不了，不冒充）。"""
+    return "已加淡入切换动效（逐个元素的动画需在 PowerPoint 里设置）" if animate else ""
+
+
+_CN_H2_TITLE = re.compile(r"^（[一二三四五六七八九十]{1,3}）")
 
 
 # D66 强模型托管工具 → D67 升级为插件内核（hanhai_server/tools/）：
@@ -1084,27 +1206,42 @@ async def _chat_stream_impl(body: ChatIn, u: User, _turn) -> StreamingResponse:
     _turn.t_retr = time.monotonic()      # D137：检索段耗时（含相关性闸门）
 
     # 解析自建技能（db:{id}）与自建助手人格（agent:{id}）：仅对本人可见者生效
-    async def _custom_prompt(key: str, kind: str) -> tuple[str, str]:
-        """返回 (提示词, 绑定模型)；助手可绑定对话模型（DAP：应用参数已配好）。"""
+    async def _custom_prompt(key: str, kind: str) -> tuple[str, str, str]:
+        """返回 (提示词, 绑定模型, 名称)；助手可绑定对话模型（DAP：应用参数已配好）。"""
         if not key.startswith(("db:", "agent:")):
-            return "", ""
+            return "", "", ""
         try:
             aid = int(key.split(":", 1)[1])
         except ValueError:
-            return "", ""
+            return "", "", ""
         async with async_session() as s:
             a = await s.get(Agent, aid)
             if a and a.kind == kind and await agent_visible(s, a, u):
-                return a.prompt, (a.model or "")
-        return "", ""
+                return a.prompt, (a.model or ""), (a.name or "")
+        return "", "", ""
 
     skill_sys = skill_prompt(body.skill)
+    role_name = _SKILL_NAMES.get(body.skill, "")
+    if body.skill == "pptmake" and _ppt_any(body.query or ""):
+        # D153：用户明说内容不限（测试 / 示例）时，技能里「没给主题先问一句」与本轮要求相反——换成「自拟题目直接交付」
+        skill_sys = skill_sys.replace(PPT_ASK_RULE, PPT_ANY_RULE)
     if body.skill.startswith("db:"):
-        skill_sys, _ = await _custom_prompt(body.skill, "skill")
+        skill_sys, _, role_name = await _custom_prompt(body.skill, "skill")
     persona = PERSONAS.get(body.scene, "")
-    agent_model = ""
+    agent_model, role_name_scene = "", ""
     if body.scene.startswith("agent:"):
-        persona, agent_model = await _custom_prompt(body.scene, "assistant")
+        persona, agent_model, role_name_scene = await _custom_prompt(body.scene, "assistant")
+    elif persona:
+        role_name_scene = _PERSONA_NAMES.get(body.scene, "")
+    # D153：技能 / 专家在场时给一句固定的收尾要求。此前只有一句角色设定放在 system 中段，按轮指令却写着
+    # 「你是瀚海明微平台的 AI 助手」：本地模型照旧「我是瀚海明微…」开场、让用户把内容复制到别的工具——
+    # 用户体感是「调用了技能 / 专家，对话却不读它」（conv 3247 实锤）。
+    if skill_sys:
+        skill_sys += _ROLE_SUFFIX
+    if persona:
+        persona += _ROLE_SUFFIX
+    role_name = (f"技能「{role_name}」" if role_name else "") + \
+                (f"专家「{role_name_scene}」" if role_name_scene else "")
     # 助手绑定模型优先（用户未显式选模型时）；DAP：应用绑定模型，点开直接用
     if agent_model and not body.model:
         body.model = agent_model
@@ -1217,6 +1354,8 @@ async def _chat_stream_impl(body: ChatIn, u: User, _turn) -> StreamingResponse:
             umeta = {}
             if body.skill:
                 umeta["skill"] = body.skill
+            if body.scene and body.scene != "qa":
+                umeta["scene"] = body.scene        # D153：重开会话时前端据此恢复专家选择（此前不落库，刷新即丢）
             if body.kb_ids:
                 umeta["kb_ids"] = body.kb_ids
             if body.client_pending_id:
@@ -1267,6 +1406,17 @@ async def _chat_stream_impl(body: ChatIn, u: User, _turn) -> StreamingResponse:
                 and not _wants_no_doc(query) and not _new_doc and body.scene != "data")
     if _inherit and prev_ext == "pdf":
         pdf_out = True
+    # D153：这一轮会不会出 PPT。出稿的最终判定在回答之后（_ppt_ready 等闸门），这里先判一次是为了
+    # ① 给模型正确的写法要求（gen() 里的 _PPT_HINT）② 让工具链 gen_doc 知道该出 pptx——此前在 PPT 对话里
+    # 说「补充一页」，模型调出稿工具只会出 docx（工具不认识 pptx），平台又把聊天回复转了个废 PPT。
+    # 选了「PPT 制作」技能本身就是 PPT 意图；点名了别的格式（把 PPT 转成 PDF）不算。
+    _q_low = query.lower()
+    _ppt_turn = ((((any(k in _q_low for k in ("ppt", "幻灯", "演示文稿")) or body.skill == "pptmake")
+                   or (_inherit and prev_ext == "pptx")) and _fmt in ("", "pptx"))
+                 and (body.caps or {}).get("ppt", True) and not _wants_no_doc(query)
+                 and body.scene != "data" and _direct is None)
+    # 动效：用户要「动画 / 动效」→ 渲染器给每页加淡入切换；修改类追问沿用上一份
+    _animate = any(k in query for k in _ANIMATE_KW) or (_inherit and bool((_pa or {}).get("artifact_animate")))
     # 水印（D139）：策略 always / optional / off + 请求值
     _wm = resolve_wm(await doc_wm_mode(), body.wm)
     # 内置提示词（D146）：每会话固定，放 system 最前面（续轮前缀缓存接得上）；在 gen() 外读一次
@@ -1279,7 +1429,13 @@ async def _chat_stream_impl(body: ChatIn, u: User, _turn) -> StreamingResponse:
     _auto = auto_pick(query)
     _style = _style_from_query(query) or (body.style if body.style in STYLE_PACKS else "")
     _style_note = ""
-    if not _style and _wants_style_change(query) and (prev_ext or _fmt):
+    if not _style and _flashy(query) and prev_style != "tech-dark":
+        # D153：「格式太单调了」「不够炫」——要的是更出彩的版式，不是轮换到更素的极简黑白
+        _style = "tech-dark"
+        _style_note = (f"已换成《{STYLE_PACKS[_style]['name']}》版式（深色演示版式）；可选："
+                       + " / ".join(p["name"] for p in STYLE_PACKS.values())
+                       + "，对话里直接说样式名即可")
+    elif not _style and _wants_style_change(query) and (prev_ext or _fmt):
         _style = _next_style(prev_style or _auto)
         _style_note = (f"已换成《{STYLE_PACKS[_style]['name']}》版式；可选："
                        + " / ".join(p["name"] for p in STYLE_PACKS.values())
@@ -1288,13 +1444,16 @@ async def _chat_stream_impl(body: ChatIn, u: User, _turn) -> StreamingResponse:
         _style = prev_style
     if not _style and not _inherit:
         _style = _auto
+    if _ppt_turn and not _style:
+        _style = "tech-blue"       # D153：演示文稿没有版式线索时按科技蓝（公文红的标题色放在演示上不合适）
     # 修改类 / 换格式的短追问沿用上一份文件名（新起一份内容的长提问 / 明说写新稿仍取问题前缀）
     _keep_title = (bool(prev_title) and len(query) <= 30 and (_inherit or bool(_fmt))
                    and not _wants_no_doc(query) and not _new_doc)
     # 强档工具链（gen_doc）同样沿用本轮决策：水印 / 样式 / 继承的格式与文件名。否则模型自选，
     # 「美化一下」会把 PDF 变回 docx，且 meta 没有产物字段、下一轮找不到「上一份」
-    _doc_hint = {"wm": _wm, "style": _style, "fmt": _fmt or (prev_ext if _inherit else ""),
-                 "title": prev_title if _keep_title else ""}
+    _doc_hint = {"wm": _wm, "style": _style,
+                 "fmt": _fmt or (prev_ext if _inherit else "") or ("pptx" if _ppt_turn else ""),
+                 "title": prev_title if _keep_title else "", "animate": _animate}
 
     _rec = {"stats": {}, "used_model": "", "tools": 0}   # gen() 回填本轮模型回执，收尾时汇总分段计时
     # D140：登记在途轮次（取消位 + 轮次 id，/chat/cancel 置位）；流结束在 _gen_outer 的 finally 注销
@@ -1477,16 +1636,30 @@ async def _chat_stream_impl(body: ChatIn, u: User, _turn) -> StreamingResponse:
                               if _tools_on else
                               "涉及本单位制度且需要依据时，如实说明本轮未启用知识库检索，"
                               "请选定知识库或开启智能体能力后再问。")
-                base_instr = (
-                    "本轮为自由对话（未限定知识库）：直接回答问题、完成写作/起草/总结等任务，"
-                    "充分运用你的知识与推理能力；没有把握的内容明确说明，不要编造具体的编号、"
-                    "金额或条款号。" + _tool_hint
-                ) if _strong else (
-                    "本轮为自由对话（无知识库引用）：你是瀚海明微平台的 AI 助手，"
-                    "直接回答问题、完成写作/起草/总结等任务；"
-                    "涉及事实尽量准确，没有把握的明确说明，不要编造具体数字、条款或文件编号；"
-                    "若问的是某单位/公司的具体制度数字或条款而上下文未提供，必须直接回答"
-                    "「未提供相关制度依据，无法核实」，禁止给出任何具体金额、标准或条款号。")
+                if skill_sys or persona:
+                    # D153：技能 / 专家在场——按轮指令不再写「你是瀚海明微平台的 AI 助手」（与 system 里的
+                    # 角色设定互相打架，尾部指令离输出更近、本地模型就照它办），改为按所选设定交付；防幻觉底线保留
+                    base_instr = (
+                        "本轮为自由对话（未限定知识库）：按系统提示中选定的技能 / 专家设定直接完成用户的任务，"
+                        "充分运用你的知识与推理能力；没有把握的内容明确说明，不要编造具体的编号、"
+                        "金额或条款号。" + _tool_hint
+                    ) if _strong else (
+                        "本轮为自由对话（无知识库引用）：按系统提示中选定的技能 / 专家设定回答，"
+                        "直接给出该角色应交付的完整结果；"
+                        "涉及事实尽量准确，没有把握的明确说明，不要编造具体数字、条款或文件编号；"
+                        "若问的是某单位/公司的具体制度数字或条款而上下文未提供，必须直接回答"
+                        "「未提供相关制度依据，无法核实」，禁止给出任何具体金额、标准或条款号。")
+                else:
+                    base_instr = (
+                        "本轮为自由对话（未限定知识库）：直接回答问题、完成写作/起草/总结等任务，"
+                        "充分运用你的知识与推理能力；没有把握的内容明确说明，不要编造具体的编号、"
+                        "金额或条款号。" + _tool_hint
+                    ) if _strong else (
+                        "本轮为自由对话（无知识库引用）：你是瀚海明微平台的 AI 助手，"
+                        "直接回答问题、完成写作/起草/总结等任务；"
+                        "涉及事实尽量准确，没有把握的明确说明，不要编造具体数字、条款或文件编号；"
+                        "若问的是某单位/公司的具体制度数字或条款而上下文未提供，必须直接回答"
+                        "「未提供相关制度依据，无法核实」，禁止给出任何具体金额、标准或条款号。")
                 _blank_rule = _strong and _wants_writing(query)
         elif kb_task == "summary" and retr["records"]:
             _ndocs = len({r["doc_title"] for r in retr["records"]})
@@ -1525,6 +1698,9 @@ async def _chat_stream_impl(body: ChatIn, u: User, _turn) -> StreamingResponse:
         if _ctx_sum:
             sys_parts.append(_CTX_SUM_HEAD + _ctx_sum)
         tail_parts = [base_instr]
+        if role_name:
+            # D153：把「本轮启用了谁」放进尾部——设定在 system 中段，本地小模型容易被内置提示词的平台身份盖过去
+            tail_parts.append(f"本轮启用了{role_name}，严格按其设定作答。")
         if _blank_rule:
             tail_parts.append(_BLANK_RULE)
         if _hist_use:
@@ -1550,7 +1726,12 @@ async def _chat_stream_impl(body: ChatIn, u: User, _turn) -> StreamingResponse:
         # D86 文件直出提示：用户要文件形态（Word/PDF/PPT/Excel）时按目标结构组织正文，
         # 平台自动转文件——防「无法直接生成 .pptx」式自贬（conv 2254 实测：用户要 PPT，
         # 模型答「我这边无法直接生成」，产物卡因此从不出现）
-        if any(k in _q_l for k in ("word", "pdf", "ppt", "excel")) or \
+        if _ppt_turn:
+            # D153：PPT 轮给专门的写法要求（版式由平台套用、只写内容）——通用提示只说「按目标格式组织」，
+            # 模型于是把配色 / 动画 / 视觉指令也当成内容写进来，渲染器又逐行打成项目符号。
+            # 用户明说是测试 / 示例（内容不限）时不走「没有主题先问一句」：那份演示本来就是拿来试的
+            tail_parts.append(_PPT_HINT_ANY if _ppt_any(query) else _PPT_HINT)
+        elif any(k in _q_l for k in ("word", "pdf", "ppt", "excel")) or \
            any(k in query for k in ("文件", "文档", "表格", "幻灯", "导出", "转成",
                                     "做成", "一份", "出稿")) or body.as_doc or _inherit:
             tail_parts.append(
@@ -1907,7 +2088,11 @@ async def _chat_stream_impl(body: ChatIn, u: User, _turn) -> StreamingResponse:
                                     # 转换 / 修改 / 脚本处理的输出，登记为本人附件）。事件分别带 job_id / file_id
                                     _tool_art = {**_out["artifact"]}
                                     _tool_art["note"] = ((_tool_art.get("note") or None) if _tool_art.get("src") == "file"
-                                                         else (_style_note or _tool_art.get("note") or None))
+                                                         else (_style_note
+                                                               # D153：工具链出的 PPT 同样写明版式 / 动效
+                                                               or (_ppt_note(_tool_art.get("style") or _style, _animate)
+                                                                   if _tool_art.get("ext") == "pptx" else "")
+                                                               or _tool_art.get("note") or None))
                                     _ev = {k: v for k, v in _tool_art.items() if k != "id" and v is not None}
                                     _ev["file_id" if _tool_art.get("src") == "file" else "job_id"] = _tool_art["id"]
                                     yield f"data: {json.dumps({'type': 'artifact', **_ev}, ensure_ascii=False)}\n\n"
@@ -2115,7 +2300,10 @@ async def _chat_stream_impl(body: ChatIn, u: User, _turn) -> StreamingResponse:
                                           "artifact_ext": _tool_art.get("ext", "docx"),
                                           "artifact_style": _tool_art.get("style") or "",
                                           "artifact_wm": _tool_art.get("wm"),
-                                          "artifact_label": _tool_art.get("label") or ""})
+                                          "artifact_label": _tool_art.get("label") or "",
+                                          # D153：PPT 的动效随产物记住，修改类追问沿用
+                                          **({"artifact_animate": True}
+                                             if (_animate and _tool_art.get("ext") == "pptx") else {})})
                     _meta = {k: v for k, v in _meta.items() if v is not None}
                     if _interruption:
                         _meta = {**(_meta or {}), "interrupted": {"code": _err_code, "reason": _interruption[:80]}}
@@ -2236,15 +2424,20 @@ async def _chat_stream_impl(body: ChatIn, u: User, _turn) -> StreamingResponse:
         _named_missing = _declares_named_missing(full)
         _q_low = query.lower()
         # D139：修改类追问沿用上一份产物的格式（_inherit 由上面的意图解析给出）
-        _want_ppt = ((any(k in _q_low for k in ("ppt", "幻灯", "演示文稿"))
+        # D153：点名了别的格式（把 PPT 转成 PDF）不出 PPT；选了「PPT 制作」技能本身就是 PPT 意图
+        _want_ppt = (((any(k in _q_low for k in ("ppt", "幻灯", "演示文稿")) or body.skill == "pptmake")
                       or (_inherit and prev_ext == "pptx"))
+                     and _fmt in ("", "pptx")
                      and (body.caps or {}).get("ppt", True))   # 能力面板 ppt 关＝不自动出
-        _want_xls = (any(k in _q_low for k in ("excel", "xlsx", "电子表格"))
-                     or (_inherit and prev_ext == "xlsx"))
+        _want_xls = ((any(k in _q_low for k in ("excel", "xlsx", "电子表格"))
+                      or (_inherit and prev_ext == "xlsx")) and _fmt in ("", "xlsx"))
         _inherit_doc = _inherit and prev_ext in ("docx", "pdf")   # 走 chatdoc 分支（pdf 已在 pdf_out 里）
         # 产物文件名：修改类 / 换格式的短追问沿用上一份；其余取请求 doc_title 或问题前缀
         _doc_title_v = ((prev_title if _keep_title else "")
                         or body.doc_title.strip() or query[:24] or "对话产物")
+        if _want_ppt:
+            # D153：演示标题取回答首部的一级标题（「# 演示标题」）——此前封面与文件名是用户那句话的前 24 字
+            _doc_title_v = _deck_title(full, _doc_title_v)
         # 模型仍可能先来一句「无法直接生成 pptx」——出稿前剥掉这行免责声明再转文件
         _art_src = full.strip()
         _fl = _art_src.split("\n", 1)
@@ -2253,6 +2446,10 @@ async def _chat_stream_impl(body: ChatIn, u: User, _turn) -> StreamingResponse:
         # D133：回答转文档前整理成文稿正文——开场白、结尾客套、引用标记、出处括注不进文件
         # （对话里原样显示，这里只管文件里的内容）
         _art_src = document_body(_art_src)
+        if _want_ppt:
+            # D153：成稿结尾的客套反问（「请告诉我具体主题，我可以重新生成」）不进幻灯片——
+            # document_body 只认「如需 …」起头的收尾，这一句不在此列
+            _art_src = _drop_closing_ask(_art_src)
         # D118：自动出稿的「实质依据」闸门只管归纳 / 起草——as_doc 显式随答出稿 / pdf 意图
         # 直出是用户点名要文件，即便弱依据也照出（用户自担内容质量），不被门拦截（D118b）。
         # D105 强档松绑后拒答从罐头文案变解释式长文，上面的文案匹配双保险挡不住（d42 F14
@@ -2269,8 +2466,12 @@ async def _chat_stream_impl(body: ChatIn, u: User, _turn) -> StreamingResponse:
             _no_basis = _best_basis(_cites_seen) < 0.05
         else:
             _no_basis = kb_task == "summary" and not _cites_seen
+        # D153：① 工具链这一轮已经出过稿，就不再把聊天回复转成第二份（PPT 对话里说「补充一页」，模型调出稿工具
+        #         出了 docx，平台又把那句「已插入新页」转成 5 页废 PPT，两份产物叠在一起）；
+        #         ② 模型在反问用户要材料、或回答没有分页结构时不出 PPT（「请您补充以下信息」被转成过一份 PPT）
         if (_want_ppt or _want_xls) and len(_art_src) >= 60 and not _model_refusal \
-                and not _no_answer and body.scene != "data" \
+                and not _no_answer and body.scene != "data" and not _doc_done \
+                and not (_want_ppt and not _ppt_ready(_art_src)) \
                 and not full.startswith("知识库中没有检索到") \
                 and not (file_rows and not file_ctx):
             try:
@@ -2278,7 +2479,7 @@ async def _chat_stream_impl(body: ChatIn, u: User, _turn) -> StreamingResponse:
                     from ..sandbox import spawn_chatppt
                     art = await spawn_chatppt(
                         u.username, _doc_title_v,
-                        content=_art_src[:200_000], style=_style, wm=_wm)
+                        content=_art_src[:200_000], style=_style, wm=_wm, animate=_animate)
                 else:
                     from ..sandbox import spawn_chatxls
                     art = await spawn_chatxls(
@@ -2296,7 +2497,8 @@ async def _chat_stream_impl(body: ChatIn, u: User, _turn) -> StreamingResponse:
                                   "artifact_name": art["name"],
                                   "artifact_ext": art.get("ext", "pptx"),
                                   "artifact_style": _style,
-                                  "artifact_wm": _wm}
+                                  "artifact_wm": _wm,
+                                  **({"artifact_animate": True} if (_want_ppt and _animate) else {})}
                         await s.commit()
             except Exception as _e:
                 art = None  # 直出失败不影响对话本身
@@ -2341,6 +2543,9 @@ async def _chat_stream_impl(body: ChatIn, u: User, _turn) -> StreamingResponse:
                 _art_ev['queue_pos'] = art["queue_pos"]     # D150：沙箱排队位置（前端显示「排队第 n 位」）
             if _style_note:
                 _art_ev['note'] = _style_note      # 「已换成《科技蓝》…」随产物卡提示
+            elif art.get("ext") == "pptx":
+                # D153：产物卡下写明这次用的版式（用户改版式后看得到变没变）；动效如实说明做到哪一步
+                _art_ev['note'] = _ppt_note(_style, _animate)
             yield f"data: {json.dumps(_art_ev, ensure_ascii=False)}\n\n"
         # D68 追问建议（网页版对话内核模式）：回答完成给 3 个可点下一问。
         # 标准档用引用标题规则式（CPU 档零成本零延迟）；无引用的自由对话不生成（缺上下文锚点）。

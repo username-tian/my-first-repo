@@ -75,11 +75,14 @@ async def _create_job(sjob, factory) -> int:
 
 def worker_command() -> list[str]:
     """沙箱 worker 的启动命令行。worker 源码在 sandbox_worker.py（2026-11-25 从本文件的内嵌字符串外提，
-    从此能被静态检查与编辑器当代码看）；仍以 -c 传源码而不是按文件路径执行——子进程的工作目录是
-    独立的临时目录，-c 下 sys.path[0] 是这个空目录，程序包目录不会进 worker 的 import 路径。"""
-    with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "sandbox_worker.py"),
-              encoding="utf-8") as f:
-        return [sys.executable, "-c", f.read()]
+    从此能被静态检查与编辑器当代码看）。
+    D153：按文件路径执行并带 -P，不再把整份源码经 -c 塞进命令行——Windows 命令行上限 32767 字符，
+    此前源码 3.08 万字符已贴着上限，PPT 主题化重写后 4.2 万字符，-c 在 Windows 上直接
+    WinError 206（所有出稿全失败）。-P（Python 3.11+）不把脚本目录放进 import 路径，与此前
+    「-c 下工作目录是独立临时目录、程序包目录不进 worker 的 import 路径」是同一个约束；
+    PYTHONPATH（用户级 site-packages，见 worker_env）照常生效（-I / -E 会把它屏蔽掉，不能用）。"""
+    return [sys.executable, "-P",
+            os.path.join(os.path.dirname(os.path.abspath(__file__)), "sandbox_worker.py")]
 
 
 def worker_env(workdir: str) -> dict[str, str]:
@@ -227,12 +230,13 @@ async def spawn_chatdoc(owner: str, title: str, content: str,
 
 async def spawn_chatppt(owner: str, title: str, content: str,
                         style: str = "", charts: list | None = None,
-                        wm: bool = True) -> dict:
-    """对话回答 → 沙箱 chatppt 任务（D81 PPT 制作，chat.py 调用）。
+                        wm: bool = True, animate: bool = False) -> dict:
+    """对话回答 → 沙箱 chatppt 任务（D81 能力面板 PPT 制作，chat.py 调用）。
     与 spawn_chatdoc 同范式；失败向上抛，由调用方决定是否提示。
-    style（D97 F-A 样式包）：注册表 id，空=默认版式。
+    style（D97 F-A 样式包）：注册表 id，空=默认版式；D153 起包里的 ppt 主题一并下发（底色 / 标题条 / 强调色）。
     charts（F-A⑤）：原生图表规格列表 [{type,title,categories,series}]。
-    wm（D139）：是否附加操作人水印。"""
+    wm（D139）：是否附加操作人水印。
+    animate（D153）：每页加淡入切换（用户要「动画 / 动效」时）。"""
     from . import sbox
     _sty = _style_params(style)
     sjob = await _reserve_slot(owner, f"{JOB_TYPES['chatppt']} {title[:60]}")      # D150
@@ -245,12 +249,13 @@ async def spawn_chatppt(owner: str, title: str, content: str,
             s.add(j)
             await write(s, owner, "chat_ppt",
                         f"{title}（生成新 PPT" + (f"·{style}" if style else "")
+                        + ("·动效" if animate else "")
                         + ("" if wm else "·无水印") + "）")
             await s.commit()
             _PENDING[j.id] = sj
             t = asyncio.create_task(_run_job(j.id, "chatppt", title, owner,
                                              extra={"content": content[:200_000],
-                                                    "style": _sty, "wm": wm,
+                                                    "style": _sty, "wm": wm, "animate": animate,
                                                     "charts": charts or []}, sjob=sj))
             _bg_tasks.add(t)               # 持引用防 GC（D75）
             t.add_done_callback(_bg_tasks.discard)

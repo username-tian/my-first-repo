@@ -17,10 +17,13 @@
   经任务 extra.wm 下发，与样式包互不相干。
 字体可用性：宋体/黑体/楷体/仿宋 = Windows & WPS 标准；微软雅黑 = Windows 标准；
 Linux 交付端查看时回退 NotoSansSC（docker 镜像随包携带，渲染不受影响）。
+- 键面 v3（D153，用户反馈「多次要改 PPT 格式都没改」）：ppt = 该包在 PPT 上的落地面（底色 / 标题色 /
+  强调色 / 正文字色 / 是否深色）。此前的字体 / 字号 / 行距键是 Word / PDF 的，PPT 只吃到 accent 一个颜色，
+  几套包出来的演示文稿长得一样；「炫彩科技」是这一轮加的深色演示版式（Word/PDF/Excel 上同科技蓝）。
 """
 from typing import Any
 
-# 四套内置（D-3 用户定名）：params 为空 = worker 默认常量（gov-red）
+# 五套内置（D-3 用户定名）：params 为空 = worker 默认常量（gov-red）
 STYLE_PACKS: dict[str, dict[str, Any]] = {
     "gov-red": {
         "name": "公文红头",
@@ -29,7 +32,7 @@ STYLE_PACKS: dict[str, dict[str, Any]] = {
     },
     "tech-blue": {
         "name": "科技蓝",
-        "note": "汇报/答辩场景：微软雅黑 + 蓝强调",
+        "note": "汇报/答辩场景：微软雅黑 + 蓝强调；PPT 为白底蓝色标题条",
         "params": {
             "font_title": "微软雅黑", "font_h1": "微软雅黑", "font_h2": "微软雅黑",
             "font_h3": "微软雅黑", "font_body": "微软雅黑", "font_tbl": "微软雅黑",
@@ -38,6 +41,8 @@ STYLE_PACKS: dict[str, dict[str, Any]] = {
             "pdf_face_head": "sans", "pdf_face_body": "sans",
             "accent": "1F5AA8", "head_fill": "DEEAF6",
             "chart_palette": ["1F5AA8", "2E75B6", "8EAADB", "C55A11", "70AD47"],
+            "ppt": {"bg": "F5F8FC", "title": "1F5AA8", "accent": "1F5AA8", "accent2": "",
+                    "body": "262626", "sub": "5A6B7B", "dark": False, "font": "微软雅黑", "band": True},
         },
     },
     "minimal-bw": {
@@ -51,11 +56,13 @@ STYLE_PACKS: dict[str, dict[str, Any]] = {
             "pdf_face_head": "sans", "pdf_face_body": "serif",
             "accent": "", "head_fill": "EFEFEF",
             "chart_palette": ["404040", "808080", "BFBFBF", "595959", "A6A6A6"],
+            "ppt": {"bg": "FFFFFF", "title": "111111", "accent": "111111", "accent2": "",
+                    "body": "333333", "sub": "777777", "dark": False, "font": "微软雅黑", "band": False},
         },
     },
     "business-navy": {
         "name": "商务深蓝",
-        "note": "对外方案：深蓝强调 + 楷体二级",
+        "note": "对外方案：深蓝强调 + 楷体二级；PPT 为白底深蓝标题条 + 金色细线",
         "params": {
             "font_title": "微软雅黑", "font_h1": "微软雅黑", "font_h2": "楷体",
             "font_h3": "宋体", "font_body": "宋体", "font_tbl": "宋体",
@@ -64,6 +71,23 @@ STYLE_PACKS: dict[str, dict[str, Any]] = {
             "pdf_face_head": "sans", "pdf_face_body": "serif",
             "accent": "17375E", "head_fill": "D9E2F3",
             "chart_palette": ["17375E", "2E5496", "8EAADB", "BF9000", "375623"],
+            "ppt": {"bg": "FFFFFF", "title": "17375E", "accent": "17375E", "accent2": "BF9000",
+                    "body": "262626", "sub": "5A6B7B", "dark": False, "font": "微软雅黑", "band": True},
+        },
+    },
+    "tech-dark": {
+        "name": "炫彩科技",
+        "note": "深色演示版式：深空黑底 + 霓虹青紫渐变（PPT 专用观感；Word/PDF/Excel 同科技蓝）",
+        "params": {
+            "font_title": "微软雅黑", "font_h1": "微软雅黑", "font_h2": "微软雅黑",
+            "font_h3": "微软雅黑", "font_body": "微软雅黑", "font_tbl": "微软雅黑",
+            "sz_title": 24, "sz_body": 12, "sz_tbl": 10, "sz_page": 10, "line_pt": 22,
+            "sz_h1": 15, "sz_h2": 13, "title_rule": "1F5AA8", "h1_fill": "DEEAF6",
+            "pdf_face_head": "sans", "pdf_face_body": "sans",
+            "accent": "1F5AA8", "head_fill": "DEEAF6",
+            "chart_palette": ["1F5AA8", "2E75B6", "8EAADB", "C55A11", "70AD47"],
+            "ppt": {"bg": "0B1020", "title": "FFFFFF", "accent": "00C2FF", "accent2": "7B5CFF",
+                    "body": "D6DEEB", "sub": "8A96AB", "dark": True, "font": "微软雅黑", "band": True},
         },
     },
 }
