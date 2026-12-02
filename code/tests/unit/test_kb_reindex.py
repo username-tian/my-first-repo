@@ -103,6 +103,29 @@ def test_join_chunk_contents_strips_previous_overlap():
     assert kb_router._join_chunk_contents([]) == ""
 
 
+def test_reparse_single_document_strips_previous_overlap(env):
+    """单篇「重新解析」与按库重建走同一条路：拼回正文先去掉上一轮的重叠。此前它直接用空行拼接，D152 的 50 字重叠
+    会在再重切时被算两遍（每重新解析一次多一遍）。"""
+    ids, tok = env["ids"], env["toks"]["u1"]
+    body = "".join(f"第{i}句：本条款规定相关事项按流程办理。" for i in range(60))     # 每句都不同，便于数重叠
+    tail = body[-50:]
+
+    async def seed_chunks():
+        async with db.async_session() as s:
+            for r in (await s.execute(sa.select(db.Chunk))).scalars().all():              # 换成本用例的两片
+                await s.delete(r)
+            await s.flush()
+            for i, c in enumerate((body, tail + "\n" + "续写内容。" * 40), 1):            # 上一轮按 D152 切出的两片
+                s.add(db.Chunk(doc_id=ids["doc"], chunk_no=i, page_no=i, content=c, embedding=pseudo_vec(c)))
+            await s.commit()
+    run_async(seed_chunks())
+    st, r, _h = run_async(_call(env, "POST", f"/api/kb/documents/{ids['doc']}/reparse", tok))
+    assert st == 200 and r.get("chunks", 0) >= 1, (st, r)
+    chunks = sorted(run_async(_rows(db.Chunk, doc_id=ids["doc"])), key=lambda c: c["chunk_no"])
+    text = kb_router._join_chunk_contents([c["content"] for c in chunks])                # 去掉这一轮的重叠
+    assert text.count(tail) == 1 and text.count("续写内容。") == 40, (text.count(tail), text.count("续写内容。"))
+
+
 def test_reindex_job_resplits_documents_and_reports(env):
     ids = env["ids"]
     kb_router._reindex_running.add(ids["kb"])

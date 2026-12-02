@@ -37,6 +37,7 @@ from ..chat_policy import kb_scope_mode
 from ..textproc import extract_text_detail as _extract_text_detail
 from .. import imgtext
 from ..docclean import document_body
+from .. import fileops
 from ..sandbox import doc_wm_mode, resolve_wm
 from ..styles import STYLE_PACKS, auto_pick
 from ..usage import est_tokens as _est_tokens
@@ -230,13 +231,14 @@ _TAIL_MARK = "\n\n————\n【本轮要求】\n"
 _CTX_SUM_HEAD = "此前对话摘要（早期轮次已压缩，理解追问以要点为准）：\n"
 
 
-def _tool_ctx(u: User, files=None, doc=None, history=None, kb_ids=None):
+def _tool_ctx(u: User, files=None, doc=None, history=None, kb_ids=None, extra=None):
     """工具插件的执行上下文：当前用户（可见性过滤/审计主体）+ 本轮附件
     （D118：attach_* 工具的源；无附件轮次为 None，工具自查并回提示）。
     D135 多附件：files 是本轮全部附件，file 是第一份（只认单个的旧用法照旧）。
     D139：doc 是对话流对本轮产物的决策（wm / style / fmt / title），gen_doc 优先于模型参数。
-    A1：history 是历史片段（_hist_snippet），kb_search 经 prepare 做追问改写时用。"""
-    files = list(files or [])
+    A1：history 是历史片段（_hist_snippet），kb_search 经 prepare 做追问改写时用。
+    D154：extra 是接在本轮附件后面的平台出稿产物（改格式工具要在上一稿文件上改）；file 仍是用户自己传的第一份。"""
+    files = list(files or []) + [x for x in (extra or []) if x is not None]
     # D151：kb_ids 是用户本轮选定的知识库（[] = 未选库；None = 调用方没限定）。kb_search / doc_read 默认只在
     # 这些库里找——此前工具检索不受所选库约束，选了「量子物理库」问无关问题照样从别的库命中并据此起草（d42 F13）
     return _types.SimpleNamespace(user=u, file=files[0] if files else None, files=files, doc=doc,
@@ -259,7 +261,9 @@ _MULTI_TASK_KW = ("然后", "并且", "同时", "顺便", "另外", "再把", "�
 _VAGUE_FIND = ("金额", "数量", "日期", "名称", "标题", "内容", "格式", "颜色", "字体", "字号", "大小", "单位", "价格",
                "编号", "数字", "数值", "时间", "地址", "电话", "邮箱", "部门", "姓名", "公司", "单位名称", "这段话",
                "这一段", "这句话", "这里", "上面", "下面", "全文", "正文", "开头", "结尾", "落款", "签名", "这个",
-               "那个", "它", "一下", "部分", "相关", "对应", "合适", "适当", "正式", "规范")
+               "那个", "它", "一下", "部分", "相关", "对应", "合适", "适当", "正式", "规范",
+               # D154：这些说的是格式不是原字（「把行距改成 1.5 倍」「把版式换成公文」）——交给改格式直通，不当文字替换
+               "行距", "页边距", "页码", "版式", "样式", "配色", "背景", "比例", "对齐", "主题", "动效", "动画")
 
 
 def _file_intent(query: str) -> bool:
@@ -279,13 +283,15 @@ async def _last_work_file(conv_id: int | None, username: str, before_id: int | N
                 select(Message.meta).where(Message.conv_id == conv_id, Message.role == "assistant",
                                            *([Message.id < before_id] if before_id else []))
                 .order_by(Message.id.desc()).limit(20))).scalars().all()
-            fid = next((int(m.get("artifact_file_id")) for m in rows
-                        if isinstance(m, dict) and m.get("artifact_src") == "file" and m.get("artifact_file_id")), None)
-            if not fid:
+            m = next((m for m in rows if isinstance(m, dict) and m.get("artifact_src") == "file"
+                      and m.get("artifact_file_id")), None)
+            if not m:
                 return None
             from ..db import FileUpload
-            row = await s.get(FileUpload, fid)
+            row = await s.get(FileUpload, int(m["artifact_file_id"]))
         if row and row.owner == username and row.path and os.path.isfile(row.path):
+            # D154：产物当时按哪套版式包出的（不是列，只在内存里带着）——之后再改格式时按旧调色板映射 / 按角色改字色
+            row.pack = m.get("artifact_style") or ""
             return row
     except Exception as e:      # noqa: BLE001 —— 找不到就当没有，不影响对话
         log.info("工作文件回查失败 conv=%s：%s", conv_id, type(e).__name__)
@@ -327,6 +333,9 @@ def _file_direct_route(u: User, files, query: str):
             and not any(ch in after_prefix[1:] for ch in _QUOTES)
         find = after_prefix.strip(_QUOTES).strip()
         repl = m.group(2).strip()
+        # D154：「把仿宋换成黑体」「把红色改成蓝色」说的是格式、不是文中的原字 → 不当文字替换（改格式直通接手）
+        if (_is_font(find) and _is_font(repl)) or (_is_color(find) and _is_color(repl)):
+            return None
         # 替换成的文字里又有一个「改成 / 换成」= 一句话说了好几处修改 → 不是单一意图，交给模型按清单改
         multi = bool(re.search(r"改成|改为|换成|替换为|替换成|更改为|修改为", repl)) \
             or any(k in repl for k in ("，然后", "；", "并"))
@@ -343,10 +352,519 @@ def _file_direct_route(u: User, files, query: str):
                 if r.get("note"):
                     out += "。" + r["note"]
                 return out + "。原版式、图片与表格样式保留，原件未动；右侧可预览、下载。"
-            return {"tool": "apply_edits", "label": f"原地修改《{f.filename}》",
-                    "run": lambda: fileops.edit(f, u.username, [{"op": "replace", "find": find, "replace": repl}],
-                                                title=f.filename),
-                    "say": _say}
+            async def _run_edit():
+                r = await fileops.edit(f, u.username, [{"op": "replace", "find": find, "replace": repl}], title=f.filename)
+                if r.get("file") and getattr(f, "pack", ""):
+                    # D154：改过字的文件仍算原来那套版式——之后再换版式 / 改字色，演示还能按旧调色板映射
+                    r["style"] = f.pack
+                return r
+            return {"tool": "apply_edits", "label": f"原地修改《{f.filename}》", "run": _run_edit, "say": _say}
+    return None
+
+
+# ---- D154 改格式直通（用户反馈：改了很多次格式还是没改；要内置能改文件的工具，且离线可用） ----
+# 整句只是在说格式——换版式包 / 字体 / 字号 / 行距 / 对齐 / 横竖版 / 页码 / 页边距 / 页眉页脚 / 幻灯片比例 / 动效 /
+# 标题正文背景配色——平台直接在**这份文件**上改（fileops.style：沙箱里的 python-docx / python-pptx / openpyxl，
+# 不联网、不用 Office），不调模型、不重新生成内容。此前这类话一律交给模型把正文重写一遍再渲染：字体的要求没人执行，
+# 「换个样式」也要等模型重写全文。只认「整句就是这件事」的提问：夹着内容修改、另起新稿、要求重新生成的照旧走模型。
+_REGEN_KW = ("重新出", "重新生成", "重新写", "重写", "再出", "再生成", "重做", "再写", "出一版", "出一套", "另写")
+_FONT_NAMES = sorted(("方正小标宋简体", "方正小标宋", "仿宋_GB2312", "仿宋GB2312", "仿宋", "楷体_GB2312", "楷体", "宋体",
+                      "黑体", "微软雅黑", "等线", "华文中宋", "华文宋体", "华文楷体", "华文仿宋", "华文黑体", "华文细黑",
+                      "思源宋体", "思源黑体", "Noto Sans SC", "Noto Serif SC", "Arial", "Calibri", "Times New Roman"),
+                     key=len, reverse=True)
+_FONTS_RX = "|".join(re.escape(x) for x in _FONT_NAMES)
+_COLORS_RX = "|".join(re.escape(k) for k in sorted(fileops.COLORS, key=len, reverse=True))
+_PT_RX = r"(?:初号|小初|小一|一号|小二|二号|小三|三号|小四|四号|小五|五号|六号|\d{1,2}(?:\.\d+)?\s*(?:磅|pt|号)?)"
+_VERB = r"(?:都|全部|统一)?(?:改成|改为|换成|改用|换为|换做|设为|设置为|设置成|调成|调整为|调整成|调到|调为|用|使用|采用|：|:)"
+_SCOPE = r"(?:大标题|小标题|一级标题|二级标题|三级标题|表格标题|标题|表格|表头|正文|文字|全文|字体|字号|字)"
+_STYLE_WORDS = ("格式", "版式", "样式", "排版", "字体", "字号", "行距", "页边距", "页码", "页眉", "页脚", "横版", "竖版",
+                "横向", "纵向", "居中", "对齐", "配色", "颜色", "动画", "动效", "转场", "切换效果", "宽屏", "16:9", "4:3",
+                "边框", "冻结", "列宽", "大一点", "小一点", "再大", "再小", "醒目")
+_FMT_CONTENT_KW = ("补充", "加一段", "加一页", "加页", "再加", "删掉", "删除", "去掉第", "重写", "改写", "扩写", "精简",
+                   "压缩", "润色", "换成更", "改一下内容", "内容改", "数据改", "数字改", "日期改", "名称改", "名字改",
+                   "金额改")
+_STYLE_STRIP = re.compile(   # 客套与「只改格式、不动内容」这类说明：不是格式项，先去掉
+    r"内容不用动|内容不变|内容不要动|内容不要改|不要改内容|文字不变|字不变|只改格式|只改版式|只改样式|只改排版|格式不变|"
+    r"其它的?都?不动|其他都?不动|其它的?不变|帮我|帮忙|麻烦|请|一下")
+_STYLE_RESIDUE = re.compile(   # 格式项认领完之后，剩下的这些指的是「这份文件」，不算别的事
+    r"看看效果|看下效果|看效果|效果|试试|可以吗|好吗|行不行|怎么样|这个|这份|刚才的|上一份|该文件|这份文件|文件|文档|文稿|"
+    r"幻灯片|演示文稿|PPT|ppt|表格|附件|重新|调整|设置")
+_STYLE_FILL = set("，,。！!、；;的了把将给这份个该里中内上都全整体统又也还更一点些格式样式排版版配色颜色色彩风格"
+                  "调置成换改用套弄搞做变")
+_PACK_LOOK = {"gov-red": "公文版式：仿宋三号正文、黑体一级标题", "tech-blue": "浅底 + 蓝色标题条",
+              "business-navy": "白底 + 深蓝标题条 + 金色细线", "minimal-bw": "白底黑字、无彩色",
+              "tech-dark": "深色底 + 霓虹青紫渐变"}
+_DARK_TEXT = {"title": "FFFFFF", "body": "D6DEEB", "sub": "8A96AB"}
+_LIGHT_TEXT = {"title": "17375E", "body": "262626", "sub": "5A6B7B"}
+_STYLE_HINT = {
+    "pptx": "还可以直接说：改成 16:9 / 加个淡入动画 / 字体换成微软雅黑 / 标题改成金色",
+    "docx": "还可以直接说：正文改成三号 / 行距 1.5 倍 / 加页码 / 改成横版 / 换成公文红头",
+    "xlsx": "还可以直接说：加边框 / 列宽自适应 / 冻结表头 / 换成商务深蓝",
+}
+
+
+def _is_font(s: str) -> bool:
+    return (s or "").strip(_QUOTES).strip() in _FONT_NAMES
+
+
+def _is_color(s: str) -> bool:
+    return fileops.color_hex((s or "").strip(_QUOTES).strip()) is not None
+
+
+def _hex_dark(h: str) -> bool:
+    try:
+        r, g, b = (int(h[i:i + 2], 16) for i in (0, 2, 4))
+    except (TypeError, ValueError):
+        return False
+    return (0.299 * r + 0.587 * g + 0.114 * b) < 128
+
+
+def _g(m, name):
+    """取命名分组；这条正则里没有这个组时返回 None（几种写法共用一个处理函数）。"""
+    try:
+        return m.group(name)
+    except IndexError:
+        return None
+
+
+class _NotStyle(Exception):
+    """提到了格式，但不是平台能直接改的那种（作用范围不支持）——整句交回模型。"""
+
+
+def _sz_keys(scope, ext, all_) -> list:
+    """字号作用范围 → 要改的键。"""
+    s = scope or ""
+    if ext == "pptx":
+        return ["title_pt", "body_pt"] if all_ else ["title_pt"] if "标题" in s else ["body_pt"]
+    if ext == "xlsx":
+        return ["sz_tbl"]
+    if all_:
+        return ["sz_title", "sz_body", "sz_tbl"]
+    if "小标题" in s:
+        return ["sz_h1", "sz_h2"]
+    return ["sz_title"] if "标题" in s else ["sz_tbl"] if "表格" in s else ["sz_body"]
+
+
+def _font_keys(scope, ext, all_) -> list:
+    s = scope or ""
+    if ext in ("pptx", "xlsx"):
+        return ["font"]
+    if all_ or not s or s in ("文字", "全文", "字体", "字"):
+        return ["font"]
+    if "小标题" in s:
+        return ["font_h1", "font_h2", "font_h3"]
+    if "标题" in s:
+        return ["font_title"]
+    return ["font_tbl"] if ("表格" in s or "表头" in s) else ["font_body"]
+
+
+_COLOR_ROLE = (("副标题", "sub"), ("标题", "title"), ("强调色", "accent"), ("主色调", "accent"), ("主色", "accent"),
+               ("点缀色", "accent"), ("配色", "accent"), ("色调", "accent"), ("背景", "bg"), ("底色", "bg"),
+               ("底图", "bg"), ("正文", "body"), ("文字", "body"), ("字", "body"))
+_ALIGN_MAP = {"两端对齐": "justify", "分散对齐": "justify", "左对齐": "left", "右对齐": "right", "居中对齐": "center",
+              "居中": "center"}
+
+
+def _put_size(o, bits, keys, pt, sw):
+    for k in keys:
+        o[k] = float(pt)
+    bits.append(f"{sw} {pt:g} 磅".strip())
+
+
+def _op_slide_size(m, o, bits, ext):
+    s = re.sub(r"[:：比]", ":", m.group("s").replace(" ", ""))
+    o["slide_size"] = {"宽屏": "16:9", "横版": "16:9", "横屏": "16:9"}.get(s, s)
+    bits.append("比例 " + o["slide_size"])
+
+
+def _flag(key, on, desc, off=""):
+    def fn(m, o, bits, ext):
+        o[key] = on
+        bits.append(desc if on else (off or "取消" + desc))
+    return fn
+
+
+def _op_orient(m, o, bits, ext):
+    o["orientation"] = "landscape" if m.group("o").startswith("横") else "portrait"
+    bits.append("横向" if o["orientation"] == "landscape" else "纵向")
+
+
+def _op_line(m, o, bits, ext):
+    u, v = _g(m, "u") or _g(m, "u2"), _g(m, "v") or _g(m, "v2")
+    if u == "磅":
+        o["line_pt"] = float(v)
+        bits.append(f"行距 {float(v):g} 磅")
+    else:
+        mult = {"单倍": 1.0, "双倍": 2.0}.get(u) or (float(v) if v else float(u.split()[0]))
+        o["line_spacing"] = mult
+        bits.append(f"行距 {mult:g} 倍")
+
+
+def _op_margins(m, o, bits, ext):
+    v, u, side = _g(m, "v") or _g(m, "v2"), _g(m, "u") or _g(m, "u2"), _g(m, "side")
+    cm = float(v) / 10 if (u or "").lower() in ("毫米", "mm") else float(v)
+    if side:
+        side = {"上": "top", "下": "bottom", "左": "left", "右": "right"}[side]
+        cur = o["margins"] if isinstance(o.get("margins"), dict) else {}
+        o["margins"] = {**cur, side: cm}
+        bits.append(f"{'上下左右'['top bottom left right'.split().index(side)]}边距 {cm:g} 厘米")
+    else:
+        o["margins"] = [cm] * 4
+        bits.append(f"页边距 {cm:g} 厘米")
+
+
+def _op_header(m, o, bits, ext):
+    k = "header" if m.group("hf") == "页眉" else "footer"
+    o[k] = m.group("t").strip()
+    bits.append(f"{m.group('hf')}「{o[k][:12]}」")
+
+
+def _op_align(m, o, bits, ext):
+    s, a = _g(m, "s") or _g(m, "s2") or "", _g(m, "a") or _g(m, "a2")
+    if "标题" in s or (ext == "docx" and ("表格" in s or "单元格" in s)):
+        raise _NotStyle          # 标题 / 表格单元格的对齐这里做不了
+    o["align"] = _ALIGN_MAP[a]
+    bits.append(("正文" if ext == "docx" else "") + a)
+
+
+def _op_color(m, o, bits, ext):
+    s, name = _g(m, "s") or _g(m, "s2") or "", _g(m, "c") or _g(m, "c2")
+    c = fileops.color_hex(name)
+    if ext == "pptx":
+        role = next((v for k, v in _COLOR_ROLE if k in s), None)
+        if not role:
+            raise _NotStyle
+        o["theme"] = {**(o.get("theme") or {}), role: c}
+    elif ext == "xlsx":
+        if "表头" not in s:
+            raise _NotStyle
+        o["head_fill"] = c
+    elif "表头" in s:
+        o["head_fill"] = c
+    elif "小标题" in s:
+        o["accent"] = c
+    elif "标题" in s:
+        o["title_color"] = c
+        if "都" in m.group(0):
+            o["accent"] = c
+    elif any(k in s for k in ("背景", "底色", "底图", "强调", "主色", "点缀", "配色", "色调")):
+        raise _NotStyle          # Word 的页面底色 / 强调色这里做不了
+    else:
+        o["body_color"] = c
+    bits.append(f"{s} {name}" if s else f"文字 {name}")
+
+
+def _op_font(m, o, bits, ext):
+    s = _g(m, "s") or _g(m, "s2") or _g(m, "s3") or ""
+    f = _g(m, "f") or _g(m, "f2") or _g(m, "f3")
+    all_ = bool(_g(m, "all")) or "都" in m.group(0)
+    for k in _font_keys(s, ext, all_):
+        o[k] = f
+    sw = next((w for w in ("小标题", "标题", "表格", "正文") if w in s), "")
+    bits.append(f"{sw}字体 {f}")
+    p = fileops.pt_of(_g(m, "p2") or _g(m, "p3") or "")
+    if p:                                   # 「正文三号仿宋」：字号一起改
+        _put_size(o, bits, _sz_keys(s, ext, False), p, sw)
+
+
+def _op_size(m, o, bits, ext):
+    s = _g(m, "s") or ""
+    sw = next((w for w in ("小标题", "标题", "表格", "正文") if w in s), "") or ("正文" if ext == "docx" else "")
+    _put_size(o, bits, _sz_keys(s, ext, bool(_g(m, "all")) or "都" in m.group(0)),
+              fileops.pt_of(m.group("p")), sw)
+
+
+# 「标题再大一点」：倍数，worker 按文件里现在的字号换算成具体字号（一点 / 一些按比例，一号 / 两号按字号档位的常见跨度折算）
+_REL_MUL = {"": 1.15, "一点": 1.15, "点": 1.15, "一些": 1.3, "些": 1.3, "一号": 1.13, "两号": 1.33, "二号": 1.33, "三号": 1.6}
+
+
+def _rel_keys(scope, ext):
+    s = scope or ""
+    if "小标题" in s:
+        raise _NotStyle          # 小标题没有单独的相对字号键
+    if "标题" in s:
+        return ["title_pt_mul"]
+    if ext == "pptx" and not s.startswith("正文"):
+        return ["title_pt_mul", "body_pt_mul"]     # PPT 里说「字再大一点」：标题与正文一起
+    return ["body_pt_mul"]
+
+
+def _op_size_rel(m, o, bits, ext):
+    s, d, n = _g(m, "s") or "", _g(m, "d"), re.sub(r"\s", "", _g(m, "n") or "")
+    if ext == "xlsx":
+        raise _NotStyle
+    keys = _rel_keys(s, ext)
+    if n.endswith("磅"):                          # 「再大 4 磅」：按 16 磅上下的常见字号折成倍数
+        try:
+            mul = 1 + float(n[:-1]) / 16
+        except ValueError:
+            raise _NotStyle
+    else:
+        mul = _REL_MUL.get(n, 1.15)
+    mul = round(mul if d == "大" else 1 / mul, 4)
+    for k in keys:
+        o[k] = mul
+    sw = "标题" if "标题" in s else "正文" if "正文" in s else ""
+    bits.append(f"{sw}字号{'再' if '再' in m.group(0) else ''}{d}{n or '一点'}")
+
+
+_SLIDE = (r"(?:(?:比例|尺寸|画布|幻灯片|页面|版面)?(?:的)?(?:" + _VERB + r")?\s*)"
+          r"(?P<s>16\s*[:：比]\s*9|4\s*[:：比]\s*3|16\s*[:：比]\s*10|宽屏|横版|横屏)")
+_ANI_ON = (r"(?:加|加上|添加|增加|插入|配上|开启|打开|给我加|帮我加|加个|加上个)(?:上|个|一点|一些)?\s*"
+           r"(?:页面|切换|淡入|简单的?|进入)?\s*(?:动画|动效|切换效果|转场)")
+_ANI_ON2 = r"(?:动画|动效|切换效果|转场)(?:加上|加一下|开启|打开)"
+_ANI_OFF = (r"(?:去掉|删除|删掉|去除|不要|不需要|不用|取消|别加|关闭|拿掉|撤销)(?:掉)?\s*(?:页面|切换)?\s*"
+            r"(?:动画|动效|切换效果|转场)")
+_ORIENT = (r"(?:(?:纸张|页面|打印|表格|版面)?(?:的)?(?:改成|改为|换成|设为|设置为|调成|调整为|调整成|打印成|做成)\s*)?"
+           r"(?P<o>横向|横版|横着|横排|纵向|竖版|竖着|竖排|纵版)")
+_PG_ON = (r"(?:加|加上|添加|增加|插入|给我加|帮我加|记得加|加个|加上个|补上|补个)(?:上|个)?\s*"
+          r"(?:页脚(?:里|中|的)?\s*)?(?:的\s*)?页码|页码(?:加上|加上去|添加上|加在页脚|打开)")
+_PG_OFF = (r"(?:去掉|删除|删掉|去除|不要|不需要|不用|取消|别加|关闭|拿掉|撤销)(?:用|要|掉)?\s*"
+           r"(?:页脚(?:里|中|的)?\s*)?(?:的\s*)?页码")
+_LINE_OF = (r"行距(?:都|全部)?(?:的)?(?:改成|改为|换成|设为|设置为|调成|调整为|调到|调为|用|是|：|:)?\s*"
+            r"(?P<v>\d{1,2}(?:\.\d{1,2})?)\s*(?P<u>倍|磅|pt)")
+_LINE_PRE = r"(?P<v2>\d{1,2}(?:\.\d{1,2})?)\s*倍(?:的)?行距"
+_LINE_NAMED = r"(?:行距(?:改成|改为|设为|设置为|调成|调整为|用|：|:)?\s*)?(?P<u2>单倍|双倍)(?:的)?(?:行距)?"
+_MARG_ALL = (r"页边距(?:都|全部|各|统一)?(?:的)?(?:改成|改为|换成|设为|设置为|调成|调整为|调到|调为|留|留成|是|：|:)?\s*"
+             r"(?P<v>\d+(?:\.\d+)?)\s*(?P<u>厘米|cm|毫米|mm)?")
+_MARG_SIDE = (r"(?P<side>上|下|左|右)(?:边距|页边距)(?:改成|改为|设为|设置为|调成|调整为|调到|留|留成|是|：|:)?\s*"
+              r"(?P<v2>\d+(?:\.\d+)?)\s*(?P<u2>厘米|cm|毫米|mm)?")
+_HF = (r"(?P<hf>页眉|页脚)(?:的)?(?:内容|文字)?(?:改成|改为|换成|写上|写|加上|加|设为|设置为|填|填写|留|放)\s*"
+       r"[「“\"']?(?P<t>[^，。,.\n\"”」:：；;]{1,30})[」”\"']?")
+_ALIGN_OF = (r"(?P<s>标题|正文|文字|段落|内容|表格|单元格)?(?:的)?(?:对齐(?:方式)?(?:" + _VERB + r")?|" + _VERB
+             + r")\s*(?P<a>两端对齐|分散对齐|左对齐|右对齐|居中对齐|居中)")
+_ALIGN_BARE = r"(?P<s2>正文|段落|文字|内容|单元格)(?P<a2>居中|左对齐|右对齐|两端对齐)"
+_X_BORDERS = r"(?:给表格|给全部)?(?:加|加上|添加|加个)(?:上|个)?(?:全部|全|细)?(?:边框|框线|表格线)"
+_X_AUTOFIT = r"(?:列宽|列宽全部|全部列宽|表格)?(?:自适应|自动调整|自动调宽|自动适应)|自动(?:调整)?列宽"
+_X_FREEZE_ON = r"(?:冻结|固定)(?:住|上)?(?:表头|首行|第一行|标题行|前几行)"
+_X_FREEZE_OFF = r"(?:取消|去掉|删除|解除)(?:冻结|固定)(?:表头|首行|第一行|标题行)?"
+_FONT_SIZE = r"(?P<s2>标题|小标题|正文|表格)?(?:的|用|采用)?(?P<p2>" + _PT_RX + r")(?:字|体)?\s*(?P<f2>" + _FONTS_RX + ")"
+_SIZE_FONT = (r"(?P<s3>标题|小标题|正文|表格)?(?:的|用|采用)?(?P<f3>" + _FONTS_RX + r")(?:字体|体)?\s*(?P<p3>"
+              + _PT_RX + r")(?:字|体)?(?![\d.])")
+_FONT_OF = ("(?P<s>" + _SCOPE + r")?(?:的)?(?:字体|字型|字|文字)(?P<all>都|全部|统一)?" + _VERB
+            + r"\s*[「“\"']?(?P<f>" + _FONTS_RX + ")[」”\"']?")
+_FONT_TO = ("(?P<s>" + _SCOPE + r")?(?:的)?(?P<all>都|全部|统一)?(?:[「“\"']?(?P<old>" + _FONTS_RX
+            + r")[」”\"']?\s*)?" + _VERB + r"\s*[「“\"']?(?P<f>" + _FONTS_RX + ")[」”\"']?(?:体|字体)?")
+_SIZE_OF = ("(?P<s>" + _SCOPE + r")?(?:的|再|用|采用|设为|是)?(?:字号|大小)?(?P<all>都|全部|统一)?(?:" + _VERB
+            + r")?\s*(?P<p>" + _PT_RX + r")(?:字|体)?(?![\d.:：])")
+_SIZE_REL = (r"(?P<s>小标题|大标题|标题|正文|文字|字体|字号|字)(?:的)?(?:字号|大小|字体)?(?:稍微再|再稍微|再|稍微|稍稍|略)?"
+             r"(?P<d>大|小)(?:(?P<n>一点|一些|一号|两号|二号|三号|\d+\s*磅)|点|些)")   # 必须带「一点 / 些 / 号」：否则「字号小四」被认成缩小
+_COLOR_SCOPE = (r"(?:表格标题|大标题|小标题|标题|副标题|正文|文字|字|表头|背景|底色|底图|强调色|主色调|主色|点缀色|配色|色调)")
+_COLOR_OF = ("(?P<s>" + _COLOR_SCOPE + r")(?:的)?(?:字体|文字)?(?:颜色|色彩|色)?" + _VERB
+             + r"\s*[「“\"']?(?P<c>(?:" + _COLORS_RX + ")色?)")
+_COLOR_BARE = (r"(?P<s2>大标题|小标题|标题|副标题|正文|文字|背景|表头)(?:的)?(?:字体|文字)?(?:颜色|色)?\s*"
+               r"[「“\"']?(?P<c2>(?:" + _COLORS_RX + ")色?)(?=$|[，,。！!、；;吧呢 ])")
+_OFFICE = ("docx", "pptx", "xlsx")
+_STYLE_OPS = (     # (适用的文件类型, 正则, 处理)；顺序即认领顺序——「去掉 / 不要」在「加」前认领，字型名最具体先认领，颜色最后
+    (("pptx",), re.compile(_SLIDE), _op_slide_size),
+    (("pptx",), re.compile(_ANI_OFF), _flag("animate", False, "加淡入切换", "去掉动效")),
+    (("pptx",), re.compile(_ANI_ON), _flag("animate", True, "加淡入切换", "去掉动效")),
+    (("pptx",), re.compile(_ANI_ON2), _flag("animate", True, "加淡入切换", "去掉动效")),
+    (("docx", "xlsx"), re.compile(_ORIENT), _op_orient),
+    (("docx",), re.compile(_PG_OFF), _flag("page_numbers", False, "加页码", "去掉页码")),
+    (("docx",), re.compile(_PG_ON), _flag("page_numbers", True, "加页码", "去掉页码")),
+    (("docx",), re.compile(_LINE_OF), _op_line),
+    (("docx",), re.compile(_LINE_PRE), _op_line),
+    (("docx",), re.compile(_LINE_NAMED), _op_line),
+    (("docx",), re.compile(_MARG_ALL), _op_margins),
+    (("docx",), re.compile(_MARG_SIDE), _op_margins),
+    (("docx",), re.compile(_HF), _op_header),
+    (("docx", "xlsx"), re.compile(_ALIGN_OF), _op_align),
+    (("docx", "xlsx"), re.compile(_ALIGN_BARE), _op_align),
+    (("xlsx",), re.compile(_X_BORDERS), _flag("borders", True, "加边框")),
+    (("xlsx",), re.compile(_X_AUTOFIT), _flag("autofit", True, "列宽自适应")),
+    (("xlsx",), re.compile(_X_FREEZE_ON), _flag("freeze", True, "冻结表头", "取消冻结")),
+    (("xlsx",), re.compile(_X_FREEZE_OFF), _flag("freeze", False, "冻结表头", "取消冻结")),
+    (_OFFICE, re.compile(_FONT_SIZE), _op_font),      # 「正文三号仿宋」
+    (_OFFICE, re.compile(_SIZE_FONT), _op_font),      # 「仿宋三号」
+    (_OFFICE, re.compile(_FONT_OF), _op_font),        # 「正文字体改成仿宋」
+    (_OFFICE, re.compile(_FONT_TO), _op_font),        # 「标题换成黑体」「把仿宋换成黑体」
+    (("docx", "pptx"), re.compile(_SIZE_REL), _op_size_rel),   # 「标题再大一点」——在「标题一号」之前认领，否则「大一号」里的「一号」被当成绝对字号
+    (_OFFICE, re.compile(_SIZE_OF), _op_size),
+    (_OFFICE, re.compile(_COLOR_OF), _op_color),      # 「标题改成金色」
+    (_OFFICE, re.compile(_COLOR_BARE), _op_color),    # 「标题金色」
+)
+
+
+def _style_words(query: str) -> bool:
+    """话里在说格式 / 版式（不要求整句只说这个）：决定要不要去找最近一份产物来改。"""
+    q = query or ""
+    return (_wants_style_change(q) or bool(_style_from_query(q)) or _flashy(q)
+            or any(k in q for k in _STYLE_WORDS)
+            or _style_opts(q, "docx") is not None or _style_opts(q, "pptx") is not None)
+
+
+def _format_only(query: str) -> bool:
+    """这一轮只提了格式 / 版式要求，没提内容修改（改格式的追问不必让模型重写正文）。"""
+    q = query or ""
+    return _style_words(q) and not _wants_new_doc(q) and not any(k in q for k in _FMT_CONTENT_KW)
+
+
+def _style_opts(query: str, ext: str, cur_pack: str = "") -> tuple[dict, str, str] | None:
+    """整句的格式意图 → (显式格式值, 点名 / 轮换到的版式包 id, 一句说明)；不是「整句只说格式」返回 None。
+    做法是让各格式项各自认领一句话里的片段，剩下的文字只能是指代 / 客套 / 版式包的说法——还剩别的字
+    （改内容、问问题、另起一份）就不接，交给模型。"""
+    q = _POLITE_RE.sub("", (query or "").strip())
+    if not q or len(q) > 60 or any(k in q for k in _REGEN_KW) or _wants_new_doc(q) or _wants_no_doc(q):
+        return None
+    q = _STYLE_STRIP.sub("", q)
+    opts, bits, spans = {}, [], []
+    try:
+        for exts, rx, fn in _STYLE_OPS:
+            if ext in exts:
+                for m in rx.finditer(q):
+                    if all(m.end() <= a or m.start() >= b for a, b in spans):     # 这段文字没被前面的格式项认领
+                        spans.append(m.span())
+                        fn(m, opts, bits, ext)
+    except _NotStyle:
+        return None
+    keep = []
+    for i, ch in enumerate(q):
+        if not any(a <= i < b for a, b in spans):
+            keep.append(ch)
+    rest = "".join(keep)
+    pack, flashy, turn = _style_from_query(rest), _flashy(rest), _wants_style_change(rest)
+    for k in _STYLE_CHANGE_KW + _FLASHY_KW:      # 先去掉整句的改版式说法（「不够炫」整词），再拆版式包的别名（单字「炫」）
+        rest = rest.replace(k, "")
+    for _, aliases in _STYLE_ALIAS:
+        for a in aliases:
+            rest = rest.replace(a, "")
+    rest = _STYLE_RESIDUE.sub("", rest)
+    if "".join(ch for ch in rest if ch not in _STYLE_FILL):
+        return None                      # 除了格式还说了别的：不是纯格式轮，交给模型
+    if not opts and not (pack or flashy or turn):
+        return None
+    if not pack and (flashy or turn):
+        cur = cur_pack if cur_pack in STYLE_PACKS else ""
+        pack = "tech-dark" if (flashy and cur != "tech-dark") else _next_style(cur or auto_pick(q))
+    return {k: v for k, v in opts.items() if k in fileops.STYLE_KEYS.get(ext, ())}, pack, " · ".join(dict.fromkeys(bits))
+
+
+async def _ok(value):
+    return value
+
+
+async def _refuse(msg: str):
+    raise fileops.FileOpsError(msg)
+
+
+def _style_unapplied(query: str, ext: str, style: str) -> list:
+    """这一轮没走改格式直通（多半是和内容修改混在一起说的），话里的格式要求哪些没被本次版式包覆盖。
+    按句中的逗号 / 分号拆开逐段解析，解析得出格式项、且取值与版式包不一样的，返回那几段的说明。"""
+    from ..styles import STYLE_PACKS
+    pv = fileops.style_values(style, ext) if style in STYLE_PACKS else {}
+    out = []
+    for seg in re.split(r"[，,；;。\n]", _POLITE_RE.sub("", query or "")):
+        got = _style_opts(seg, ext)
+        if not got or not got[0] or not got[2]:
+            continue
+        bad = False
+        for k, v in got[0].items():
+            if k == "theme":
+                bad |= any((pv.get("theme") or {}).get(r) != c for r, c in v.items())
+            elif k != "animate":              # 动效由渲染器按本轮要求加，算已应用
+                bad |= pv.get(k) != v
+        if bad:
+            out.append(got[2])
+    return out
+
+
+def _style_route(u, f, query: str, cur_pack: str = "", wm=None):
+    """整句只是改格式 → 直通路由（与 _file_direct_route 同一结构：tool / label / run / say）。
+    f 是要改的文件（本轮附件 / 工作文件 / 平台出稿的产物）；cur_pack 是它当前按哪套版式包出的（平台出稿才有，
+    演示换配色时按旧调色板映射）；wm 是它当时的水印设置（产物 meta 用）。"""
+    from ..styles import STYLE_PACKS
+    name = f.filename
+    ext = fileops.ext_of(name)
+    parsed = _style_opts(query, ext, cur_pack)
+    if ext == "pdf":
+        parsed = parsed or _style_opts(query, "docx", cur_pack)
+        if not parsed:
+            return None
+        if not parsed[1]:                # PDF 成稿上改不了具体格式项
+            return {"tool": "apply_style", "label": f"改格式《{name}》", "say": lambda r: r.get("message", ""),
+                    "run": lambda: _refuse("PDF 成稿不能原地改格式。先说「转成 Word」拿到可编辑的 Word 版，再说格式要求"
+                                          "（字体 / 字号 / 行距 / 页边距 …）")}
+        body = document_body(getattr(f, "content", "") or "")
+        if len(body) < 200:
+            return None                  # 出稿工具生成的 PDF 没留原文：交给模型按新样式重新出稿（原行为）
+        return {"tool": "apply_style", "label": f"重新出稿《{name}》", "rerender": {"content": body},
+                "say": lambda r: (f"已把《{name}》按《{r['pack_name']}》版式重新出了 PDF（PDF 成稿不能原地改版式，"
+                                  f"内容没变）；右侧可预览、下载。")}
+    if not parsed:
+        return None
+    opts, pack, desc = parsed
+    cur = cur_pack if cur_pack in STYLE_PACKS else ""
+    if cur:                             # 平台出的文件：记下它现在按哪套包出的（演示单项改色也按旧调色板映射）
+        opts["from_pack"] = cur
+    if pack:
+        opts["pack"] = pack
+    if not opts:
+        return None
+    if pack and pack == cur and len(opts) == 2:   # 只点了包、且就是现在这套
+        return {"tool": "apply_style", "label": f"改格式《{name}》", "say": lambda r: r["message"],
+                "run": lambda: _ok({"message": f"这份文件现在就是《{STYLE_PACKS[pack]['name']}》版式。可以直接点名换哪套："
+                                                + " / ".join(p["name"] for p in STYLE_PACKS.values())
+                                                + "，或者说具体要求（标题改成金色、改成 16:9、加个淡入动画）。"})}
+    th = opts.get("theme")
+    if ext == "pptx" and th and "bg" in th and not pack:
+        # 深浅底互换时字色跟着反过来，否则白字落在白底上（原来是深色版式的才知道原来的字是浅色）
+        was = bool((((STYLE_PACKS.get(cur) or {}).get("params") or {}).get("ppt") or {}).get("dark")) if cur else None
+        now = _hex_dark(th["bg"])
+        if (was is None and now) or (was is not None and was != now):
+            text = _DARK_TEXT if now else _LIGHT_TEXT
+            opts["theme"] = th = {**{k: text[k] for k in ("title", "body", "sub")}, **th}
+            desc = " · ".join(x for x in (desc, "字色随底色调整") if x)
+
+    def _say(r):
+        sid = pack or ""                 # 这一轮点名 / 轮换到的包；只改了几项格式的不算换版式
+        look = "；".join(x for x in (_PACK_LOOK.get(sid, ""), desc) if x)
+        out = (f"已把《{name}》换成《{STYLE_PACKS[sid]['name']}》版式（{look}）" if sid in STYLE_PACKS
+               else f"已改好《{name}》（{desc}）")
+        out += "，文字、图片、表格内容都没动，原件未动；右侧可预览、下载。"
+        if r.get("note"):
+            out += r["note"].rstrip("。") + "。"
+        return out + _STYLE_HINT.get(ext, "") + "。"
+
+    async def _run():
+        r = await fileops.style(f, u.username, opts, desc=desc)
+        if wm is not None:
+            r["wm"] = wm
+        return r
+    return {"tool": "apply_style", "label": (f"套用版式《{name}》" if pack else f"改格式《{name}》"),
+            "run": _run, "say": _say}
+
+
+async def _last_job_file(conv_id: int | None, username: str, before_id: int | None):
+    """本任务最近一份平台出稿产物（D154）：对话里刚生成的 Word / PPT / Excel / PDF（出稿任务的文件，不是附件）。
+    比它更新的文件型产物（转换 / 修改 / 改过格式的那份）存在时不算——用户说的「这份」是那一份。
+    只认本人、已完成、文件还在的；带回当时的版式包 / 水印 / 动效，以及落库的正文（PDF 成稿不能原地改格式，
+    换版式要按原文重新出稿）。"""
+    if not conv_id:
+        return None
+    try:
+        async with async_session() as s:
+            rows = (await s.execute(
+                select(Message.id, Message.content, Message.meta).where(
+                    Message.conv_id == conv_id, Message.role == "assistant",
+                    *([Message.id < before_id] if before_id else []))
+                .order_by(Message.id.desc()).limit(20))).all()
+            hit = next((r for r in rows if isinstance(r[2], dict)
+                        and (r[2].get("artifact_file_id") or r[2].get("artifact_job_id"))), None)
+            if not hit or not hit[2].get("artifact_job_id"):
+                return None
+            job = await s.get(DocJob, int(hit[2]["artifact_job_id"]))
+        if not job or job.owner != username or job.status != "done" or not job.artifact or not os.path.isfile(job.artifact):
+            return None
+        ext = fileops.ext_of(job.artifact)
+        if ext not in ("docx", "pptx", "xlsx", "pdf"):
+            return None
+        name = (hit[2].get("artifact_name") or job.input_name or "文稿").rsplit(".", 1)[0]
+        return _types.SimpleNamespace(
+            id=-job.id, filename=f"{name}.{ext}", path=job.artifact, pack=hit[2].get("artifact_style") or "",
+            wm=hit[2].get("artifact_wm"), animate=bool(hit[2].get("artifact_animate")), content=hit[1] or "")
+    except Exception as e:      # noqa: BLE001 —— 找不到就当没有，不影响对话
+        log.info("出稿产物回查失败 conv=%s：%s", conv_id, type(e).__name__)
     return None
 
 
@@ -1377,13 +1895,12 @@ async def _chat_stream_impl(body: ChatIn, u: User, _turn) -> StreamingResponse:
 
     # D151 工作文件：本轮没带附件、话里却在说文件（改 / 转 / 指代上一份）→ 把本任务最近一份文件型产物当作输入，
     # 「改完再改」不用重新上传。只是输入、不是用户这轮的附件：提问消息上不挂它（上面已落库）
-    if not file_rows and _file_intent(query):
-        _wf = await _last_work_file(conv_id, u.username, _user_msg_id)
-        if _wf is not None:
-            file_rows = [_wf]
-    # D151 平台直通：整句就是「转格式」或「把 X 改成 Y」时由平台直接做（见 _file_direct_route），不调模型、
-    # 也不用先读附件全文
-    _direct = _file_direct_route(u, file_rows, query)
+    # D154：话里在说格式 / 版式时同样找（上一轮改过格式的那份就是现在的工作文件）
+    _work_file = None
+    if not file_rows and (_file_intent(query) or _style_words(query)):
+        _work_file = await _last_work_file(conv_id, u.username, _user_msg_id)
+        if _work_file is not None:
+            file_rows = [_work_file]
     # D139 产物意图继承：找会话上一份产物（格式 / 文件名 / 样式）。hist 带不下的（已滚动摘要）
     # 回退查库最近 40 条回答；重新生成时 hist 已截到最后一条提问之前，旧产物不会被当成「上一份」
     prev_ext = prev_title = prev_style = ""
@@ -1399,6 +1916,20 @@ async def _chat_stream_impl(body: ChatIn, u: User, _turn) -> StreamingResponse:
         prev_ext = _pa.get("artifact_ext") or ""
         prev_title = _pa.get("artifact_name") or ""
         prev_style = _pa.get("artifact_style") or ""
+    # D151 平台直通：整句就是「转格式」或「把 X 改成 Y」时由平台直接做（见 _file_direct_route），不调模型、
+    # 也不用先读附件全文
+    _direct = _file_direct_route(u, file_rows, query)
+    # D154 改格式直通：整句只是在说格式（换版式 / 字体 / 字号 / 行距 / 比例 / 动效 / 配色 …）→ 在这份文件上直接改，
+    # 不调模型、不重新生成内容。没有附件 / 工作文件时取对话里最近一份平台出稿的产物
+    _job_file = None
+    if _direct is None and len(query) <= 60 and _style_words(query):
+        if not file_rows:
+            _job_file = await _last_job_file(conv_id, u.username, _user_msg_id)
+        if file_rows or _job_file is not None:
+            _own = file_rows[0] if file_rows else _job_file
+            _from_art = file_rows == [_work_file] or _job_file is not None      # 用户上传的附件不带版式包；产物带
+            _direct = _style_route(u, _own, query, (_pa or {}).get("artifact_style") or "" if _from_art else "",
+                                   (_pa or {}).get("artifact_wm") if _from_art else None)
     _fmt = _explicit_fmt(query)
     _new_doc = _wants_new_doc(query)
     # 继承：像修改意见、没点名别的格式（或点名的就是上一份的格式，如「pdf的样式不好看」）→ 沿用上一份
@@ -1454,6 +1985,27 @@ async def _chat_stream_impl(body: ChatIn, u: User, _turn) -> StreamingResponse:
     _doc_hint = {"wm": _wm, "style": _style,
                  "fmt": _fmt or (prev_ext if _inherit else "") or ("pptx" if _ppt_turn else ""),
                  "title": prev_title if _keep_title else "", "animate": _animate}
+    # D154：PDF 成稿换版式——PDF 不能原地改，按落库的原文重新出一稿（样式 / 水印 / 说明用上面刚解析好的本轮决策）
+    if _direct is not None and _direct.get("rerender"):
+        _rr_name = _direct["label"][len("重新出稿《"):-1].rsplit(".", 1)[0]
+        _rr_body = _direct["rerender"]["content"]
+
+        async def _rerender():
+            from ..sandbox import spawn_chatdoc
+            art = await spawn_chatdoc(u.username, _rr_name, content=_rr_body[:200_000], fmt="pdf", style=_style, wm=_wm)
+            pack_name = STYLE_PACKS[_style]["name"] if _style in STYLE_PACKS else ""
+            return {"job": art, "label": f"重新出稿《{_rr_name}.pdf》", "style": _style, "wm": _wm, "pack_name": pack_name,
+                    "note": _style_note or (f"已换成《{pack_name}》版式" if pack_name else "")}
+        _direct = {**_direct, "run": _rerender}
+    # D154：没走直通、又提了具体格式项（和内容修改混在一起说的那种）——出稿后如实告知哪几项没有应用，
+    # 不让用户对着没变的文件猜
+    _fmt_missed = ""
+    if _direct is None:
+        _miss = _style_unapplied(query, prev_ext or _fmt or ("pptx" if _ppt_turn else "docx"), _style)
+        if _miss:
+            _fmt_missed = (f"这次只按《{(STYLE_PACKS.get(_style) or {}).get('name') or '当前'}》版式重新出了稿，"
+                           f"格式要求没有应用：{'、'.join(_miss[:4])}——改格式请单独说一句（如「字体换成仿宋」），"
+                           f"平台会直接在文件上改")
 
     _rec = {"stats": {}, "used_model": "", "tools": 0}   # gen() 回填本轮模型回执，收尾时汇总分段计时
     # D140：登记在途轮次（取消位 + 轮次 id，/chat/cancel 置位）；流结束在 _gen_outer 的 finally 注销
@@ -1740,7 +2292,13 @@ async def _chat_stream_impl(body: ChatIn, u: User, _turn) -> StreamingResponse:
                 "Excel＝Markdown 表格；Word/PDF＝分级标题正文），"
                 "平台会据此自动生成对应文件供下载。")
         _prev_text = ""
-        if _inherit and _strong and _tools_on and (_pa or {}).get("artifact_job_id"):
+        # D154：只提了格式 / 版式要求（没有内容修改），手里又有一份平台出的 Word / PPT / Excel——让模型在这份文件上
+        # 直接改（apply_style），不重新出稿、不重写全文。此前这类追问一律按「迭代上一稿」走 gen_doc，字体的要求没人执行
+        # （_job_file / _work_file 都只在本轮没带附件时才找，所以有它就没有用户附件）
+        _fmt_target = _job_file or _work_file
+        _fmt_only = (_fmt_target is not None and _format_only(query)
+                     and fileops.ext_of(_fmt_target.filename) in _OFFICE)
+        if _inherit and _strong and _tools_on and not _fmt_only and (_pa or {}).get("artifact_job_id"):
             # D139：工具链出稿时上一稿正文只在当时 gen_doc 的参数里、没进历史（assistant 落库的是「文件已生成」一句），
             # 模型拿不到原文就去 doc_read / file_edit 打转（11-30 conv 34902 实测：三轮工具、4000+ token、finish=empty）。
             # 从产物文件抽文本补进上下文（docx / pdf 都能抽；抽不到就退回原行为）。
@@ -1755,7 +2313,7 @@ async def _chat_stream_impl(body: ChatIn, u: User, _turn) -> StreamingResponse:
                         log.info("chat 上一稿正文抽取为空 job=%s: %s", _pa["artifact_job_id"], _why)
             except Exception as e:
                 log.info("chat 取上一稿正文失败 job=%s: %s", _pa["artifact_job_id"], e)
-        if _inherit:
+        if _inherit and not (_fmt_only and _strong and _tools_on):   # 只提格式的强档工具轮见下一条：在文件上改，不重写
             # D139：修改类追问——用户是在迭代同一份文稿，要的是改好的完整稿，不是修改说明
             _fmt_cn = {"pdf": "PDF", "docx": "Word", "pptx": "PPT", "xlsx": "Excel"}.get(prev_ext, prev_ext)
             _rev = (f"用户正在迭代同一份文稿《{(prev_title or '上一稿')[:30]}》（平台已生成 {_fmt_cn} 文件），"
@@ -1768,6 +2326,29 @@ async def _chat_stream_impl(body: ChatIn, u: User, _turn) -> StreamingResponse:
                 _rev += ("本轮直接调用 gen_doc 出稿即可（格式 / 文件名 / 版式由平台按上一稿决定），"
                          "不要调用 doc_read、file_edit 或 kb_search。")
             tail_parts.append(_rev)
+        if _fmt_missed:
+            # D154：和内容修改混在一起提的格式项（字体 / 字号 / 配色…）重新出稿时不会被应用——别让模型说「已按宋体呈现」
+            tail_parts.append(
+                "注意：用户这句话里还提了具体的格式要求（字体 / 字号 / 配色等），平台重新出稿时只套版式包、不会应用这几项。"
+                "回复里不要说这些格式已经改好；如实写明：内容已按新稿重新生成，这几项格式请单独说一句"
+                "（如「字体换成仿宋」），平台会直接在文件上改。")
+        if _fmt_only and _strong and _tools_on:
+            tail_parts.append(
+                f"用户在迭代《{(prev_title or _fmt_target.filename)[:30]}》（平台已生成 {fileops.ext_of(_fmt_target.filename)} 文件，"
+                f"本轮附件里就是它，文件名 {_fmt_target.filename}）。这一轮用户只提了格式 / 版式要求，内容不用重写："
+                "直接调用 apply_style 在这份文件上改格式，按用户说的填参数（整套风格用 pack：gov-red 公文红头 / "
+                "tech-blue 科技蓝 / minimal-bw 极简黑白 / business-navy 商务深蓝 / tech-dark 炫彩科技）"
+                + ("；PPT：字号用 title_pt / body_pt（磅），颜色用 theme 里的 title / accent / accent2 / body / sub / bg"
+                   "（十六进制），字体用 font，比例 slide_size，动效 animate"
+                   if fileops.ext_of(_fmt_target.filename) == "pptx" else
+                   "；Word：字体 font_body / font_title / font_h1，字号 sz_body / sz_title（磅，三号=16、小四=12），"
+                   "颜色 title_color / accent / body_color / head_fill，行距 line_pt / line_spacing，页边距 margins，"
+                   "横竖版 orientation，页码 page_numbers，页眉页脚 header / footer"
+                   if fileops.ext_of(_fmt_target.filename) == "docx" else
+                   "；Excel：字体 font_tbl、字号 sz_tbl、表头底色 head_fill、边框 borders、列宽自适应 autofit、冻结表头 freeze")
+                + "。「再大一点」这类相对说法请按常理换算成具体数值（如标题 26 → 30 磅）。"
+                "不要调用 gen_doc 重新出稿、不要自己重写全文，也不要把改格式的操作步骤贴给用户；"
+                "apply_style 做不了的（逐个元素的动画、艺术字、图表样式）改完其余项后如实告诉用户。")
         if file_ctx and _est_tokens(file_ctx) > _CTX_BUDGET_TOKENS:
             # 实测：1.9 万字附件在 4B 上 400 → 自动切 30B 通读，等了 508s（且独占 30B 唯一槽）。
             # 行为不变（质量档通读全文，答案完整），但先说清楚要等多久、有什么更快的路
@@ -1854,15 +2435,21 @@ async def _chat_stream_impl(body: ChatIn, u: User, _turn) -> StreamingResponse:
                 except sbox.SandboxBusy as e:
                     ans = f"{_direct['label']}没能完成：{e}\n\n沙箱正忙，约 {e.retry_after} 秒后再试一次即可。"
                 else:
-                    _tool_art = ({**_dr["file"], "src": "file", "label": _dr["label"], "note": _dr.get("note") or ""}
-                                 if _dr.get("file") else
-                                 {"src": "job", "id": _dr["job"]["id"], "name": _dr["job"]["name"],
-                                  "ext": _dr["job"].get("ext", "docx"), "label": _dr["label"],
-                                  "note": _dr.get("note") or "", "queue_pos": _dr["job"].get("queue_pos") or 0})
+                    _tool_art = {}
+                    if _dr.get("file"):      # D151 / D154：文件型产物（转换 / 修改 / 改格式），预览下载走 /api/files
+                        _tool_art = {**_dr["file"], "src": "file", "label": _dr["label"], "note": _dr.get("note") or "",
+                                     **{k: _dr[k] for k in ("style", "animate", "wm") if _dr.get(k) is not None}}
+                    elif _dr.get("job"):
+                        _tool_art = {"src": "job", "id": _dr["job"]["id"], "name": _dr["job"]["name"],
+                                     "ext": _dr["job"].get("ext", "docx"), "label": _dr["label"],
+                                     "note": _dr.get("note") or "", "queue_pos": _dr["job"].get("queue_pos") or 0,
+                                     **{k: _dr[k] for k in ("style", "wm") if _dr.get(k) is not None}}
+                    # 改格式 / 重新出稿的产物就是本轮的稿；「现在就是这套版式」的说明也不该再被转成文件
                     _doc_done = True
-                    _ev = {k: v for k, v in _tool_art.items() if k != "id" and v is not None}
-                    _ev["file_id" if _tool_art["src"] == "file" else "job_id"] = _tool_art["id"]
-                    yield f"data: {json.dumps({'type': 'artifact', **_ev}, ensure_ascii=False)}\n\n"
+                    if _tool_art:
+                        _ev = {k: v for k, v in _tool_art.items() if k != "id" and v is not None}
+                        _ev["file_id" if _tool_art["src"] == "file" else "job_id"] = _tool_art["id"]
+                        yield f"data: {json.dumps({'type': 'artifact', **_ev}, ensure_ascii=False)}\n\n"
                     ans = _direct["say"](_dr)
                 for k in range(0, len(ans), 6):
                     chunk = ans[k:k + 6]
@@ -1940,7 +2527,10 @@ async def _chat_stream_impl(body: ChatIn, u: User, _turn) -> StreamingResponse:
                         if _tools_on:
                             await ensure_ready()      # MCP 白名单桥按需刷新（TTL 内零开销）
                             _tool_schemas = openai_schemas()
-                            if _inherit:   # D139：修改类追问只给 gen_doc——否则 30B 会拿 file_edit 去「编辑上一份 PDF」、doc_read 找原文
+                            if _fmt_only:      # D154：只提格式 → 只给改格式工具（在上一稿文件上改，不重新出稿）
+                                _only = [s for s in _tool_schemas if s["function"]["name"] == "apply_style"]
+                                _tool_schemas = _only or _tool_schemas
+                            elif _inherit:   # D139：修改类追问只给 gen_doc——否则 30B 会拿 file_edit 去「编辑上一份 PDF」、doc_read 找原文
                                 _only = [s for s in _tool_schemas if s["function"]["name"] == "gen_doc"]
                                 _tool_schemas = _only or _tool_schemas
                         else:
@@ -2064,7 +2654,10 @@ async def _chat_stream_impl(body: ChatIn, u: User, _turn) -> StreamingResponse:
                                         _out = await run_tool(c.get("name", ""),
                                                               c.get("arguments") or "{}",
                                                               _tool_ctx(u, file_rows, _doc_hint,
-                                                                        history=_rw_hist, kb_ids=body.kb_ids))
+                                                                        history=_rw_hist, kb_ids=body.kb_ids,
+                                                                        extra=[_job_file] if (
+                                                                            _job_file is not None
+                                                                            and fileops.ext_of(_job_file.filename) in _OFFICE) else None))
                                 # D133 入院检查：放不下就只放开头、放不进就提示已满（不动已送出的旧消息）
                                 _res = _admit_tool_result(_out["result"],
                                                           _toolctx_budget - _msgs_tokens(_msgs))
@@ -2093,6 +2686,10 @@ async def _chat_stream_impl(body: ChatIn, u: User, _turn) -> StreamingResponse:
                                                                or (_ppt_note(_tool_art.get("style") or _style, _animate)
                                                                    if _tool_art.get("ext") == "pptx" else "")
                                                                or _tool_art.get("note") or None))
+                                    if _fmt_missed:
+                                        # D154：和内容修改混在一起提的格式项没人执行——产物卡上说清楚，不让用户对着没变的文件猜
+                                        _tool_art["note"] = ((_tool_art["note"] or "").rstrip("。；;") + "；"
+                                                           if _tool_art["note"] else "") + _fmt_missed
                                     _ev = {k: v for k, v in _tool_art.items() if k != "id" and v is not None}
                                     _ev["file_id" if _tool_art.get("src") == "file" else "job_id"] = _tool_art["id"]
                                     yield f"data: {json.dumps({'type': 'artifact', **_ev}, ensure_ascii=False)}\n\n"
@@ -2290,11 +2887,15 @@ async def _chat_stream_impl(body: ChatIn, u: User, _turn) -> StreamingResponse:
                              "deep_from": _deep_from or None,  # D141：深度模式自动升档记录（历史回显）
                              "truncated": True if _turn.truncated else None}   # D137：被输出上限截断
                     if _tool_art:      # 工具链出稿与直出同样落产物字段（历史回显 + 下一轮继承）
-                        if _tool_art.get("src") == "file":     # D151：文件型产物（转换 / 修改 / 脚本）
+                        if _tool_art.get("src") == "file":     # D151：文件型产物（转换 / 修改 / 脚本 / D154 改格式）
                             _meta.update({"artifact_file_id": _tool_art["id"], "artifact_src": "file",
                                           "artifact_name": _tool_art["name"], "artifact_ext": _tool_art.get("ext", ""),
                                           "artifact_label": _tool_art.get("label") or "",
-                                          "artifact_note": _tool_art.get("note") or None})
+                                          "artifact_note": _tool_art.get("note") or None,
+                                          # D154：改过格式的产物记下现在算哪套版式 / 水印 / 动效，下一轮继承用
+                                          "artifact_style": _tool_art.get("style") or None,
+                                          "artifact_wm": _tool_art.get("wm"),
+                                          **({"artifact_animate": True} if _tool_art.get("animate") else {})})
                         else:
                             _meta.update({"artifact_job_id": _tool_art["id"], "artifact_name": _tool_art["name"],
                                           "artifact_ext": _tool_art.get("ext", "docx"),
@@ -2546,6 +3147,9 @@ async def _chat_stream_impl(body: ChatIn, u: User, _turn) -> StreamingResponse:
             elif art.get("ext") == "pptx":
                 # D153：产物卡下写明这次用的版式（用户改版式后看得到变没变）；动效如实说明做到哪一步
                 _art_ev['note'] = _ppt_note(_style, _animate)
+            if _fmt_missed:
+                # D154：和内容修改混在一起提的格式项没人执行——在产物卡上说清楚，不让用户对着没变的文件猜
+                _art_ev['note'] = ((_art_ev.get('note') or '').rstrip('。；;') + "；" if _art_ev.get('note') else "") + _fmt_missed
             yield f"data: {json.dumps(_art_ev, ensure_ascii=False)}\n\n"
         # D68 追问建议（网页版对话内核模式）：回答完成给 3 个可点下一问。
         # 标准档用引用标题规则式（CPU 档零成本零延迟）；无引用的自由对话不生成（缺上下文锚点）。
@@ -2555,7 +3159,9 @@ async def _chat_stream_impl(body: ChatIn, u: User, _turn) -> StreamingResponse:
         # （turn_probe 实测追问首字 62s，上一轮未触发建议时仅 4s）。
         _suggest: list[str] = []
         try:
-            if not _cancelled and len(full.strip()) > 30:
+            # D154：平台直通轮（转换 / 原地修改 / 改格式）的回复是平台写的几句说明，不再为它调模型猜下一问——
+            # 本地 CPU 档上这一下要 20 秒以上，流迟迟不结束，用户以为改格式很慢（隔离实例实测 24.6 秒，其中改文件只占 4 秒）
+            if not _cancelled and len(full.strip()) > 30 and _direct is None:
                 if _strong and _chain and _SUGGEST_ON:
                     _sp = ("请根据上面这轮问答，预测用户接下来最可能提出的 3 个问题，"
                            "每行一个、不超过 20 字，直接输出，不要编号和解释。")

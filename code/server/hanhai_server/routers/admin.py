@@ -1408,7 +1408,7 @@ async def sys_status(u=Depends(require_role("sys"))):
     from .. import llm_client as _llm
     from .. import turnstats as _ts
     _snap = _ts.snapshot(recent=0)      # D137：对话负载摘要（在途 / 排队 / 首字分布 / 空答率 / 结束原因）
-    return {"version": "0.9.73",
+    return {"version": "0.9.74",
             "python": _sys.version.split()[0],
             "uptime_min": int((_time.time() - _START_TS) / 60),
             "db_bytes": db_bytes,

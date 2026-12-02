@@ -869,9 +869,11 @@ function applyHistory(d, live = false) {
     trunc: !!m.meta?.truncated || m.status === 'truncated',   // 这条回答被单次输出上限截断过（D137；字段名与流式事件一致，否则刷新后提示不显示）
     // D151：产物两种来源——文件型（转换 / 修改 / 脚本的输出，artifact_file_id，走 /api/files 预览下载，名字自带扩展名）
     // 与出稿任务（artifact_job_id）。label = 处理方式（保真转换 / 原地修改 / 脚本处理…）随卡回显
+    // D154：改过格式的文件型产物也带版式 / 水印（meta.artifact_style / artifact_wm），卡下回显「版式：X」
     artifact: m.meta?.artifact_file_id
       ? { ...fileArt(m.meta.artifact_file_id, m.meta.artifact_name || '文件'), ext: (m.meta.artifact_ext || '').toLowerCase(),
-          label: m.meta.artifact_label || '', note: m.meta.artifact_note || '' }
+          label: m.meta.artifact_label || '', note: m.meta.artifact_note || '',
+          style: m.meta.artifact_style || '', wm: m.meta.artifact_wm }
       : m.meta?.artifact_job_id
       ? { id: m.meta.artifact_job_id, name: m.meta.artifact_name || '产物', ext: m.meta.artifact_ext || 'docx',
           style: m.meta.artifact_style || '', wm: m.meta.artifact_wm, label: m.meta.artifact_label || '',
@@ -1116,10 +1118,10 @@ async function stream(question, opts = {}) {
       else if (ev.type === 'artifact') {
         // queue_pos（D150）：产物任务进了沙箱队列时的位置；下载 / 预览遇到 409 会按服务端给的重试间隔等
         // D151：file_id = 文件型产物（转换 / 原地修改 / 脚本的输出，名字自带扩展名，预览 / 下载走 /api/files）；
-        // job_id = 出稿任务。label = 处理方式（保真转换 / 原地修改 / 脚本处理…）
+        // job_id = 出稿任务。label = 处理方式（保真转换 / 原地修改 / 脚本处理…）；D154：改过格式的文件也带 style / wm
         a.artifact = ev.file_id
           ? { ...fileArt(ev.file_id, ev.name || '文件'), ext: (ev.ext || '').toLowerCase(), label: ev.label || '',
-              note: ev.note || '', queue: Number(ev.queue_pos) || 0 }
+              note: ev.note || '', queue: Number(ev.queue_pos) || 0, style: ev.style || '', wm: ev.wm }
           : { id: ev.job_id, name: ev.name, ext: ev.ext || 'docx', style: ev.style || '', wm: ev.wm, label: ev.label || '',
               note: ev.note || '', queue: Number(ev.queue_pos) || 0 }
         a._style = ev.style || ''

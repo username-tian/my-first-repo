@@ -603,7 +603,8 @@ async def reparse_document(doc_id: int, u: User = Depends(require_menu("kb"))):
         old = (await s.execute(
             select(Chunk.content).where(Chunk.doc_id == doc_id)
             .order_by(Chunk.chunk_no))).scalars().all()     # 只取正文列
-        content = "\n\n".join(c for c in old if c)
+        # D152 起切片带 50 字重叠：拼回正文要先去掉上一轮的重叠（与按库重建同一条路），否则重叠的字被算两遍
+        content = _join_chunk_contents(old)
         if not content.strip():
             raise HTTPException(400, "该条目没有已解析正文，无法重解析（链接/空文本）")
         # 旧切片批量删除（原为逐个加载再逐条 DELETE）

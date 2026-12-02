@@ -49,7 +49,8 @@ CONVERTIBLE["pdf"] = {"docx": {"filt": "MS Word 2007 XML", "infilt": "writer_pdf
 # 文本类做不了演示文稿；演示文稿也做不了表格——上面按源类型分开列，目标里自然没有
 TARGET_LABEL = {"pdf": "PDF", "docx": "Word", "xlsx": "Excel", "pptx": "PPT", "html": "网页", "csv": "CSV", "txt": "文本"}
 
-MODE_LABEL = {"faithful": "保真转换", "approx": "近似转换", "reflow": "版式重排", "edit": "原地修改", "script": "脚本处理"}
+MODE_LABEL = {"faithful": "保真转换", "approx": "近似转换", "reflow": "版式重排", "edit": "原地修改", "script": "脚本处理",
+              "style": "改格式"}
 EDITABLE = {"docx": "docx", "xlsx": "xlsx", "xlsm": "xlsx", "pptx": "pptx",
             "txt": "text", "md": "text", "csv": "text", "html": "text", "htm": "text", "json": "text", "log": "text"}
 # 老格式 / PDF 要先转成什么再改
@@ -401,3 +402,337 @@ async def run_script(row, owner: str, code: str, out_ext: str = "", title: str =
         await sbox.discard_workdir(wd)
     return {"file": file, "mode": "script", "label": MODE_LABEL["script"], "note": "",
             "stdout": (r.get("stdout") or "")[-1500:]}
+
+
+# ---------- 改格式（D154）：只动格式、不动内容 ----------
+# 每种文件认哪些格式键（worker 的 _clean_opts 是最后一道白名单，这里先挡一道，别把无关键送进 worker）
+STYLE_KEYS = {
+    "docx": ("font_title", "font_h1", "font_h2", "font_h3", "font_body", "font_tbl", "font", "ascii_font",
+             "sz_title", "sz_h1", "sz_h2", "sz_body", "sz_tbl", "title_color", "accent", "body_color", "head_fill",
+             "title_rule", "h1_fill", "line_pt", "line_spacing", "indent", "align", "margins", "orientation",
+             "page_numbers", "header", "footer"),
+    "pptx": ("font", "theme", "slide_size", "animate", "title_pt", "body_pt", "title_pt_mul", "body_pt_mul"),
+    "xlsx": ("font_tbl", "font_body", "font", "sz_tbl", "sz_body", "head_fill", "accent", "borders", "autofit",
+             "freeze", "align", "orientation"),
+}
+# 相对改字号（「标题再大一点」）：倍数，由 worker 按文件里现在的字号算出新字号（见 fileops_worker.style_pptx / style_docx）
+STYLE_KEYS["docx"] += ("title_pt_mul", "body_pt_mul")
+# 模型按通用名给参数（工具说明里就是这么写的：sz_title / title_color / accent …），可各文件类型只认自己那几个键：
+# PPT 的颜色都在 theme 里、字号只有标题 / 正文两个；Excel 只有表格字体 / 字号与表头底色。先换算成该类型认的键，
+# 否则到了 PPT 上全被过滤掉，工具回「没有可应用的格式参数」（D154 隔离实例 E2E 实锤：模型照提示词填 sz_title /
+# title_color / accent，两次都失败）
+_KEY_ALIAS = {
+    "pptx": {"sz_title": "title_pt", "sz_h1": "title_pt", "sz_body": "body_pt", "sz_h2": "body_pt",
+             "font_title": "font", "font_h1": "font", "font_body": "font", "font_h2": "font", "font_tbl": "font",
+             "title_color": ("theme", "title"), "accent": ("theme", "accent"), "accent2": ("theme", "accent2"),
+             "body_color": ("theme", "body"), "sub_color": ("theme", "sub")},
+    "xlsx": {"sz_title": "sz_tbl", "sz_h1": "sz_tbl", "sz_h2": "sz_tbl",
+             "font_title": "font_tbl", "font_h1": "font_tbl", "font_h2": "font_tbl",
+             "title_color": "head_fill", "accent": "head_fill"},
+}
+_STYLE_HELP = {
+    "pptx": "PPT 认这些格式项：pack（版式包 id）、theme 里的 bg / title / accent / accent2 / body / sub / font、font、"
+            "title_pt / body_pt（标题 / 正文字号，磅）、slide_size（16:9 / 4:3 / 16:10）、animate",
+    "docx": "Word 认这些格式项：pack（版式包 id）、font_title / font_h1 / font_h2 / font_body / font_tbl、"
+            "sz_title / sz_h1 / sz_h2 / sz_body、title_color / accent / body_color / head_fill、line_pt / line_spacing、"
+            "indent、align、margins、orientation、page_numbers、header / footer",
+    "xlsx": "Excel 认这些格式项：pack（版式包 id）、font_tbl / sz_tbl、head_fill（表头底色）、borders、autofit、freeze、"
+            "align、orientation",
+}
+# 默认版式包（公文红头）的参数是空 dict = 渲染器的内置常量（GB/T 9704 口径）；改格式要落到已有文件上，得有具体值。
+# 强调色 / 文头分隔线 / 一级标题底色在默认包里是「空 = 不用」，这里写成具体值（黑 / 不画）：换包时才能把上一套的
+# 蓝标题、分隔线、底色**去掉**——只写「没给」的话，旧格式会留在文件里。
+_GOV = {
+    "docx": {"font_title": "宋体", "font_h1": "黑体", "font_h2": "楷体", "font_h3": "仿宋", "font_body": "仿宋",
+             "font_tbl": "宋体", "sz_title": 22, "sz_h1": 16, "sz_h2": 16, "sz_body": 16, "sz_tbl": 10.5,
+             "line_pt": 28, "indent": 2, "accent": "000000", "title_color": "000000", "title_rule": "", "h1_fill": "",
+             "head_fill": "D9D9D9", "align": "justify"},
+    "pptx": {"theme": {"bg": "FFFFFF", "title": "C00000", "accent": "C00000", "body": "262626", "sub": "6E6E6E",
+                       "font": "微软雅黑"}},
+    "xlsx": {"font_tbl": "宋体", "sz_tbl": 10.5, "head_fill": "D9D9D9", "borders": True},
+}
+_ALIGN_NAME = {"left": "左对齐", "center": "居中", "right": "右对齐", "justify": "两端对齐"}
+_SIDE_NAME = {"top": "上", "bottom": "下", "left": "左", "right": "右"}
+_THEME_KEYS = ("bg", "title", "accent", "accent2", "body", "sub", "font")
+_THEME_NAME = {"bg": "背景色", "title": "标题色", "accent": "强调色", "accent2": "强调色 2",
+               "body": "正文字色", "sub": "副文字色"}
+
+
+def style_values(pack: str, ext: str) -> dict:
+    """版式包 id → 该文件类型的具体格式值（worker 只认值、不认注册表）= 渲染器的内置常量 + 包里给的参数，
+    与「按这个包重新渲染一份」得到的一致。空包 / 未知包返回 {}。"""
+    from .styles import STYLE_PACKS, resolve
+    if pack not in STYLE_PACKS or ext not in STYLE_KEYS:
+        return {}
+    p = resolve(pack)
+    if ext == "pptx":
+        th = dict(p.get("ppt") or {})
+        return {"theme": {**_GOV["pptx"]["theme"],
+                          **{k: v for k, v in th.items() if k in _THEME_KEYS and v not in (None, "")}}}
+    if ext == "xlsx":
+        return {**_GOV["xlsx"], **{k: p[k] for k in ("font_tbl", "sz_tbl", "head_fill") if p.get(k)}}
+    over = {k: p[k] for k in STYLE_KEYS["docx"] if p.get(k) not in (None, "")}
+    # 渲染器里文头标题与各级标题用的是同一个强调色（ACCENT，空 = 黑）
+    return {**_GOV["docx"], **over,
+            "accent": over.get("accent") or "000000", "title_color": over.get("accent") or "000000"}
+
+
+def style_remap(from_pack: str, ext: str, theme: dict) -> tuple[dict, dict]:
+    """平台按某个版式包渲染过的演示换配色（D154）：整套颜色就是旧包的调色板，把旧色逐个映射成新色——标题、
+    正文、色块、渐变条、表头、强调条一并跟着换。比按「标题占位符 / 正文」猜角色可靠：平台画的标题是文本框，
+    不是占位符，猜角色会把它当正文。只给了一两个颜色时也只映射这一两个。
+    返回 (色块等用的映射, 文字用的映射)。两者只在「旧包的标题色 = 强调色、新包的两者又不同」时有差别：
+    色块 / 渐变 / 表头跟强调色走，标题文字跟标题色走——与按新包原生渲染出来的那一版一致。"""
+    if ext != "pptx" or not from_pack or not theme:
+        return {}, {}
+    old = (style_values(from_pack, "pptx") or {}).get("theme") or {}
+    if not old:
+        return {}, {}
+
+    def pair(k):
+        o = old.get(k) or (old.get("accent") if k == "accent2" else "")
+        n = theme.get(k) or (theme.get("accent") if k == "accent2" else "")
+        return o, n
+    fill, text = {}, {}
+    for k in ("title", "bg", "body", "sub", "accent2", "accent"):    # 同一个旧色身兼两职（标题色 = 强调色）以强调色为准
+        o, n = pair(k)
+        if o and n and o != n:
+            fill[o] = n
+    for k in ("accent", "bg", "body", "sub", "accent2", "title"):    # 文字：标题色最后写
+        o, n = pair(k)
+        if o and n and o != n:
+            text[o] = n
+    return fill, text
+
+
+# 字号 / 颜色的口语说法 → 值（模型工具参数与对话里的「正文改成三号」「标题改成金色」都经这里归一）
+_CN_PT = {"初号": 42, "小初": 36, "一号": 26, "小一": 24, "二号": 22, "小二": 18, "三号": 16, "小三": 15,
+          "四号": 14, "小四": 12, "五号": 10.5, "小五": 9, "六号": 7.5, "七号": 5.5, "八号": 5}
+COLORS = {
+    "红": "C00000", "大红": "FF0000", "深红": "9C0006", "酒红": "7B1F1F", "粉红": "C00060",
+    "橙": "ED7D31", "橘": "ED7D31", "橘红": "ED7D31",
+    "金": "BF9000", "黄": "BF8F00", "深黄": "7F6000",
+    "蓝": "1F5AA8", "深蓝": "17375E", "藏青": "17375E", "藏蓝": "17375E", "浅蓝": "2E75B6", "天蓝": "2E75B6",
+    "淡蓝": "9DC3E6",
+    "绿": "2E7D32", "深绿": "375623", "墨绿": "1E4620", "浅绿": "70AD47",
+    "青": "00B0A0", "紫": "7030A0", "深紫": "5B2C87", "棕": "843C0C", "褐": "843C0C",
+    "黑": "000000", "灰": "7F7F7F", "深灰": "595959", "浅灰": "A6A6A6", "银": "D9D9D9", "白": "FFFFFF",
+}
+_EN_COLORS = {"red": "C00000", "blue": "1F5AA8", "navy": "17375E", "green": "2E7D32", "orange": "ED7D31",
+              "gold": "BF9000", "black": "000000", "gray": "7F7F7F", "grey": "7F7F7F", "purple": "7030A0",
+              "white": "FFFFFF"}
+_COLOR_KEYS = ("title_color", "accent", "accent2", "body_color", "sub_color", "head_fill", "title_rule", "h1_fill")
+_PT_KEYS = ("sz_title", "sz_h1", "sz_h2", "sz_body", "sz_tbl", "title_pt", "body_pt", "line_pt")
+_MUL_KEYS = ("title_pt_mul", "body_pt_mul")
+
+
+def pt_of(v):
+    """字号归一：16 / "16" / "16磅" / "16pt" / "三号" → 16.0；认不出返回 None。"""
+    if isinstance(v, bool):
+        return None
+    if isinstance(v, (int, float)):
+        return float(v)
+    s = str(v or "").strip().lower().replace("．", ".").replace(" ", "")
+    if not s:
+        return None
+    m = re.fullmatch(r"(\d+(?:\.\d+)?)(?:磅|pt|px|号字|号)?", s)
+    return float(m.group(1)) if m else _CN_PT.get(s)
+
+
+def color_hex(v):
+    """颜色归一：#1F5AA8 / 1f5aa8 → "1F5AA8"；「深蓝」「金色」「红色」这类说法 → 内置色板里的十六进制；认不出返回 None。"""
+    s = str(v or "").strip()
+    if not s:
+        return None
+    h = s.lstrip("#").upper()
+    if re.fullmatch(r"[0-9A-F]{6}", h):
+        return h
+    n = s.rstrip("色").replace(" ", "")
+    return COLORS.get(n) or _EN_COLORS.get(n.lower())
+
+
+def normalize_style(opts: dict) -> dict:
+    """格式参数入口归一：颜色认说法与十六进制，字号认「三号 / 小四 / 16 磅」；认不出的值丢弃（worker 还有
+    一道白名单）。title_rule / h1_fill 的空串 = 「去掉分隔线 / 底色」，要留着。"""
+    out = {}
+    for k, v in dict(opts or {}).items():
+        if k in _COLOR_KEYS:
+            v = "" if v in ("", None) else color_hex(v)
+        elif k in _PT_KEYS:
+            v = pt_of(v)
+        elif k in _MUL_KEYS:
+            try:
+                v = float(v) if 0.5 <= float(v) <= 2 and float(v) != 1 else None
+            except (TypeError, ValueError):
+                v = None
+        elif k == "theme" and isinstance(v, dict):
+            th = {ck: color_hex(cv) for ck, cv in v.items() if ck in _THEME_KEYS and ck != "font"}
+            if isinstance(v.get("font"), str) and v["font"].strip():
+                th["font"] = v["font"].strip()
+            v = {ck: cv for ck, cv in th.items() if cv}
+        if v is not None and (v != "" or k in ("title_rule", "h1_fill")):
+            out[k] = v
+    return out
+
+
+def adapt_style_keys(opts: dict, ext: str) -> dict:
+    """通用参数名 → 该文件类型认的键（见 _KEY_ALIAS）。本来就认的键不动；换算出的键不覆盖模型自己给的（更具体）。"""
+    alias, keys = _KEY_ALIAS.get(ext) or {}, STYLE_KEYS.get(ext, ())
+    out = dict(opts or {})
+    for k, v in list(out.items()):
+        if k not in alias or k in keys or v in (None, ""):
+            continue
+        to = alias[k]
+        if isinstance(to, tuple):                       # 进 theme 的某个角色（模型自己给了这个角色的值就不覆盖）
+            th = dict(out.get("theme") or {})
+            th.setdefault(to[1], v)
+            out["theme"] = th
+        elif to not in out:
+            out[to] = v
+        del out[k]
+    return out
+
+
+def style_desc(values: dict, ext: str) -> str:
+    """给产物卡与对话看的一句说明：「正文仿宋 16 磅 · 行距 1.5 倍 · 加页码」。"""
+    bits = []
+    th = values.get("theme") or {}
+    if th:
+        if not any(th.get(k) for k in _THEME_KEYS if k != "font") or \
+                all(th.get(k) for k in ("bg", "title", "accent", "body")):
+            bits.append("主题配色" + (f"（{th['font']}）" if th.get("font") else ""))
+        else:                                   # 只点名了一两个颜色：说清是哪几个
+            bits.append("、".join(_THEME_NAME[k] for k in _THEME_KEYS if th.get(k) and k != "font"))
+    if values.get("font"):
+        bits.append(f"字体 {values['font']}")
+    if values.get("font_body"):
+        bits.append(f"正文 {values['font_body']}" + (f" {values['sz_body']:g} 磅" if values.get("sz_body") else ""))
+    elif values.get("sz_body"):
+        bits.append(f"正文 {values['sz_body']:g} 磅")
+    if values.get("font_title"):
+        bits.append(f"标题 {values['font_title']}" + (f" {values['sz_title']:g} 磅" if values.get("sz_title") else ""))
+    elif values.get("sz_title"):
+        bits.append(f"标题 {values['sz_title']:g} 磅")
+    if values.get("font_tbl") and ext != "docx":
+        bits.append(f"字体 {values['font_tbl']}" + (f" {values['sz_tbl']:g} 磅" if values.get("sz_tbl") else ""))
+    for k, name in (("title_pt", "标题"), ("body_pt", "正文")):
+        if values.get(k):
+            bits.append(f"{name} {values[k]:g} 磅")
+        elif values.get(k + "_mul"):
+            bits.append(f"{name}字号 {'大' if values[k + '_mul'] > 1 else '小'}一点")
+    if any(values.get(k) for k in ("title_color", "accent", "body_color")) and not values.get("theme"):
+        bits.append("配色")
+    if values.get("head_fill"):
+        bits.append("表头底色")
+    if values.get("line_pt"):
+        bits.append(f"行距 {values['line_pt']:g} 磅")
+    elif values.get("line_spacing"):
+        bits.append(f"行距 {values['line_spacing']:g} 倍")
+    if "indent" in values:
+        bits.append("首行缩进 2 字" if values["indent"] else "去掉首行缩进")
+    if values.get("align"):
+        bits.append(_ALIGN_NAME.get(values["align"], "对齐"))
+    if isinstance(values.get("margins"), dict):
+        bits.append("页边距 " + "、".join(f"{_SIDE_NAME[k]} {v:g}" for k, v in values["margins"].items()
+                                       if k in _SIDE_NAME) + " 厘米")
+    elif values.get("margins"):
+        bits.append("页边距 " + "/".join(f"{x:g}" for x in values["margins"]) + " 厘米")
+    if values.get("orientation"):
+        bits.append("横向" if values["orientation"] == "landscape" else "纵向")
+    if values.get("page_numbers") is True:
+        bits.append("加页码")
+    elif values.get("page_numbers") is False:
+        bits.append("去掉页码")
+    if values.get("header"):
+        bits.append(f"页眉「{values['header'][:20]}」")
+    if values.get("footer"):
+        bits.append(f"页脚「{values['footer'][:20]}」")
+    if values.get("slide_size"):
+        bits.append(f"比例 {values['slide_size']}")
+    if values.get("animate") is True:
+        bits.append("淡入切换")
+    elif values.get("animate") is False:
+        bits.append("去掉动效")
+    if values.get("borders"):
+        bits.append("加边框")
+    if values.get("autofit"):
+        bits.append("列宽自适应")
+    if values.get("freeze") is not None:
+        bits.append("冻结表头" if values["freeze"] else "取消冻结")
+    return " · ".join(bits)
+
+
+def _style_values(opts: dict, ext: str) -> tuple[dict, str, dict]:
+    """合并版式包与显式参数（显式优先），只留该文件类型认的键。返回 (值, 版式包名, 显式参数)。"""
+    o = adapt_style_keys(dict(opts or {}), ext)
+    pack = str(o.pop("pack", "") or "")
+    values = style_values(pack, ext) if pack else {}
+    from .styles import STYLE_PACKS
+    pack_name = (STYLE_PACKS.get(pack) or {}).get("name", "") if pack else ""
+    explicit = {k: v for k, v in o.items() if k in STYLE_KEYS[ext] and v not in (None, "")}
+    values.update(explicit)
+    return values, pack_name, explicit
+
+
+async def style(row, owner: str, opts: dict, title: str = "", desc: str = "") -> dict:
+    """改格式（D154）：在原文件的副本上改字体 / 字号 / 配色 / 行距 / 页边距 / 纸张方向 / 页码 / 幻灯片比例，
+    文字、图片、表格结构原样保留。opts 里 pack = 版式包 id（这里展开成值），其余键见 STYLE_KEYS；
+    from_pack = 这份文件当前是按哪个版式包渲染的（平台出稿的演示换配色时按旧调色板映射，见 style_remap）；
+    颜色 / 字号可以给口语说法（normalize_style）。desc 是产物卡上的一句话说明，没给按显式参数生成。
+    返回 {"file", "mode", "label", "note", "applied", "style"}。"""
+    row, note = await to_modern(row, owner)
+    ext = ext_of(row.filename)
+    if ext not in STYLE_KEYS:
+        raise FileOpsError(f"{ext} 文件不支持改格式（支持 docx / xlsx / pptx；老格式与 PDF 先转成这几种再改）")
+    o = normalize_style(opts)
+    from_pack = str(o.pop("from_pack", "") or "")
+    pack = str(o.get("pack") or "")
+    values, pack_name, explicit = _style_values(o, ext)
+    from .styles import STYLE_PACKS
+    if ext == "pptx" and from_pack in STYLE_PACKS and values.get("theme"):
+        th = values["theme"]
+        full = all(th.get(k) for k in ("bg", "title", "accent", "body"))
+        # 换整套（版式包）：所有颜色按旧调色板映射——色块、色条、表头、文字一并跟着换。
+        # 只点名了几项：底色 / 强调色照旧按旧色映射；标题 / 正文 / 副文字的**字色**改成按角色改（worker 认标题形状）——
+        # 按旧色映射的话，与标题同色的强调条、项目符号、表头也跟着变（科技蓝 / 公文红头 / 商务深蓝的标题色 = 强调色）
+        roles = th if full else {k: v for k, v in th.items() if k in ("bg", "accent", "accent2")}
+        fill, text = style_remap(from_pack, "pptx", roles)
+        if fill:
+            values["remap"] = fill
+        if text and text != fill:
+            values["tremap"] = text
+        if not full:
+            values["from_theme"] = (style_values(from_pack, "pptx") or {}).get("theme") or {}
+    if not values:
+        got = "、".join(sorted(set(o) - {"from_pack"})) or "（空）"
+        raise FileOpsError(f"没有可应用的格式参数：{ext} 不认 {got}。" + _STYLE_HELP.get(ext, ""))
+    # 改过一次的再改：文件名不叠加「-排版-排版」
+    stem = re.sub(r"(-排版)+$", "", re.sub(r"[^\w.\-]", "_", (title or row.filename).rsplit(".", 1)[0])[:80]) or "文件"
+    out_name = f"out.{ext}"
+    r = await _run_worker("style", {"input": "in." + ext, "output": out_name, "opts": values},
+                          {"in." + ext: row.path}, owner, f"改格式 {row.filename[:40]}")
+    wd = r["_wd"]
+    sizes = r.get("sizes") if isinstance(r.get("sizes"), dict) else {}
+    if sizes:                                  # 「标题再大一点」：产物卡与回复里写明实际改成了多少磅
+        name = {"title": "标题", "body": "正文", "h1": "小标题"}
+        note = "；".join(x for x in (note, "；".join(f"{name.get(k, k)}字号 {a:g} → {b:g} 磅"
+                                                   for k, (a, b) in sizes.items())) if x)
+        explicit = {**{k: v for k, v in explicit.items() if k not in _MUL_KEYS},
+                    **{"title_pt" if k in ("title", "h1") else "body_pt": v[1] for k, v in sizes.items()}}
+    d = desc or style_desc(explicit, ext)     # 产物卡只说用户这次点名的改动；整套版式包只报名字
+    label = (f"套用版式：{pack_name}" + (f" · {d}" if d and d != pack_name else "") if pack_name
+             else f"改格式：{d or '已按版式包调整'}")
+    try:
+        outp = os.path.join(wd, out_name)
+        if not os.path.isfile(outp) or not _magic_ok(outp, ext):
+            raise FileOpsError("改格式后的文件没有生成或格式不对")
+        file = await _register(owner, f"{stem}-排版.{ext}", outp, "file_style", label)
+    finally:
+        await sbox.discard_workdir(wd)
+    # 产物之后还算哪套版式：点了包就是新包；没点包、只改了几项（字体字号比例，或某几个颜色）的仍是原来那套——
+    # 之后整包切换时按旧包调色板映射，用户点名改过的颜色不在调色板里、原样保留
+    out = {"file": file, "mode": "style", "label": label, "note": note, "applied": r.get("applied_keys") or [],
+           "style": pack or from_pack}
+    if ext == "pptx" and isinstance(values.get("animate"), bool):
+        out["animate"] = values["animate"]
+    return out
