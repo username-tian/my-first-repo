@@ -439,8 +439,9 @@ def main():
     doc_long = r.get("id")
     max_len = max((len(c[0]) for c in db(
         "SELECT content FROM chunks WHERE doc_id=?", (doc_long,))), default=0)
-    check("H6 超长文档多切片入库（>10 片）且单片不超块长上限（<=500）",
-          st == 200 and r.get("chunks", 0) > 10 and 0 < max_len <= 500, (st, r, max_len))
+    # D152：入库默认块长 500 → 700，相邻块带 50 字重叠（新块开头重复上一块结尾），单片上限 700 + 50
+    check("H6 超长文档多切片入库（>10 片）且单片不超块长上限（<=750：D152 默认 700 + 重叠 50）",
+          st == 200 and r.get("chunks", 0) > 10 and 0 < max_len <= 750, (st, r, max_len))
     st, h = call("POST", f"/api/kb/spaces/{kb_pseudo}/test",
                  {"query": "长文档尾部定位标记", "top_k": 5}, user="zhang")
     check("H7 超长文档尾部内容仍可检索（未截断丢尾）",

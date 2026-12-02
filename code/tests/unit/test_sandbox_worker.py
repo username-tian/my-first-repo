@@ -49,7 +49,14 @@ def test_worker_env_is_the_code_sandbox_allowlist(tmp_path, monkeypatch):
     for k in ("HANHAI_JWT_SECRET", "HANHAI_PG_URL", "HANHAI_KEY_X"):
         monkeypatch.setenv(k, "leak-me")
     env = sandbox.worker_env(str(tmp_path))
-    assert env == codesandbox.sandbox_env(str(tmp_path), sys.executable)
+    base = codesandbox.sandbox_env(str(tmp_path), sys.executable)
+    # D139：净化后 APPDATA 改向临时目录，worker 看不见用户级 site-packages（本机 openpyxl 装在那里，
+    # chatxls 自 11-26 起全部 failed）。worker_env 只允许额外多一个 PYTHONPATH，且必须指向真实用户 site
+    import site
+    us = site.getusersitepackages()
+    if os.path.isdir(us):
+        assert env.pop("PYTHONPATH") == us, (env.get("PYTHONPATH"), us)
+    assert env == base
     assert not [k for k in env if k.startswith("HANHAI")]
     p = subprocess.run([sys.executable, "-c", "import os; print(sorted(os.environ))"],
                        cwd=str(tmp_path), env=env, capture_output=True, timeout=60)
@@ -67,6 +74,45 @@ def test_chatdoc_renders_docx_with_body(tmp_path):
     assert "450" in xml and "差旅住宿标准说明" in xml
 
 
+def test_chatdoc_style_v2_knobs(tmp_path):
+    """F-A v2（D141，用户反馈「版式一直没变」）：样式包新键真落到产物——
+    docx 一级标题底色 / 标题字号 / 文头分隔线；PDF 衬线正文 + 标题分级；默认包不带任何新元素。"""
+    import re
+    from pypdf import PdfReader
+    sty = {"sz_h1": 15, "sz_h2": 13, "title_rule": "1F5AA8", "h1_fill": "DEEAF6",
+           "pdf_face_head": "sans", "pdf_face_body": "serif", "accent": "1F5AA8"}
+    content = "差旅说明\n一、一般人员\n省会城市每人每天 450 元。\n（一）二级标题\n正文段落。"
+    docx = _run(tmp_path, job_id=770002, job_type="chatdoc", input_name="差旅说明", owner="unit",
+                job_names=JOB_NAMES, font=sandbox._pdf_font(),
+                extra={"content": content, "fmt": "docx", "style": sty})
+    with zipfile.ZipFile(docx) as z:
+        xml, st = z.read("word/document.xml").decode("utf-8"), z.read("word/styles.xml").decode("utf-8")
+    assert re.search(r'<w:pBdr><w:bottom [^>]*w:color="1F5AA8"', xml), "文头分隔线未落"
+    h1 = re.search(r'<w:style [^>]*w:styleId="Heading1".*?</w:style>', st, re.S).group(0)
+    assert 'w:fill="DEEAF6"' in h1 and '<w:sz w:val="30"/>' in h1, h1          # 15pt = 30 半磅
+    assert '<w:sz w:val="26"/>' in re.search(r'<w:style [^>]*w:styleId="Heading2".*?</w:style>', st, re.S).group(0)
+
+    def _fonts(path):
+        page = PdfReader(path).pages[0]
+        return " ".join(str(v.get_object().get("/BaseFont", "")) for v in page["/Resources"]["/Font"].values())
+
+    pdf = _run(tmp_path, job_id=770003, job_type="chatdoc", input_name="差旅说明", owner="unit",
+               job_names=JOB_NAMES, font=sandbox._pdf_font(),
+               extra={"content": content, "fmt": "pdf", "style": sty})
+    fonts = _fonts(pdf)
+    assert "Serif" in fonts and "Sans" in fonts, fonts                  # 正文衬线 + 文头黑体面
+    assert "一般人员" in PdfReader(pdf).pages[0].extract_text()
+    plain = _run(tmp_path, job_id=770004, job_type="chatdoc", input_name="差旅说明", owner="unit",
+                 job_names=JOB_NAMES, font=sandbox._pdf_font(),
+                 extra={"content": content, "fmt": "pdf"})
+    assert "Serif" not in _fonts(plain)                                 # 默认包：仍只有思源黑体（D70 口径）
+    plain_docx = _run(tmp_path, job_id=770005, job_type="chatdoc", input_name="差旅说明", owner="unit",
+                      job_names=JOB_NAMES, font=sandbox._pdf_font(),
+                      extra={"content": content, "fmt": "docx"})
+    with zipfile.ZipFile(plain_docx) as z:
+        assert b"pBdr" not in z.read("word/document.xml")               # 默认包：不画分隔线
+
+
 def test_chatdoc_pdf_has_pages(tmp_path):
     from pypdf import PdfReader
     path = _run(tmp_path, job_id=770002, job_type="chatdoc", input_name="差旅说明", owner="unit",
@@ -75,6 +121,20 @@ def test_chatdoc_pdf_has_pages(tmp_path):
     with open(path, "rb") as f:
         assert f.read(5) == b"%PDF-"
     assert len(PdfReader(path).pages) >= 1
+
+
+def test_chatdoc_pdf_wraps_by_char(tmp_path):
+    """D141：PDF 直出按字符换行——fpdf2 默认按「词」换行，无空格的长中文段被当成一个词，
+    两端对齐把行里仅有的几个空格拉成大空隙（实测「机票   一律乘坐经济舱…       3」）"""
+    from pypdf import PdfReader
+    src = sandbox.worker_command()[2]
+    assert src.count('wrapmode="CHAR"') >= 2, "正文与标题的 multi_cell 都要按字符换行"
+    para = "夜间乘车 乘车时间超过 6 小时的，可购买硬卧。机票 一律乘坐经济舱，且须提前 3 天通过差旅系统预订，未按程序预订的票据原则上不予报销。" * 3
+    path = _run(tmp_path, job_id=770006, job_type="chatdoc", input_name="票据说明", owner="unit",
+                job_names=JOB_NAMES, font=sandbox._pdf_font(),
+                extra={"content": f"二、交通标准\n{para}", "fmt": "pdf"})
+    text = "".join(p.extract_text() for p in PdfReader(path).pages)
+    assert "一律乘坐经济舱" in text and "不予报销" in text
 
 
 def test_ppt_gets_native_chart_slides(tmp_path):
@@ -87,6 +147,20 @@ def test_ppt_gets_native_chart_slides(tmp_path):
     slides = [n for n in names if n.startswith("ppt/slides/slide") and n.endswith(".xml")]
     assert len(chart_parts) == 2, names            # 每幅图一个原生 chart 部件（查看端可编辑数据）
     assert len(slides) == 4, slides                # 标题页 + 一页正文 + 两页图表
+
+
+def test_ppt_keeps_first_section_and_body(tmp_path):
+    """2026-11-30（D139 单测实锤）：中文序号章节只入列「新建的空 section」，首章节永远丢失；
+    全篇只有一个「一、…」章节时正文全丢、渲染成「概述（无正文内容）」。"""
+    import re
+    path = _run(tmp_path, job_id=770013, job_type="chatppt", input_name="季度演示", owner="unit",
+                job_names=JOB_NAMES, font="",
+                extra={"content": "一、概况\n要点甲\n要点乙"})
+    with zipfile.ZipFile(path) as z:
+        body = "".join(z.read(n).decode("utf-8") for n in z.namelist()
+                       if re.fullmatch(r"ppt/slides/slide\d+\.xml", n))
+    assert "一、概况" in body and "要点甲" in body and "要点乙" in body, body[-400:]
+    assert "无正文内容" not in body
 
 
 def test_run_job_worker_does_not_inherit_server_secrets(clean_db):

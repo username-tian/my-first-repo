@@ -1,9 +1,11 @@
 """瀚海明微后端入口。启动：uvicorn hanhai_server.main:app --port 8000
 
-装配职责：路由注册 → CORS（默认同源，白名单走 HANHAI_CORS_ORIGINS）→ 静态 SPA 托管（static/）。
+装配职责：路由注册 → CORS（默认同源，白名单走 HANHAI_CORS_ORIGINS）→ 静态 SPA 托管（static/）
+→ 安全响应头（D148）。
 lifespan 启停：恢复副本替换 → 建表 + 轻量 ALTER 补列（重复启动忽略已存在）→ 种子 →
 僵尸任务恢复 → LLM/角色配置回读（Settings 表）→ 进程内 30s 调度循环。
-版本号在此处与 admin.py /status 一致维护（单一来源 CHANGELOG.md）。
+版本号单一常量 APP_VERSION（本文件的 FastAPI() 与 /healthz 共用；与 admin.py /status、
+portal/package.json 对表，单一来源 CHANGELOG.md）。
 """
 import asyncio
 import os
@@ -15,10 +17,12 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
 from .auth import login as do_login
 from .auth import current_user, revoke_token, user_info
+from .config import DEV_MODE
 from .db import Base, async_session, engine
 from .routers import (account, admin, agent_tasks, agents, audit, bid, chat, codelab, gen, kb,
                       memory, nav, research,
                       sched, screen, social)
+from .routers import sbox as sbox_api
 from . import sandbox, security, skills
 
 
@@ -69,6 +73,14 @@ async def lifespan(app: FastAPI):
             # D127 手动上下文压缩：早期轮次摘要 + 截止消息 id
             "ALTER TABLE conversations ADD COLUMN ctx_summary TEXT DEFAULT ''",
             "ALTER TABLE conversations ADD COLUMN ctx_upto INTEGER DEFAULT 0",
+            # D140 对话协议：轮次状态 + 消息序号 / 内容块 / 结束状态 / 所属提问
+            "ALTER TABLE conversations ADD COLUMN phase VARCHAR(16) DEFAULT 'idle'",
+            "ALTER TABLE messages ADD COLUMN seq INTEGER DEFAULT 0",
+            "ALTER TABLE messages ADD COLUMN blocks JSON",
+            "ALTER TABLE messages ADD COLUMN status VARCHAR(16) DEFAULT 'done'",
+            "ALTER TABLE messages ADD COLUMN parent_id INTEGER",
+            # D152 批量入库任务区分「按库重建切片索引」
+            "ALTER TABLE kb_ingest_jobs ADD COLUMN kind VARCHAR(16) DEFAULT 'ingest'",
         ):
             # D81 修正：每条 DDL 独立事务——PG 下同事务首个报错（列已存在）会中止
             # 整个事务并把 create_all 的新表一并回滚（gen_jobs 消失事故的根因）
@@ -97,6 +109,8 @@ async def lifespan(app: FastAPI):
             "ALTER TABLE chunks ADD COLUMN IF NOT EXISTS vec vector(1024)",
             "CREATE INDEX IF NOT EXISTS idx_chunks_vec_hnsw ON chunks USING hnsw (vec vector_cosine_ops)",
             "CREATE INDEX IF NOT EXISTS ix_chunks_doc_id ON chunks (doc_id)",
+            # D152 词法倒排（复合主键已覆盖按词项查找；这一条供「按切片找词项 / 删级联 / 查缺」用）
+            "CREATE INDEX IF NOT EXISTS ix_chunk_terms_chunk_id ON chunk_terms (chunk_id)",
             "CREATE INDEX IF NOT EXISTS ix_documents_kb_id ON documents (kb_id)",
             "CREATE INDEX IF NOT EXISTS ix_messages_conv_id ON messages (conv_id)",
             "CREATE INDEX IF NOT EXISTS ix_conversations_username ON conversations (username)",
@@ -152,9 +166,13 @@ async def lifespan(app: FastAPI):
             _sel_j(KbIngestJob).where(KbIngestJob.status == "running"))).scalars().all()
         for _k in _ki:
             _k.status, _k.finished_at = "done", _now
-            _k.results = list(_k.results or []) + [{
-                "filename": "（未处理的文件）", "ok": False,
-                "error": "服务重启，入库任务中断；已入库的文件保留，其余请重新上传"}]
+            if getattr(_k, "kind", "") == "reindex":
+                _k.results = list(_k.results or []) + [{"doc": "（未处理的文档）", "ok": False,
+                                                        "error": "服务重启，重建切片索引中断；已重建的文档保留，其余可再次发起"}]
+            else:
+                _k.results = list(_k.results or []) + [{
+                    "filename": "（未处理的文件）", "ok": False,
+                    "error": "服务重启，入库任务中断；已入库的文件保留，其余请重新上传"}]
         await s.commit()
     if _rg or _ki:
         print(f"[hanhai] 已回收中断的生成任务 {_rg} 个（标记失败）、"
@@ -166,12 +184,37 @@ async def lifespan(app: FastAPI):
     # 定时任务调度循环（进程内 30s tick；随进程退出取消）
     from .routers.sched import scheduler_loop
     _sched_task = asyncio.create_task(scheduler_loop())
+    # D152 词法倒排：给还没有词项的存量切片补词项（升级后首次启动才有活干；之后每次启动扫一遍即结束）。
+    # 后台跑、不挡启动；补齐之前检索的词法腿自动回退 LIKE 扫描
+    from . import lexindex as _lex
+
+    async def _lex_backfill():
+        try:
+            n = await _lex.backfill_missing()
+            if n:
+                print(f"[hanhai] 已给 {n} 片存量切片补建词法倒排")
+        except Exception as e:  # noqa: BLE001
+            print(f"[hanhai] 词法倒排补建失败（词法腿暂回退 LIKE，下次启动重试）: {e}")
+    _lex_task = asyncio.create_task(_lex_backfill())
     yield
     _sched_task.cancel()
+    _lex_task.cancel()
     await engine.dispose()
 
 
-app = FastAPI(title="瀚海明微 API", version="0.9.63", lifespan=lifespan)
+APP_VERSION = "0.9.72"   # 版本号单一来源：FastAPI() 与 /healthz 共用（升版时与 admin.py /status、portal/package.json 一并改）
+
+
+def docs_urls(dev: bool) -> dict:
+    """D148（HH-04）：接口文档三件套（/docs /redoc /openapi.json）只在开发模式挂载。
+    裸机拓扑 uvicorn 直接 --host 0.0.0.0，此前 144 个端点的结构对全网匿名可见；交付形态一律关闭。
+    纯函数，便于单测；返回值直接展开为 FastAPI(...) 的关键字参数。"""
+    if dev:
+        return {"docs_url": "/docs", "redoc_url": "/redoc", "openapi_url": "/openapi.json"}
+    return {"docs_url": None, "redoc_url": None, "openapi_url": None}
+
+
+app = FastAPI(title="瀚海明微 API", version=APP_VERSION, lifespan=lifespan, **docs_urls(DEV_MODE))
 # CORS 收紧：默认同源（生产单进程托管前端）；开发环境 Vite 5173 代理白名单
 _allowed = os.environ.get("HANHAI_CORS_ORIGINS", "http://localhost:5173,http://127.0.0.1:5173")
 app.add_middleware(CORSMiddleware, allow_origins=[o.strip() for o in _allowed.split(",") if o.strip()],
@@ -186,6 +229,7 @@ app.include_router(social.router)
 app.include_router(account.router)
 app.include_router(skills.router)
 app.include_router(screen.router)
+app.include_router(sbox_api.router)
 app.include_router(sched.router)
 app.include_router(bid.router)
 app.include_router(agents.router)
@@ -199,7 +243,9 @@ app.include_router(research.router)      # D123 科研工作台（受控开关�
 
 @app.get("/healthz")
 async def healthz():
-    return {"status": "ok"}
+    # D148（HH-04）：带版本号——部署脚本与镜像健康检查原靠 /openapi.json 探活取版本，
+    # 文档端点在交付形态关闭后改走这里（/healthz 本就匿名开放，只多一个版本号，不含结构信息）
+    return {"status": "ok", "version": APP_VERSION}
 
 
 @app.post("/api/auth/login")
@@ -231,21 +277,33 @@ async def me(u=Depends(current_user)):
     info = user_info(u)
     # 全局水印开关（D39，gap#3）：默认开，sys 可在系统设置切换；涉密基线防截屏溯源
     from .db import Setting, async_session as _sess
+    from .sandbox import WM_MODES
     async with _sess() as s:
         row = await s.get(Setting, "wm_on")
+        drow = await s.get(Setting, "doc_wm")
     info["wm"] = (row.value if row else "1") != "0"
+    # D139 文档水印策略：前端据此决定是否显示对话内「水印」开关（optional 才显示）
+    _dw = (drow.value if drow else "") or "always"
+    info["doc_wm"] = _dw if _dw in WM_MODES else "always"
     return info
 
 
 # ---------- 生产模式：单进程托管前端构建产物（vite build → static/）----------
 from fastapi.staticfiles import StaticFiles
+from starlette.datastructures import MutableHeaders
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 
 class SPAStaticFiles(StaticFiles):
-    """SPA 回退：未命中静态文件时返回 index.html（支持 /dash 等前端路由直接刷新）"""
+    """SPA 回退：未命中静态文件时返回 index.html（支持 /dash 等前端路由直接刷新）。
+    /api/* 例外（D138）：没命中任何接口路由时回 404 JSON，不能被回落吞成 200 的 index.html——
+    前端 api() 以 r.ok 判成功，拼错 / 已下线的接口会把 HTML 当 JSON 解析，错误被掩盖。"""
 
     async def get_response(self, path, scope):
+        # path 是相对挂载点的路径，Windows 上目录分隔符是反斜杠
+        rel = path.replace("\\", "/")
+        if rel == "api" or rel.startswith("api/"):
+            raise StarletteHTTPException(404)
         try:
             return await super().get_response(path, scope)
         except (StarletteHTTPException, OSError):
@@ -272,3 +330,43 @@ if os.path.isdir(_STATIC):
 
     app.add_middleware(SpaCacheControl)
     app.mount("/", SPAStaticFiles(directory=_STATIC, html=True), name="spa")
+
+
+# ---------- D148：安全响应头（HH-03）----------
+# 纯 ASGI 包一层 send，不加第二个 BaseHTTPMiddleware（项目在它上面踩过 cancel-scope 的坑）。
+# 最后注册 = 最外层：应用发出的每个 HTTP 响应都过这里——接口、静态文件、SPA 回退、404、CORS 预检。
+# 响应已带同名头的不覆盖（头名比较不区分大小写）。
+# CSP 刻意不设 script-src / style-src：构建产物 index.html 带内联启动脚本，legacy 插件
+# （@vitejs/plugin-legacy）注入内联 SystemJS——设了会把门户自己拦掉。只收四项：禁止被外站
+# 嵌帧（点击劫持）、禁 <object>/<embed>、限 <base> 与表单提交目标为本站。
+_SECURITY_HEADERS = {
+    "X-Content-Type-Options": "nosniff",
+    "X-Frame-Options": "SAMEORIGIN",
+    "Referrer-Policy": "same-origin",
+    "Permissions-Policy": "camera=(), microphone=(), geolocation=()",
+    "Content-Security-Policy": "frame-ancestors 'self'; object-src 'none'; base-uri 'self'; form-action 'self'",
+}
+
+
+class SecurityHeaders:
+    """补安全响应头的纯 ASGI 中间件（非 http 作用域——websocket / lifespan——原样放行）。"""
+
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http":
+            return await self.app(scope, receive, send)
+
+        async def _send(message):
+            if message["type"] == "http.response.start":
+                headers = MutableHeaders(scope=message)
+                for k, v in _SECURITY_HEADERS.items():
+                    if k not in headers:
+                        headers.append(k, v)
+            await send(message)
+
+        await self.app(scope, receive, _send)
+
+
+app.add_middleware(SecurityHeaders)

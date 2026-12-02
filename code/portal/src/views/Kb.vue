@@ -59,6 +59,13 @@
           </el-button>
           <el-button link size="small" type="primary" @click="openExports">导出记录</el-button>
           <el-button link size="small" type="primary" @click="openTest">检索测试</el-button>
+          <!-- D152：按新切片算法重建本库（长段落再切 + 相邻块重叠），后台跑、占用向量化引擎，空闲时段做 -->
+          <el-button v-if="cur && canManage" link size="small" type="primary"
+                     :loading="reindex.status === 'running'" @click="startReindex">重建切片索引</el-button>
+        </div>
+        <div v-if="cur && reindex.id" class="reix" :class="{ run: reindex.status === 'running' }">
+          <template v-if="reindex.status === 'running'">正在重建切片索引：已处理 {{ (reindex.done || 0) + (reindex.failed || 0) }} / {{ reindex.total }} 篇<template v-if="reindex.failed">（{{ reindex.failed }} 篇失败）</template>——每篇 {{ reindex.chunk_size }} 字、相邻块重叠 {{ reindex.overlap }} 字；会占用向量化引擎，建议避开使用高峰</template>
+          <template v-else>上次重建切片索引：{{ reindex.done }} / {{ reindex.total }} 篇完成<template v-if="reindex.failed">，{{ reindex.failed }} 篇失败</template>（{{ reindex.finished_at }}）<span v-if="reindex.results?.some(r => r.embed === 'fallback')" class="warn">；有文档向量化失败暂用伪向量，可对其「重新解析」</span></template>
         </div>
         <el-radio-group v-model="kind" size="small">
           <el-radio-button value="all">全部 {{ counts.all }}</el-radio-button>
@@ -72,7 +79,7 @@
 
       <el-table :data="shown" size="default" @selection-change="sel = $event">
         <el-table-column type="selection" width="42" />
-        <el-table-column label="标题" min-width="260">
+        <el-table-column label="标题" min-width="215">
           <template #default="{ row }">
             <el-icon class="kt" :size="15"><component :is="KIND_ICON[row.kind]" /></el-icon>
             <span class="ttitle click" title="点击预览解析内容" @click="previewDoc(row)">{{ row.title }}</span>
@@ -84,7 +91,7 @@
             <el-tag size="small" :type="KT[row.kind]" effect="plain">{{ KIND_CN[row.kind] }}</el-tag>
           </template>
         </el-table-column>
-        <el-table-column label="信息" min-width="150">
+        <el-table-column v-if="!narrow" label="信息" min-width="150">
           <template #default="{ row }">
             <span class="kmeta">
               {{ row.kind === 'table' ? (row.meta?.rows ?? '?') + ' 行数据' :
@@ -100,16 +107,23 @@
           </template>
         </el-table-column>
         <el-table-column prop="updated_at" label="更新" width="100" />
-        <el-table-column label="操作" width="215">
+        <el-table-column label="操作" width="165">
           <template #default="{ row }">
             <el-button v-if="row.kind !== 'link'" link size="small" type="primary" @click="preview(row)">预览</el-button>
             <template v-if="canManage">
               <el-button link size="small" :type="row.enabled ? 'warning' : 'success'" :loading="row._tg" @click="toggleDoc(row)">
                 {{ row.enabled ? '停用' : '启用' }}
               </el-button>
-              <el-button v-if="row.kind !== 'link'" link size="small" type="primary" :loading="row._rp" :disabled="row._tw" @click="reparse(row)">重新解析</el-button>
-              <el-button v-if="row.kind !== 'link'" link size="small" :loading="row._tw" :disabled="row._rp" @click="toword(row)">转 Word</el-button>
-              <el-button link size="small" type="danger" @click="delDoc(row)">删除</el-button>
+              <el-dropdown class="more" trigger="click" placement="bottom-end" @command="c => ({ reparse, toword, del: delDoc })[c](row)">
+                <el-button link size="small" type="primary">更多<el-icon class="caret"><ArrowDown /></el-icon></el-button>
+                <template #dropdown>
+                  <el-dropdown-menu>
+                    <el-dropdown-item v-if="row.kind !== 'link'" command="reparse" :disabled="row._tw">重新解析</el-dropdown-item>
+                    <el-dropdown-item v-if="row.kind !== 'link'" command="toword" :disabled="row._rp">转 Word</el-dropdown-item>
+                    <el-dropdown-item command="del" divided>删除</el-dropdown-item>
+                  </el-dropdown-menu>
+                </template>
+              </el-dropdown>
             </template>
           </template>
         </el-table-column>
@@ -287,8 +301,8 @@
 <script setup>
 /** 知识库：库空间（个人/共享/组织）→ 条目（文档/表格/链接，解析切片向量化）→ 检索测试。
  *  共享走好友点对点只读授权；发布走双审；批量导出为登记制（D52，直接下载 + 全量留痕）。 */
-import { computed, onMounted, reactive, ref } from 'vue'
-import { Document, Histogram, Link, Paperclip } from '@element-plus/icons-vue'
+import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
+import { ArrowDown, Document, Histogram, Link, Paperclip } from '@element-plus/icons-vue'
 import { ElMessage } from 'element-plus'
 import { confirmDanger } from '../ui'
 import { api, fetchT, getToken } from '../api'
@@ -298,6 +312,14 @@ import store from '../store'
 const KIND_CN = { doc: '文档', table: '表格', link: '链接', file: '文件' }
 const KIND_ICON = { doc: Document, table: Histogram, link: Link, file: Paperclip }
 const KT = { doc: 'info', table: 'success', link: 'warning', file: '' }
+/** 窄视口（<1220px）隐藏「信息」列，保证「操作」列不被挤出可视区。
+ *  监听用命名函数，卸载时移除——此前是匿名函数，离开页面后一直挂在 matchMedia 上 */
+const narrowMq = matchMedia('(max-width: 1220px)')
+const narrow = ref(narrowMq.matches)
+const onNarrow = e => { narrow.value = e.matches }
+narrowMq.addEventListener('change', onNarrow)
+onBeforeUnmount(() => narrowMq.removeEventListener('change', onNarrow))
+onBeforeUnmount(stopReixPoll)                     // D152：离开页面停掉重建进度轮询
 const sharing = ref(false), unBusy = ref(''), publishing = ref(false)   // 共享 / 撤销共享 / 提交审批的进行中标志
 const PUB_ST = {
   private: { l: '仅自己', t: 'info' },
@@ -363,7 +385,9 @@ async function loadAll() {
 
 async function load(id) {
   cur.value = id
+  stopReixPoll()                       // D152：切库就停上一个库的进度轮询，再读这个库的重建状态
   docs.value = await api('/api/kb/documents' + (id ? '?kb_id=' + id : ''))
+  if (id) await pollReix()
 }
 
 function openUpload() {
@@ -468,6 +492,39 @@ async function reparse(row) {
     ElMessage.success(`已重新解析：${r.chunks} 段`)
     await load(cur.value)
   } catch (e) { ElMessage.error(String(e.message || e)) } finally { row._rp = false }
+}
+
+// D152：按库重建切片索引——后台任务（逐篇重切 + 重新向量化），这里只发起与轮询进度；切库 / 离开页面就停轮询
+const reindex = ref({})
+let reixTimer = null
+function stopReixPoll() { if (reixTimer) { clearInterval(reixTimer); reixTimer = null } }
+async function pollReix() {
+  if (!cur.value) { reindex.value = {}; stopReixPoll(); return }
+  try {
+    const r = await api(`/api/kb/spaces/${cur.value}/reindex`)
+    const wasRunning = reindex.value.status === 'running'
+    reindex.value = r && r.id ? r : {}
+    if (reindex.value.status === 'running') {
+      if (!reixTimer) reixTimer = setInterval(pollReix, 3000)
+    } else {
+      stopReixPoll()
+      if (wasRunning) {
+        ElMessage.success(`切片索引重建完成：${reindex.value.done} / ${reindex.value.total} 篇` + (reindex.value.failed ? `（${reindex.value.failed} 篇失败）` : ''))
+        await load(cur.value)
+      }
+    }
+  } catch (e) { reindex.value = {}; stopReixPoll() }
+}
+async function startReindex() {
+  const s = spaces.value.find(x => x.id === cur.value)
+  const s_ = spaces.value.find(x => x.id === cur.value)
+  const msg = `按新的切片算法重建「${s_?.name}」里全部文档的切片与向量？后台逐篇进行、完成后站内通知；期间会占用向量化引擎，建议避开使用高峰。原文档内容不变，只是切片更细、相邻切片带重叠。`
+  if (!(await confirmDanger(msg, '重建切片索引', '开始重建'))) return
+  try {
+    const r = await api(`/api/kb/spaces/${cur.value}/reindex`, { method: 'POST' })
+    ElMessage.info(`已开始重建：共 ${r.total} 篇，完成后站内通知`)
+    await pollReix()
+  } catch (e) { ElMessage.error(String(e.message || e)) }
 }
 
 async function delDoc(row) {
@@ -673,6 +730,9 @@ async function runTest() {
 onMounted(loadAll)
 </script>
 <style scoped>
+/* 操作列：折叠为 预览 / 停用 / 更多▾，保证单行不换行 */
+.more { margin-left: 12px; vertical-align: middle; }
+.caret { margin-left: 3px; font-size: 12px; }
 .spaces { display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap: 12px; margin-bottom: 14px; }
 .sp { background: var(--hh-surface); border: 1px solid var(--hh-border); border-radius: 9px; padding: 13px 14px; cursor: pointer; }
 .sp:hover { border-color: var(--hh-primary); }
@@ -705,6 +765,10 @@ onMounted(loadAll)
 .finput { font-size: 12px; color: var(--hh-text2); }
 .finput::file-selector-button { border: 1px solid var(--hh-border); border-radius: 6px; background: var(--hh-surface); padding: 4px 10px; margin-right: 8px; cursor: pointer; font-size: 12px; }
 .exrow { display: flex; align-items: center; gap: 10px; }
+/* D152 重建切片索引的进度 / 结果行（标题栏下方，只在发起过重建的库里出现） */
+.reix { margin: -4px 0 8px; font-size: 12px; color: var(--hh-text2); }
+.reix.run { color: var(--hh-primary); }
+.reix .warn { color: var(--el-color-warning); }
 .exitem { display: flex; align-items: center; gap: 10px; padding: 10px 4px; border-bottom: 1px solid var(--hh-border); }
 .exitem:last-of-type { border-bottom: 0; }
 .pvtable { padding: 0 4px; }

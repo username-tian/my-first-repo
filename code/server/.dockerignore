@@ -1,0 +1,32 @@
+# D148（HH-12）：后端镜像构建上下文（Dockerfile.app 的 context = code/server）
+# 镜像只 COPY 三样：requirements.txt / hanhai_server / static —— 本文件不得把这三样排除掉。
+# 根目录散落着开发机的密钥与运行数据，此前会整体进入构建上下文（经典构建器全量打包发给 daemon）。
+
+# ---- 根目录的点文件：.env.pg（PG 连接串）/ .jwt_secret（签名密钥）/ .llm_keys（模型密钥）/ .pg_super.tmp 等 ----
+.*
+# ---- 根目录 JSON：开发机脚本的凭据与产物（login.json 是明文账号口令）；镜像不 COPY 根目录 JSON ----
+/*.json
+
+# ---- 运行数据与产物（uploads 是用户附件；backups 是库备份）----
+backups
+uploads
+tunnel
+mcp_work
+**/*.db
+**/*.db-*
+**/*.db.bak*
+**/*.log
+
+# ---- 解释器 / 工具缓存 ----
+**/__pycache__
+**/*.pyc
+**/.pytest_cache
+**/.mypy_cache
+**/.ruff_cache
+.venv
+venv
+
+# ---- 编辑器 / 系统杂物 ----
+Thumbs.db
+**/Thumbs.db
+**/.DS_Store

@@ -93,6 +93,35 @@
         <div v-if="!models.length" class="hh-empty">暂无模型条目；至少需要一个启用的对话模型</div>
       </div>
 
+      <!-- D146 内置提示词：拼在每个对话系统提示词的最前面（身份 / 口径 / 禁忌），留空保存＝恢复默认 -->
+      <div class="hh-card hh-card--roomy panel">
+        <div class="phd">
+          <h3>内置提示词</h3>
+          <span class="hh-hint" style="margin-top:0;flex:1;min-width:0">拼在每个对话的系统提示词最前面；身份说明放这里，例如用户问「你是谁」时按它回答</span>
+          <el-button size="small" :disabled="!bp.custom" :loading="bpSaving" @click="resetBuiltinPrompt">恢复默认</el-button>
+          <el-button type="primary" size="small" :loading="bpSaving" :disabled="bp.text === bp.loaded" @click="saveBuiltinPrompt">保存</el-button>
+        </div>
+        <div class="hh-hint" style="margin-bottom:10px">
+          对所有对话生效，下一轮提问立即生效；写明身份、口径与禁忌；留空保存＝恢复默认；过长会占用模型的上下文。
+        </div>
+        <el-input v-model="bp.text" type="textarea" :rows="7" :maxlength="bp.max_chars || 2000" show-word-limit :placeholder="bp.default" />
+      </div>
+
+      <!-- D149 选库口径：选了知识库、库内却没检索到相关内容时，强档模型怎么答（下一轮即生效） -->
+      <div class="hh-card hh-card--roomy panel">
+        <div class="phd">
+          <h3>选库口径</h3>
+          <span class="hh-hint" style="margin-top:0;flex:1;min-width:0">用户选定了知识库、其中却没有检索到相关内容时，强档模型怎么回答</span>
+        </div>
+        <el-radio-group v-model="scopeMode" size="small" :disabled="!scopeOpts.length" @change="setScopeMode">
+          <el-radio-button v-for="o in scopeOpts" :key="o.value" :value="o.value"
+                           :title="o.value === scopeDefault ? '默认' : ''">{{ o.value === 'answer' ? '说明库内无依据后可简答' : '只说明库内没有' }}{{ o.value === scopeDefault ? '（默认）' : '' }}</el-radio-button>
+        </el-radio-group>
+        <div class="hh-hint" style="margin-top:8px">
+          {{ scopeDesc }}
+        </div>
+      </div>
+
       <!-- 添加/编辑模型（Cherry 式配置弹窗：类型目录 + 专属端点 + 参数胶囊 + 测试连接） -->
       <el-dialog v-model="mdlDlg" :title="mdlIdx >= 0 ? `编辑模型 · ${models[mdlIdx]?.name || ''}` : '添加模型'" width="580">
         <el-form label-position="top" class="mdlform" @submit.prevent>
@@ -216,11 +245,78 @@
         <div class="hh-card card ok"><div class="lb">版本 / 运行</div><div class="v">v{{ st.version }}</div><div class="z">Python {{ st.python }} · 已运行 {{ st.uptime_min }} 分钟</div></div>
         <div class="hh-card card ok"><div class="lb">数据库</div><div class="v">{{ fmtKB(st.db_bytes) }}</div><div class="z">{{ st.db_engine === 'postgresql' ? 'PostgreSQL' : 'SQLite' }} · 产物 {{ fmtKB(st.uploads_bytes) }}</div></div>
         <div class="hh-card card"><div class="lb">用户 / 文档</div><div class="v">{{ st.counts.users }} / {{ st.counts.documents }}</div><div class="z">任务 {{ st.counts.jobs }} · 审计 {{ st.counts.audit_logs }} 条</div></div>
+        <!-- 对话负载（D137）：服务重启以来在内存里累计，重启清零 -->
+        <div v-if="st.chat" class="hh-card card" :class="st.chat.inflight ? 'warn' : 'ok'"><div class="lb">对话负载</div>
+          <div class="v">{{ st.chat.inflight }} 在答 · {{ st.chat.queue }} 排队</div>
+          <div class="z" :title="finishTip(st.chat.finished)">首字中位 {{ fmtMs(st.chat.ttft_ms?.p50) }} · P95 {{ fmtMs(st.chat.ttft_ms?.p95) }} · 空答 {{ fmtPct(st.chat.empty_rate) }}</div>
+        </div>
+      </div>
+      <!-- D150 沙箱：出文件 / 格式转换 / 运行代码共用的执行池——几人在用、谁在用、限额、清扫、隔离等级 -->
+      <div v-if="sb" class="hh-card hh-card--roomy panel">
+        <div class="phd">
+          <h3>沙箱</h3>
+          <span class="hh-hint" style="margin-top:0;flex:1;min-width:0">出文件、转换格式、运行代码共用的执行池：到上限的任务先排队（排队中看得到位置），队列满了明确拒绝</span>
+          <el-button size="small" :loading="sbBusy" @click="sweepNow">立即清扫</el-button>
+          <el-button size="small" @click="loadSandbox">刷新</el-button>
+        </div>
+        <div class="cards" style="margin-bottom:10px">
+          <div class="hh-card card" :class="sb.running >= sb.total_cap ? 'warn' : 'ok'">
+            <div class="lb">正在使用</div>
+            <div class="v">{{ sb.users }} 人 · {{ sb.running }}/{{ sb.total_cap }} 在跑</div>
+            <div class="z">{{ sb.queued }} 个在排队（队列上限 {{ sb.queue_max }}，最多等 {{ sb.wait_s }} 秒）</div>
+          </div>
+          <div class="hh-card card">
+            <div class="lb">各类在跑 / 上限</div>
+            <div class="v sbv">{{ kindLine }}</div>
+            <div class="z">每人同时 {{ sb.per_user.running }} 个在跑、最多 {{ sb.per_user.queued }} 个排队</div>
+          </div>
+          <div class="hh-card card">
+            <div class="lb">隔离等级</div>
+            <div class="v sbv">{{ sb.isolation?.label || '—' }}</div>
+            <div class="z" :title="sb.isolation?.detail">{{ sb.isolation?.detail || '' }}{{ sb.converters?.libreoffice ? ' · 已装 LibreOffice' : ' · 未装 LibreOffice（预览退文本概览）' }}</div>
+          </div>
+        </div>
+        <div v-if="sb.running_jobs?.length || sb.waiting_jobs?.length" class="sbjobs">
+          <div v-for="j in sb.running_jobs" :key="'r' + j.id" class="sbjob"><b>{{ j.owner }}</b><span>{{ j.kind_label }}</span><span class="hh-hint sblabel">{{ j.label }}</span><span class="z">已跑 {{ j.since_s }} 秒</span></div>
+          <div v-for="j in sb.waiting_jobs" :key="'w' + j.id" class="sbjob"><b>{{ j.owner }}</b><span>{{ j.kind_label }}</span><span class="hh-hint sblabel">{{ j.label }}</span><span class="z">排队第 {{ j.position }} 位 · 已等 {{ j.since_s }} 秒</span></div>
+        </div>
+        <div v-else class="hh-hint" style="margin-bottom:10px">此刻没有任务在使用沙箱（服务重启以来：完成 {{ sb.recent_done }} · 失败 {{ sb.recent_failed }}）。</div>
+        <div class="sec">限额（按这台机器调，保存后下一轮生效）</div>
+        <div class="sblimits">
+          <label>同时在跑总数<el-input-number v-model="sbForm.total" :min="1" :max="64" size="small" controls-position="right" /></label>
+          <label v-for="k in SB_KINDS" :key="k[0]">{{ k[1] }}并发<el-input-number v-model="sbForm.caps[k[0]]" :min="1" :max="64" size="small" controls-position="right" /></label>
+          <label v-for="k in SB_KINDS" :key="'m' + k[0]">{{ k[1] }}内存 (MB)<el-input-number v-model="sbForm.mem_mb[k[0]]" :min="64" :max="16384" :step="64" size="small" controls-position="right" /></label>
+          <label>队列上限<el-input-number v-model="sbForm.queue_max" :min="0" :max="512" size="small" controls-position="right" /></label>
+          <label>最多等（秒）<el-input-number v-model="sbForm.wait_s" :min="5" :max="3600" size="small" controls-position="right" /></label>
+          <label>每人同时在跑<el-input-number v-model="sbForm.per_user_running" :min="1" :max="8" size="small" controls-position="right" /></label>
+          <label>每人最多排队<el-input-number v-model="sbForm.per_user_queued" :min="0" :max="32" size="small" controls-position="right" /></label>
+          <label>孤儿目录保留（分）<el-input-number v-model="sbForm.workdir_ttl_min" :min="5" :max="1440" size="small" controls-position="right" /></label>
+          <label>代码工坊临时（时）<el-input-number v-model="sbForm.codelab_tmp_hours" :min="1" :max="720" size="small" controls-position="right" /></label>
+          <label>预览缓存上限 (GB)<el-input-number v-model="sbForm.preview_cache_gb" :min="0" :max="1024" size="small" controls-position="right" /></label>
+        </div>
+        <div class="sbact">
+          <el-button type="primary" size="small" :loading="sbSaving" @click="saveSandboxLimits(false)">保存限额</el-button>
+          <el-button size="small" :loading="sbSaving" @click="saveSandboxLimits(true)">恢复默认</el-button>
+          <span class="hh-hint" style="margin:0">产物与附件不参与清扫</span>
+        </div>
+        <div class="hh-hint" style="margin:0">
+          磁盘：预览缓存 {{ fmtKB(sb.disk?.preview) }} · 代码工坊工作区 {{ fmtKB(sb.disk?.codelab) }} · 对话附件 {{ fmtKB(sb.disk?.chat) }} · 产物 {{ fmtKB(sb.disk?.artifacts) }}
+          <template v-if="sb.last_sweep?.at">；上次清扫 {{ sb.last_sweep.at }}（工作目录 {{ sb.last_sweep.workdirs }} · 临时文件 {{ sb.last_sweep.codelab_tmp }} · 预览缓存 {{ sb.last_sweep.preview_files }} 个 · 登记行 {{ sb.last_sweep.rows }}）</template>
+          <template v-else>；本进程还没清扫过（启动后首个调度周期跑一次，之后约每 10 分钟一次）</template>
+        </div>
       </div>
       <!-- D116：坐席授权面板下线（用户拍板不启用）；后端 F9 机制保留 -->
       <div class="hh-card hh-card--roomy panel">
         <div class="phd">
           <h3>备份与恢复</h3>
+          <div class="wmrow" title="导出 Word / PDF / PPT / Excel 时附加操作人水印（D139）：始终附加＝涉密基线；用户可选＝对话框出现「水印」开关；不附加＝全部不带（审计仍记录）">
+            <span class="wmlb">文档水印</span>
+            <el-radio-group v-model="docWm" size="small" @change="setDocWm">
+              <el-radio-button value="always">始终附加</el-radio-button>
+              <el-radio-button value="optional">用户可选</el-radio-button>
+              <el-radio-button value="off">不附加</el-radio-button>
+            </el-radio-group>
+          </div>
           <div class="wmrow">
             <span class="wmlb">全局水印</span>
             <el-switch v-model="wmOn" @change="setWm" title="涉密防截屏溯源：账号+姓名平铺全站（D39）" />
@@ -297,14 +393,17 @@
 <script setup>
 /** 系统设置（系统管理员）：服务状态总览、模型服务（对话/向量/多模态端点与连通测试）、
  *  备份恢复、全局技能上架；全部变更写审计。LLM 配置存库、30s 缓存热生效。
- *  D110 生产化：开箱引导三步检查（推理/建库/授权）；模拟话术改商用话术；DB 引擎如实显示。 */
-import { computed, onMounted, ref } from 'vue'
+ *  D110 生产化：开箱引导三步检查（推理/建库/授权）；模拟话术改商用话术；DB 引擎如实显示。
+ *  D146：内置提示词面板（拼在每个对话系统提示词最前面，sys 可改，留空＝恢复默认）。 */
+import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { RefreshRight } from '@element-plus/icons-vue'
 import { ElMessage } from 'element-plus'
 import { confirmDanger } from '../ui'
 const restoring = ref(false), delBusy = ref(-1)   // 恢复数据库 / 删除模型 的进行中标志
-import { api } from '../api'
+import { api, setDocWm as setDocWmApi, getBuiltinPrompt, setBuiltinPrompt,
+  getKbScopeMode, setKbScopeMode, getSysSandbox, setSandboxLimits, sweepSandbox } from '../api'
+import store from '../store'
 
 const tab = ref('llm')
 const router = useRouter()
@@ -339,7 +438,8 @@ const isExternalUrl = computed(() => {
 const mdl = ref({ name: '', type: 'chat', enabled: true, is_default: false, note: '', allowed_users: [],
                   base_url: '', api_key_env: '', context_len: 0, max_tokens: 0, fallback: '', tier: '' })
 const userOptions = ref([]), keyStatus = ref({})
-const offlineMode = ref(false), wmOn = ref(true)   // D39：离线基线阻断状态 / 全局水印开关
+const offlineMode = ref(false), wmOn = ref(true), docWm = ref('always')   // D39 离线基线 / 全局水印；D139 文档水印策略
+let wmSet = true, docWmSet = 'always'   // 服务端确认过的水印值：保存失败时把开关 / 单选拨回去（v-model 在 change 之前就已改成新值，届时读不到旧值）
 const mdlTesting = ref(false), testMsg = ref(''), testOk = ref(false), testWarn = ref(false)
 
 async function testModelConn() {
@@ -363,6 +463,13 @@ const globals = ref([]), builtins = ref([])
 const dlg = ref(false), saving2 = ref(false)
 const form = ref({ name: '', desc: '', prompt: '' })
 
+const fmtMs = ms => ms == null ? '—' : ms >= 10000 ? (ms / 1000).toFixed(0) + ' 秒' : (ms / 1000).toFixed(1) + ' 秒'
+const fmtPct = r => r == null ? '—' : (r * 100).toFixed(1) + '%'
+/** 结束原因的悬停明细：答完 / 取消 / 空输出 / 出错 / 平台直接作答 */
+function finishTip(f) {
+  const names = { completed: '答完', cancelled: '取消', empty: '空输出', error: '出错', canned: '平台直接作答' }
+  return Object.keys(f || {}).map(k => `${names[k] || k} ${f[k]}`).join(' · ') || '本次运行以来还没有对话'
+}
 function fmtKB(n) {
   if (n == null) return '—'
   return n > 1048576 ? (n / 1048576).toFixed(1) + ' MB' : Math.max(1, Math.round(n / 1024)) + ' KB'
@@ -374,6 +481,7 @@ async function loadOps() {
     backups.value = await api('/api/sys/backups')
     // D116：/api/license 拉取停用（坐席授权 UI 已整体下线；后端接口保留沉睡）
   } catch (e) { /* */ }
+  loadSandbox()                                       // D150：沙箱面板（非 sys 时接口 403，面板不显示）
 }
 
 /** D110 开箱引导（D115 起两步）：数据全部来自本页既有 sys 接口（不加新依赖）；
@@ -450,16 +558,130 @@ onMounted(async () => {
     defaultModel.value = c.model || (models.value.find(m => m.is_default)?.name) || ''
   } catch (e) { /* 非 sys 忽略 */ }
   loadOps()                                    // D110：开箱引导需要 st（文档计数），进页即拉（ops 页签再点时幂等重拉）
+  loadBuiltinPrompt()                          // D146：内置提示词（接口自己吞错：非 sys / 旧后端时面板留空）
+  loadScopeMode()                              // D149：选库口径（同上，非 sys 时单选不可点）
+  sbTimer = setInterval(() => { if (tab.value === 'ops' && sb.value) loadSandbox() }, 10000)   // D150：运维页签上每 10 秒刷新沙箱占用
   try {
-    const me = await api('/api/me')           // D39：全局水印开关回显（只在切换时写）
-    wmOn.value = me.wm !== false
+    const me = await api('/api/me')           // D39：全局水印开关回显（只在切换时写）；D139 文档水印策略同
+    wmOn.value = wmSet = me.wm !== false
+    docWm.value = docWmSet = me.doc_wm || 'always'
   } catch (e) { /* */ }
 })
 
-/** D39 全局水印开关：涉密防截屏溯源；改动写审计、全员即时生效（下次 /api/me 后） */
+/** D39 全局水印开关：涉密防截屏溯源；改动写审计、全员即时生效（下次 /api/me 后）。
+ *  保存失败拨回已生效的值：el-switch 的 v-model 先变、change 后到，旧值得另记 */
 async function setWm(on) {
-  try { await api('/api/admin/wm', { method: 'POST', body: { on } }) }
-  catch (e) { ElMessage.error(String(e.message || e)) }
+  try { await api('/api/admin/wm', { method: 'POST', body: { on } }); wmSet = on }
+  catch (e) { ElMessage.error(String(e.message || e)); wmOn.value = wmSet }
+}
+
+/** D139 文档水印策略（always / optional / off）：改审计 + 写 Setting；对话内的「水印」胶囊按 /api/me 的 doc_wm 显示。
+ *  保存失败把单选拨回已生效的值（原写法 docWm.value = docWm.value 是空操作，界面停在没生效的那一档上） */
+async function setDocWm(mode) {
+  try {
+    const r = await setDocWmApi(mode)
+    docWm.value = r.doc_wm || mode
+    docWmSet = docWm.value
+    store.loadMe().catch(() => {})             // 对话框里的「水印」胶囊按 /api/me 的 doc_wm 显示，刷新一下让 Chat 页立即跟上
+    ElMessage.success('文档水印：' + ({ always: '始终附加', optional: '用户可选', off: '不附加' }[docWm.value] || docWm.value))
+  } catch (e) { ElMessage.error(String(e.message || e)); docWm.value = docWmSet }
+}
+
+// D146 内置提示词：text=输入框内容；loaded=已生效的文本（与 text 相同时「保存」不可点）；
+// custom=已保存的自定义文本（空＝未配置，「恢复默认」不可点）；default=内置默认（输入框占位 / 恢复的目标）
+const bp = reactive({ text: '', loaded: '', custom: '', default: '', max_chars: 2000 })
+const bpSaving = ref(false)
+async function loadBuiltinPrompt() {
+  try {
+    const r = await getBuiltinPrompt()
+    bp.text = bp.loaded = r.text || ''
+    bp.custom = r.custom || ''
+    bp.default = r.default || ''
+    bp.max_chars = r.max_chars || 2000
+  } catch (e) { /* 非 sys / 旧后端：面板留空，两个按钮都不可点 */ }
+}
+async function saveBuiltinPrompt() {
+  bpSaving.value = true
+  try {
+    const r = await setBuiltinPrompt(bp.text)
+    bp.text = bp.loaded = r.text || ''
+    bp.custom = r.custom || ''
+    ElMessage.success('内置提示词已保存，下一轮提问起生效')
+  } catch (e) { ElMessage.error(String(e.message || e)) } finally { bpSaving.value = false }
+}
+async function resetBuiltinPrompt() {
+  bpSaving.value = true
+  try {
+    const r = await setBuiltinPrompt('')
+    bp.text = bp.loaded = r.text || r.default
+    bp.custom = r.custom || ''
+  } catch (e) { ElMessage.error(String(e.message || e)) } finally { bpSaving.value = false }
+}
+
+// D149 选库口径：mode=单选当前值；loaded=已生效的值（保存失败拨回）；opts=可选项（label 是后端给的完整说明）
+const scopeMode = ref(''), scopeLoaded = ref(''), scopeOpts = ref([]), scopeDefault = ref('')
+const scopeBusy = ref(false)
+const scopeDesc = computed(() => scopeOpts.value.find(o => o.value === scopeLoaded.value)?.label
+  ? `当前生效（${scopeLoaded.value === scopeDefault.value ? '默认' : '自定义'}）：${scopeOpts.value.find(o => o.value === scopeLoaded.value).label}。`
+    + (scopeLoaded.value === 'answer' ? '先说明所选知识库里没有相关内容；稳定常识可按库外知识简答并标注，实时信息与本单位的制度、数字、条款不答不编。'
+                                       : '只说明所选知识库里没有相关内容，不按常识作答；一般性问题请用户清空知识库范围后再问。')
+    : '')
+async function loadScopeMode() {
+  try {
+    const r = await getKbScopeMode()
+    scopeMode.value = scopeLoaded.value = r.mode || 'answer'
+    scopeDefault.value = r.default || 'answer'
+    scopeOpts.value = r.options || []
+  } catch (e) { /* 非 sys / 旧后端：单选不可点 */ }
+}
+async function setScopeMode(mode) {
+  scopeBusy.value = true
+  try {
+    const r = await setKbScopeMode(mode)
+    scopeMode.value = scopeLoaded.value = r.mode || mode
+    ElMessage.success('选库口径已保存，下一轮提问起生效')
+  } catch (e) { ElMessage.error(String(e.message || e)); scopeMode.value = scopeLoaded.value } finally { scopeBusy.value = false }
+}
+
+// D150 沙箱面板：sb=接口全貌；sbForm=限额表单（与 sb.limits 同步）；SB_KINDS=四类任务的 (值, 中文名)
+const sb = ref(null), sbBusy = ref(false), sbSaving = ref(false)
+let sbTimer = null
+onBeforeUnmount(() => { if (sbTimer) { clearInterval(sbTimer); sbTimer = null } })
+const SB_KINDS = [['render', '文档渲染'], ['convert', '格式转换'], ['script', '模型脚本'], ['codelab', '代码运行']]
+const sbForm = reactive({ caps: {}, mem_mb: {}, total: 5, queue_max: 32, wait_s: 120, per_user_running: 1, per_user_queued: 3,
+  workdir_ttl_min: 60, codelab_tmp_hours: 72, preview_cache_gb: 5 })
+function fillSbForm(l) {
+  if (!l) return
+  for (const k of ['total', 'queue_max', 'wait_s', 'per_user_running', 'per_user_queued', 'workdir_ttl_min', 'codelab_tmp_hours', 'preview_cache_gb']) sbForm[k] = l[k]
+  for (const [k] of SB_KINDS) { sbForm.caps[k] = l.caps?.[k] ?? 1; sbForm.mem_mb[k] = l.mem_mb?.[k] ?? 256 }
+}
+const sbPatch = () => ({ total: sbForm.total, queue_max: sbForm.queue_max, wait_s: sbForm.wait_s,
+  per_user_running: sbForm.per_user_running, per_user_queued: sbForm.per_user_queued,
+  workdir_ttl_min: sbForm.workdir_ttl_min, codelab_tmp_hours: sbForm.codelab_tmp_hours, preview_cache_gb: sbForm.preview_cache_gb,
+  caps: { ...sbForm.caps }, mem_mb: { ...sbForm.mem_mb } })
+const kindLine = computed(() => SB_KINDS.map(([k, n]) =>
+  `${n} ${sb.value?.by_kind?.running?.[k] ?? 0}/${sb.value?.by_kind?.cap?.[k] ?? 0}`).join(' · '))
+async function loadSandbox() {
+  try { sb.value = await getSysSandbox(); fillSbForm(sb.value.limits) } catch (e) { sb.value = null }
+}
+async function saveSandboxLimits(reset) {
+  sbSaving.value = true
+  try {
+    const r = await setSandboxLimits(reset ? {} : sbPatch())     // 空 patch＝全部回落默认
+    fillSbForm(r.limits)
+    // 概览卡上的「x/上限」取自占用快照：保存后立刻重取一次，不等下一个 10 秒轮询（走查时存了 6/3、卡片还显示 5/2）
+    if (sb.value) { sb.value.limits = r.limits; await loadSandbox() }
+    ElMessage.success(reset ? '沙箱限额已恢复默认，下一轮生效' : '沙箱限额已保存，下一轮生效')
+  } catch (e) { ElMessage.error(String(e.message || e)) } finally { sbSaving.value = false }
+}
+async function sweepNow() {
+  sbBusy.value = true
+  try {
+    const r = await sweepSandbox()
+    if (r.view) { sb.value = r.view }
+    const p = r.report || {}
+    ElMessage.success(`已清扫：工作目录 ${p.workdirs || 0} 个、临时文件 ${p.codelab_tmp || 0} 个、预览缓存 ${p.preview_files || 0} 个、登记行 ${p.rows || 0} 条`)
+  } catch (e) { ElMessage.error(String(e.message || e)) } finally { sbBusy.value = false }
 }
 
 /** 全量提交注册表（每个操作即时生效，DAP 式：点即保存） */
@@ -643,4 +865,14 @@ async function testLlm() {
 .skrow { display: flex; align-items: center; gap: 12px; padding: 10px 4px; border-bottom: 1px solid var(--hh-border); }
 .skrow:last-of-type { border-bottom: 0; }
 .btags { display: flex; gap: 6px; flex-wrap: wrap; }
+/* D150 沙箱面板 */
+.card .v.sbv { font-size: 15px; line-height: 1.5; }
+.sbjobs { display: flex; flex-direction: column; gap: 4px; margin-bottom: 10px; }
+.sbjob { display: flex; align-items: center; gap: 10px; font-size: 12.5px; padding: 4px 8px; border-radius: 8px; background: var(--hh-hover); }
+.sbjob b { min-width: 72px; }
+.sblabel { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; margin: 0; }
+.sblimits { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 8px 14px; margin: 4px 0 10px; }
+.sblimits label { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 12.5px; color: var(--hh-text2); }
+.sblimits .el-input-number { width: 118px; }
+.sbact { display: flex; align-items: center; gap: 6px; margin: 2px 0 8px; }
 </style>

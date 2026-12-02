@@ -12,8 +12,6 @@ import asyncio
 import base64
 import datetime as dt
 import os
-import sys
-import time
 
 import numpy as np
 from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
@@ -24,16 +22,21 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import load_only
 
 from ..auth import require_menu
-from .. import config as cfg
 from ..db import (AuditLog, Chunk, Document, IS_PG, KbGrant, KbIngestJob, KbShare,
-                  KbSpace, Notification, Team, TeamMember, User, async_session)
+                  KbSpace, Notification, Team, User, async_session)
 from ..seed import pseudo_vec
 # D73：文本三件套已转正迁出 textproc，私有名别名过渡（下次动 kb 顺手转正调用点）
-from ..textproc import (extract_text_detail as _extract_text_detail,
+from ..textproc import (KB_CHUNK_OVERLAP, KB_CHUNK_SIZE,
+                        extract_text_detail as _extract_text_detail,
                         split_chunks as _split_chunks,
-                        bm25_tokens as _bm25_tokens,
                         unsupported_reason as _unsupported_reason)
+from .. import lexindex
 from ..audit import write as audit_write
+# A7：检索管线与可见性迁出至 retrieval，embedding 客户端迁出至 embedding；
+# 本文件只保留入库/导出/库管理端点。私有名保留给既有调用点（tools/*、sched）
+from ..embedding import (_PGVEC_DIM, _embed_texts, query_vecs_for)
+from ..retrieval import (RetrQuery, _my_team_ids, _rank, _visible_ids, retrieve,
+                         visible_kbs)
 
 router = APIRouter(prefix="/api", tags=["kb"])
 
@@ -46,95 +49,6 @@ BATCH_MAX_BYTES = 10 * 1024 * 1024
 ZIP_MAX_FILES = 100          # 单包成员数上限（含嵌套展开累计）
 ZIP_MAX_TOTAL = 50 * 1024 * 1024   # 解压后总字节上限
 ZIP_MAX_DEPTH = 2            # 嵌套 zip 层数上限
-
-# D80 pgvector：chunks.vec vector(1024) 列由 pg_vectorize.py 负责建列/灌数据/HNSW 索引；
-# 本模块只经 text SQL 读写该列（不进 ORM 模型），SQLite 演示回落（IS_PG=False）一律跳过。
-_PGVEC_DIM = 1024
-
-
-# 向量化请求的批量与超时（可按部署环境用环境变量调）。此前整篇文档的切片塞进一个
-# 请求、不分批：大文档必超时 → 回落伪向量且不留痕。D80：本地嵌入引擎冷启动/重载后
-# 首推理可达 160s+（实测），30s 会把查询向量静默饿死——读超时 90s
-EMBED_BATCH = max(1, int(os.environ.get("HANHAI_EMBED_BATCH", "32")))
-EMBED_TIMEOUT = float(os.environ.get("HANHAI_EMBED_TIMEOUT", "90"))
-# 入库向量化熔断：某模型的批量调用刚失败后 60s 内不再重试——否则批量上传 50 个文件时
-# 每个文件都要白等两轮超时，请求必然超时。只作用于入库，单条查询向量不受影响
-_EMBED_DOWN: dict[str, float] = {}
-_EMBED_COOLDOWN = 60.0
-
-
-async def _embed_request(model: str, base: str, headers: dict, texts: list[str]) -> list[str]:
-    import httpx
-    async with httpx.AsyncClient(timeout=EMBED_TIMEOUT) as cli:
-        r = await cli.post(f"{base}/embeddings", headers=headers,
-                           json={"model": model, "input": [t[:6000] for t in texts]})
-        r.raise_for_status()
-        # D80 实锤：本机 llama-server 对数组 input 返回**裸数组**且 embedding 双层
-        # 嵌套 [[dim]]（旧版 {"data":[...]} 也兼容）——两种形态统一归一
-        j = r.json()
-        data = j["data"] if isinstance(j, dict) and "data" in j else j
-        data = sorted(data, key=lambda x: x.get("index", 0))
-        out = []
-        for d in data:
-            emb = d["embedding"]
-            if emb and isinstance(emb[0], (list, tuple)):
-                emb = emb[0]                    # 剥双层嵌套
-            out.append(base64.b64encode(
-                np.asarray(emb, dtype=np.float32).tobytes()).decode())
-        return out
-
-
-async def _embed_texts(model: str, texts: list[str],
-                       breaker: bool = False) -> tuple[list[str] | None, str]:
-    """分批调 embedding 端点；返回 (base64(float32) 列表 | None, 失败原因)。
-    任一批（重试一次后仍）失败即整体返回 None——全篇同维，不做半真半伪。"""
-    from .. import config as cfg
-    if not model or not texts:
-        return None, "未指定向量化模型"
-    if breaker and time.time() < _EMBED_DOWN.get(model, 0.0):
-        return None, "向量化端点刚失败，冷却中"
-    entry = cfg.model_entry(model)
-    base, key = cfg.llm_target(model)      # llm_target 已含离线外联阻断（D39）
-    if (not entry or entry.get("type") != "embedding"
-            or not entry.get("enabled", True) or not base):
-        return None, f"向量化模型「{model}」未注册、已停用或离线被阻断"
-    headers = {"Authorization": f"Bearer {key}"} if key else {}
-    out: list[str] = []
-    for i in range(0, len(texts), EMBED_BATCH):
-        part = texts[i:i + EMBED_BATCH]
-        last_err = ""
-        for _attempt in (1, 2):            # 瞬时抖动重试一次
-            try:
-                got = await _embed_request(model, base, headers, part)
-                if len(got) != len(part):
-                    raise ValueError(f"端点返回 {len(got)} 条，预期 {len(part)} 条")
-                out.extend(got)
-                last_err = ""
-                break
-            except Exception as e:
-                last_err = f"{type(e).__name__}: {str(e).strip() or '无详情'}"[:120]
-        if last_err:
-            print(f"[kb] 向量化失败（{model}，第 {i // EMBED_BATCH + 1}/"
-                  f"{(len(texts) + EMBED_BATCH - 1) // EMBED_BATCH} 批，{len(part)} 条）→ {last_err}")
-            if breaker:
-                _EMBED_DOWN[model] = time.time() + _EMBED_COOLDOWN
-            return None, last_err
-    return out, ""
-
-
-async def true_embed_texts(model: str, texts: list[str]) -> list[str] | None:
-    """批量调注册表 embedding 模型端点；未配置/停用/离线阻断/调用失败返回 None。
-    返回与伪向量同构的 base64(float32) 列表。"""
-    tv, _err = await _embed_texts(model, texts)
-    return tv
-
-
-def _default_embed_model() -> str:
-    from .. import config as cfg
-    for m in cfg.LLM_MODEL_ENTRIES:
-        if m.get("type") == "embedding" and m.get("enabled", True):
-            return m.get("name", "")
-    return ""
 
 
 async def embed_chunks(space_model: str, chunks: list[str],
@@ -178,73 +92,6 @@ async def _sync_vec(s: AsyncSession, chunks: list) -> None:
                 {"v": lit, "i": ch.id})
         except Exception:
             continue
-
-
-async def query_vecs_for(query: str, rows: list, model_hint: str = "") -> dict[int, np.ndarray]:
-    """查询向量按库内切片实际维度生成：2048=伪向量恒可得；其他维度=真 embedding
-    （model_hint 优先，否则注册表默认 embedding 模型）。端点不可达时该维度无查询向量，
-    对应切片本轮跳过（不拿异构分数冒充排序）。"""
-    dims: set[int] = set()
-    for ch, _ in rows:
-        try:
-            dims.add(len(np.frombuffer(base64.b64decode(ch.embedding), dtype=np.float32)))
-        except Exception:
-            continue
-    out: dict[int, np.ndarray] = {}
-    if 2048 in dims or not dims:
-        out[2048] = np.frombuffer(base64.b64decode(pseudo_vec(query)), dtype=np.float32)
-    odd = sorted(d for d in dims if d not in out)
-    if odd:
-        # hint 模型不可用（混检时 .first() 可能取到无效配置）时回退默认 embedding 模型再试；
-        # 仍只认维度对得上的向量——端点彻底不可达才放弃（宁缺毋错）
-        tried: set[str] = set()
-        for cand in (model_hint, _default_embed_model()):
-            if not cand or cand in tried:
-                continue
-            tried.add(cand)
-            tv = await true_embed_texts(cand, [query])
-            if tv:
-                v = np.frombuffer(base64.b64decode(tv[0]), dtype=np.float32)
-                if len(v) in odd:
-                    out[len(v)] = v
-                    break
-    return out
-
-
-async def _my_team_ids(s: AsyncSession, username: str) -> set[int]:
-    """本人所属团队（成员或组长）。"""
-    ids = {t.team_id for t in (await s.execute(
-        select(TeamMember).where(TeamMember.username == username))).scalars().all()}
-    ids |= {t.id for t in (await s.execute(
-        select(Team).where(Team.owner == username))).scalars().all()}
-    return ids
-
-
-async def visible_kbs(s: AsyncSession, u: User) -> list[KbSpace]:
-    """当前用户可见的库列表（好友共享 / 团队授权 / 发布范围）。"""
-    kbs = (await s.execute(select(KbSpace))).scalars().all()
-    shared = {r.kb_id for r in (await s.execute(
-        select(KbShare).where(KbShare.to_user == u.username))).scalars().all()}
-    my_teams = await _my_team_ids(s, u.username)
-    granted = {g.kb_id for g in (await s.execute(
-        select(KbGrant).where(KbGrant.team_id.in_(my_teams)))).scalars().all()} if my_teams else set()
-    out = []
-    for k in kbs:
-        if k.owner == u.username:
-            out.append(k)
-        elif k.scope == "global" and k.pub_status == "published":
-            out.append(k)          # 全局公开库全员可见（“发布到全局”的产品语义）
-        elif k.id in shared:
-            out.append(k)
-        elif k.id in granted:
-            out.append(k)          # 部门/组织库走团队授权（DAP：不授权就看不到）
-        elif (k.org_id and k.pub_status == "published" and k.org_id in my_teams):
-            out.append(k)          # 双审通过后发布到本人所在组织
-    return out
-
-
-async def _visible_ids(s: AsyncSession, u: User) -> set[int]:
-    return {k.id for k in await visible_kbs(s, u)}
 
 
 async def _edit_ids(s: AsyncSession, u: User) -> set[int]:
@@ -334,7 +181,7 @@ class DocIn(BaseModel):
     content: str = ""            # doc 正文 / table 的 CSV / file 的正文
     kind: str = "doc"            # doc/table/link/file
     url: str = ""                # link 类型必填
-    chunk_size: int = Field(500, ge=100, le=8000)   # 分块字符数（防负值/0 逐段碎切）
+    chunk_size: int = Field(700, ge=100, le=8000)   # 分块字符数（D152 起 700，相邻块重叠 50；防负值/0 逐段碎切）
 
 
 @router.post("/kb/documents")
@@ -376,7 +223,7 @@ async def add_document(body: DocIn, u: User = Depends(require_menu("kb"))):
             lines = [ln for ln in body.content.splitlines() if ln.strip()]
             chunks = [", ".join(lines)] if lines else []
         else:
-            chunks = _split_chunks(body.content, body.chunk_size)
+            chunks = _split_chunks(body.content, body.chunk_size, KB_CHUNK_OVERLAP)
         embs = await embed_chunks(kb.embed_model or "", chunks)
         new_chunks = []
         for i, c in enumerate(chunks, 1):
@@ -386,6 +233,7 @@ async def add_document(body: DocIn, u: User = Depends(require_menu("kb"))):
             new_chunks.append(nc)
         await s.flush()                  # flush 后 chunk 才有 id，_sync_vec 才能回填 vec
         await _sync_vec(s, new_chunks)
+        await lexindex.add(s, new_chunks)   # D152 词法倒排
         await audit_write(s, u.username, "kb_upload",
                           f"doc={doc.title}", {"kb": kb.name,
                                                "kind": body.kind, "chunks": len(chunks)})
@@ -511,7 +359,7 @@ async def _ingest_bytes(s, kb, name: str, data: bytes, results: list, new_chunks
                    kind="doc", meta={"filename": name})
     s.add(doc)
     await s.flush()
-    chunks = _split_chunks(content)
+    chunks = _split_chunks(content, KB_CHUNK_SIZE, KB_CHUNK_OVERLAP)
     _einfo: dict = {}
     embs = await embed_chunks(kb.embed_model or "", chunks, _einfo)
     for i, c in enumerate(chunks, 1):
@@ -610,7 +458,7 @@ async def add_documents_batch(kb_id: int = Form(...),
                     name = os.path.basename(f.filename or "")
                     p = os.path.join(tmpdir, f"{len(items)}_" + (name or "f"))
                     with open(p, "wb") as out:
-                        out.write(await f.read())
+                        out.write(await f.read(BATCH_MAX_BYTES + 1))   # D147 / HH-08：带上限读，超限的由 _ingest_bytes 判「超过 10MB」
                     items.append((name, p))
                 job = KbIngestJob(kb_id=kb.id, username=u.username, total=len(items),
                                   status="running", results=[],
@@ -627,12 +475,13 @@ async def add_documents_batch(kb_id: int = Form(...),
         zs = {"files": 0, "total": 0}
         for f in files[:50]:                      # 单次最多 50 个文件
             name = os.path.basename(f.filename or "")
-            await _ingest_bytes(s, kb, name, await f.read(), results,
+            await _ingest_bytes(s, kb, name, await f.read(BATCH_MAX_BYTES + 1), results,   # D147 / HH-08：带上限读
                                 new_chunks, deep, u.username, 0, zs)
             ok_count = sum(1 for r in results if r.get("ok"))
         if ok_count:
             await s.flush()              # flush 后 chunk 才有 id，_sync_vec 才能回填 vec
             await _sync_vec(s, new_chunks)
+            await lexindex.add(s, new_chunks)   # D152 词法倒排
             await audit_write(s, u.username, "kb_upload_batch",
                               f"kb={kb.name} {ok_count} 个文件",
                               {"files": [r["filename"] for r in results if r["ok"]],
@@ -760,7 +609,7 @@ async def reparse_document(doc_id: int, u: User = Depends(require_menu("kb"))):
         # 旧切片批量删除（原为逐个加载再逐条 DELETE）
         await s.execute(delete(Chunk).where(Chunk.doc_id == doc_id)
                         .execution_options(synchronize_session=False))
-        chunks = _split_chunks(content)
+        chunks = _split_chunks(content, KB_CHUNK_SIZE, KB_CHUNK_OVERLAP)
         _einfo: dict = {}
         embs = await embed_chunks(kb.embed_model or "", chunks, _einfo)
         new_chunks = []
@@ -771,6 +620,7 @@ async def reparse_document(doc_id: int, u: User = Depends(require_menu("kb"))):
             new_chunks.append(nc)
         await s.flush()                  # flush 后 chunk 才有 id，_sync_vec 才能回填 vec
         await _sync_vec(s, new_chunks)
+        await lexindex.add(s, new_chunks)   # D152 词法倒排
         d.version = (d.version or 1) + 1
         d.updated_at = dt.datetime.now().strftime("%Y-%m-%d")
         await audit_write(s, u.username, "kb_doc_reparse",
@@ -780,289 +630,154 @@ async def reparse_document(doc_id: int, u: User = Depends(require_menu("kb"))):
                 "embed": _einfo.get("mode")}   # real=真向量 / fallback=向量化失败暂用伪向量
 
 
-class RetrQuery(BaseModel):
-    query: str
-    top_k: int = Field(4, ge=1, le=100)   # 负值会让切片倒截（[:-1]），越界值直接 422
-    kb_ids: list[int] | None = None   # 对话输入卡的“知识库范围”：None=全部可见库
-    wide: bool = False                # D40 归纳模式：按文档平衡取样（总结/生成类任务用）
+# ---------- D152：按库重建切片索引（切片算法升级后，把已有文档按新算法重切 + 重新向量化） ----------
+
+_reindex_running: set[int] = set()     # 进程内：正在重建的库——同一时间只跑一个库（向量化引擎是全平台共用的）
 
 
-def _cos(a: np.ndarray, b: np.ndarray) -> float:
-    na, nb = np.linalg.norm(a), np.linalg.norm(b)
-    if na == 0 or nb == 0:
-        return 0.0
-    return float(a @ b / (na * nb))
-
-
-def _rank(query: str, rows: list, top_k: int, qvs: dict | None = None) -> list[dict]:
-    """余弦排序（rows: [(Chunk, Document)]），返回 top_k 命中。
-    qvs=按切片维度预生成的查询向量（D47c）；缺省回退伪向量口径（兼容旧调用方）。"""
-    if qvs is None:
-        qvs = {2048: np.frombuffer(base64.b64decode(pseudo_vec(query)), dtype=np.float32)}
-    scored = []
-    for ch, doc in rows:
-        v = np.frombuffer(base64.b64decode(ch.embedding), dtype=np.float32)
-        qv = qvs.get(len(v))
-        if qv is None:
-            continue           # 真向量端点此刻不可达：宁缺毋错
-        scored.append((_cos(qv, v), ch, doc))
-    scored.sort(key=lambda x: -x[0])
-    # dim 随记录返回：chat 的相关性闸门按维度取阈值（2048 伪向量 / 1024 真向量分档）
-    return [{"score": round(sc, 4), "dim": len(np.frombuffer(base64.b64decode(ch.embedding),
-                                                             dtype=np.float32)),
-             "content": ch.content, "page_no": ch.page_no,
-             "doc_title": doc.title, "doc_id": doc.id}
-            for sc, ch, doc in scored[:top_k] if sc > 0.02]
-
-
-def _rank_wide(query: str, rows: list, max_docs: int = 16,
-               chunk_chars: int = 420, char_budget: int = 12000,
-               qvs: dict | None = None) -> list[dict]:
-    """归纳类任务的广覆盖检索（D40）：每篇文档取样数随文档数自适应（篇多取少、篇少取多），
-    切片多的文档内按阅读顺序等距取样（伪向量 top-N 会聚在同一段），全局字符预算封顶——
-    点问 top-k 只见局部，“总结整个库/依库起草”需要见到每篇文档。"""
-    if qvs is None:
-        qvs = {2048: np.frombuffer(base64.b64decode(pseudo_vec(query)), dtype=np.float32)}
-    by_doc: dict = {}
-    for ch, doc in rows:
-        v = np.frombuffer(base64.b64decode(ch.embedding), dtype=np.float32)
-        qv = qvs.get(len(v))
-        if qv is None:
-            continue
-        by_doc.setdefault(doc.id, (doc, []))[1].append((_cos(qv, v), ch))
-    per_doc = 2 if len(by_doc) >= 8 else 4 if len(by_doc) >= 3 else 24
-    docs = []
-    for doc, lst in by_doc.values():
-        seq = sorted(lst, key=lambda x: x[1].id)          # id 序≈阅读顺序
-        if len(seq) > per_doc * 3:
-            step = len(seq) / per_doc                     # 等距抽样铺满全篇
-            top = [seq[min(len(seq) - 1, int(i * step))] for i in range(per_doc)]
+def _join_chunk_contents(old: list[str]) -> str:
+    """把一篇文档现有的切片拼回正文：相邻切片若带重叠（上一轮按 D152 重建过），去掉下一片开头的重叠，
+    否则重叠的字会在再次重切时被算两遍。"""
+    old = [c for c in (old or []) if c]
+    if not old:
+        return ""
+    out = old[0]
+    for c in old[1:]:
+        parts = c.split("\n", 1)
+        if len(parts) == 2 and out.endswith(parts[0].strip()):
+            out = out + "\n" + parts[1]
         else:
-            top = sorted(lst, key=lambda x: -x[0])[:per_doc]
-        docs.append((max(sc for sc, _ in lst), doc, sorted(top, key=lambda x: -x[0])))
-    docs.sort(key=lambda x: -x[0])
-    out, used = [], 0
-    for _best, doc, lst in docs[:max_docs]:
-        for _sc, ch in lst:
-            txt = ch.content[:chunk_chars]
-            # 不带 score：归纳取样按覆盖选片，分数对用户无意义（显示 0 反而误导）
-            out.append({"content": txt,
-                        "page_no": ch.page_no, "doc_title": doc.title, "doc_id": doc.id})
-            used += len(txt)
-            if used >= char_budget:
-                return out
+            out = out + "\n\n" + c
     return out
 
 
-# ---------- D67 混合检索 + 重排（开源栈吸收 B：LlamaIndex/Verba 混检模式 + llama.cpp 原生 /v1/rerank） ----------
-# 向量检索语义强、BM25 精确词面强（制度编号/型号/专名）——两路召回 RRF 融合后，
-# 本地 bge-reranker 交叉编码器精排 top 候选。重排端点不可用时融合序即终序，
-# 检索永不因重排挂掉（降级链：rerank → vec/bm25 融合序 → 纯向量序）。
-
-_BM25_K1, _BM25_B = 1.5, 0.75
-# chunk.id → (文档长度 dl, 词频表 tf)。缓存的是打分真正需要的两项——原实现缓存整段
-# token 列表，每次查询都要对全部可见切片重算一遍词频。词项字符串经 intern 共享
-# （同一二元组全库只有一个字符串对象），缓存内存约为原 token 列表缓存的 1/3。
-# 重解析=删旧插新，id 变化即失效。
-_tf_cache: dict[int, tuple[int, dict]] = {}
-_TF_CACHE_MAX = 50_000
-
-
-def _bm25_rank(query: str, rows: list, top_n: int) -> list[tuple]:
-    """BM25(k1=1.5, b=0.75) 打分（语料=本次可见切片集合，df 按集合统计）。
-
-    得分与原逐词实现逐项相等，只改计算方式：① 每个切片的词频表按 chunk.id 缓存；
-    ② 文档频率 df 只对「查询里出现过的词」统计（非查询词的 df 从不参与打分，原实现
-    却对语料全部词项统计）。检索每次都把可见范围的全部切片载入后过这里——大库下
-    这两项是每一问的固定 CPU 开销。"""
-    if len(_tf_cache) > _TF_CACHE_MAX:
-        _tf_cache.clear()
-    q = _bm25_tokens(query)
-    if not q or not rows:
-        return []
-    n_docs = len(rows)
-    qset = set(q)
-    df: dict[str, int] = {w: 0 for w in qset}
-    tfs: list[tuple[int, dict]] = []
-    total_dl = 0
-    for ch, _doc in rows:
-        item = _tf_cache.get(ch.id)
-        if item is None:
-            tf: dict[str, int] = {}
-            for w in _bm25_tokens(ch.content or ""):
-                w = sys.intern(w)
-                tf[w] = tf.get(w, 0) + 1
-            item = (sum(tf.values()), tf)      # 文档长度＝token 总数（含重复）
-            _tf_cache[ch.id] = item
-        tfs.append(item)
-        total_dl += item[0]
-        ctf = item[1]
-        for w in qset:
-            if w in ctf:
-                df[w] += 1
-    avgdl = total_dl / n_docs or 1.0
-    scored = []
-    for (ch, doc), (dl, tf) in zip(rows, tfs):
-        sc = 0.0
-        for w in q:
-            f = tf.get(w)
-            if not f:
-                continue
-            d = df[w]
-            idf = (n_docs - d + 0.5) / (d + 0.5)
-            sc += (idf + 1) * f * (_BM25_K1 + 1) / (
-                f + _BM25_K1 * (1 - _BM25_B + _BM25_B * dl / avgdl))
-        if sc > 0:
-            scored.append((sc, ch, doc))
-    scored.sort(key=lambda x: -x[0])
-    return scored[:top_n]
+@router.post("/kb/spaces/{kb_id}/reindex")
+async def reindex_kb(kb_id: int, u: User = Depends(require_menu("kb"))):
+    """按现算法重建本库全部文档的切片与向量（后台任务；进度 GET 同一路径）。只对可写库；一次只跑一个库。
+    会占用向量化引擎，建议在空闲时段发起。"""
+    from .. import bgtask as _bg
+    async with async_session() as s:
+        kb = await s.get(KbSpace, kb_id)
+        if not kb:
+            raise HTTPException(404, "知识库不存在")
+        if kb.id not in await _visible_ids(s, u):
+            raise HTTPException(403, "该知识库对您不可见")
+        await _writable_check(s, u, kb)
+        if _reindex_running:
+            raise HTTPException(409, f"知识库 #{sorted(_reindex_running)[0]} 正在重建切片索引，等它结束再试",
+                                headers={"Retry-After": "60"})
+        n_docs = (await s.execute(
+            select(func.count()).select_from(Document).where(
+                Document.kb_id == kb_id, Document.status == "active", Document.kind != "link"))).scalar() or 0
+        if not n_docs:
+            raise HTTPException(400, "本库没有可重建的文档")
+        job = KbIngestJob(kb_id=kb_id, username=u.username, total=n_docs, status="running", results=[],
+                          kind="reindex", created_at=dt.datetime.now().strftime("%Y-%m-%d %H:%M:%S"))
+        s.add(job)
+        await s.flush()
+        jid = job.id
+        await audit_write(s, u.username, "kb_reindex", f"kb={kb.name} job#{jid} {n_docs} 篇",
+                          {"chunk_size": KB_CHUNK_SIZE, "overlap": KB_CHUNK_OVERLAP})
+        await s.commit()
+    _reindex_running.add(kb_id)
+    _bg.spawn(_run_reindex_job(jid, kb_id, u.username))
+    return {"job_id": jid, "total": n_docs}
 
 
-async def _rerank_scores(query: str, docs: list[str]) -> list[float] | None:
-    """本地重排：注册表 type=rerank 条目（D21 目录预留类型）→ llama.cpp /v1/rerank
-    （bge-reranker-v2-m3，--reranking 起的 8084）。未配置/不可达 → None（融合序兜底）。"""
-    e = next((m for m in cfg.LLM_MODEL_ENTRIES
-              if m.get("type") == "rerank" and m.get("enabled", True)
-              and cfg.llm_target(m.get("name", ""))[0]
-              and not cfg.model_blocked_offline(m)), None)
-    if e is None or not docs:
-        return None
-    base = cfg.llm_target(e["name"])[0].rstrip("/")
+@router.get("/kb/spaces/{kb_id}/reindex")
+async def reindex_kb_status(kb_id: int, u: User = Depends(require_menu("kb"))):
+    """本库最近一次重建的进度（对本库可见的人；没有则空对象）。"""
+    async with async_session() as s:
+        if kb_id not in await _visible_ids(s, u):
+            raise HTTPException(403, "该知识库对您不可见")
+        job = (await s.execute(
+            select(KbIngestJob).where(KbIngestJob.kb_id == kb_id, KbIngestJob.kind == "reindex")
+            .order_by(KbIngestJob.id.desc()).limit(1))).scalars().first()
+        if not job:
+            return {}
+        return {"id": job.id, "kb_id": job.kb_id, "total": job.total, "done": job.done, "failed": job.failed,
+                "status": job.status, "by": job.username if job.username == u.username else "",
+                "results": job.results[-10:], "created_at": job.created_at, "finished_at": job.finished_at,
+                "chunk_size": KB_CHUNK_SIZE, "overlap": KB_CHUNK_OVERLAP}
+
+
+async def _run_reindex_job(job_id: int, kb_id: int, username: str) -> None:
+    """逐篇重切 + 重新向量化；每篇一个事务（中途失败只影响那一篇），服务重启由启动回收标记中断。"""
+    from ..audit import write_bg as _awb
+    kb_name = ""
     try:
-        import httpx
-        async with httpx.AsyncClient(timeout=30) as cli:
-            r = await cli.post(f"{base}/rerank",
-                               json={"model": e["name"], "query": query, "documents": docs})
-            r.raise_for_status()
-            out = [0.0] * len(docs)
-            for it in r.json().get("results", []):
-                if 0 <= it.get("index", -1) < len(out):
-                    # llama.cpp 返回原始 logit（实测相关 +4、无关 -5~-11）：
-                    # sigmoid 归一到 0-1，闸门阈值才可跨端点移植
-                    import math
-                    out[it["index"]] = 1.0 / (1.0 + math.exp(
-                        -max(-30.0, min(30.0, float(it.get("relevance_score", 0))))))
-            return out
-    except Exception:
-        return None
-
-
-def _rec(ch, doc, score, scorer: str) -> dict:
-    return {"score": score,
-            "dim": len(np.frombuffer(base64.b64decode(ch.embedding), dtype=np.float32)),
-            "content": ch.content, "page_no": ch.page_no,
-            "doc_title": doc.title, "doc_id": doc.id, "scorer": scorer}
-
-
-async def _vec_topk_sql(s: AsyncSession, qv: np.ndarray, vis: set[int],
-                        n: int) -> list[tuple[float, int]]:
-    """D80 查询路径 SQL 化（仅向量腿）：pgvector 余弦距离（<=>）取 top-N，
-    可见性/停用过滤与内存路径同口径（active + enabled + kb 白名单）。
-    qv 传向量字面量字符串经 CAST，vis 传 list（asyncpg 原生数组 ↔ ANY）。
-    返回 [(sim, chunk_id)]，按相似度降序（ORDER BY 距离升序）。"""
-    lit = "[" + ",".join(f"{x:.6g}" for x in qv.tolist()) + "]"
-    rows = (await s.execute(text(
-        "SELECT c.id, 1 - (c.vec <=> CAST(:qv AS vector)) AS sim "
-        "FROM chunks c JOIN documents d ON c.doc_id = d.id "
-        "WHERE d.status = 'active' AND d.enabled AND d.kb_id = ANY(:vis) "
-        "AND c.vec IS NOT NULL "
-        "ORDER BY c.vec <=> CAST(:qv AS vector) LIMIT :n"),
-        {"qv": lit, "vis": list(vis), "n": n})).all()
-    # SELECT 列序是 (id, sim)——这里翻转为调用方约定的 (sim, chunk_id)
-    return [(float(sim), cid) for cid, sim in rows]
-
-
-async def _rank_fused(query: str, rows: list, top_k: int,
-                      qvs: dict | None = None,
-                      vec_cand: list[tuple] | None = None) -> list[dict]:
-    """点问/起草的混合检索主管线：向量 top-N ∪ BM25 top-N → RRF(k=60) 融合
-    → 重排模型精排（不可用则融合序即终序，记录保留向量分供闸门分档）。
-    vec_cand：D80 pgvector SQL 向量腿候选 [(sim, ch, doc)]（已按 sim 降序、
-    截断到 n_cand），传入时替代 Python 余弦循环；None 走原内存路径。
-    融合/重排/闸门阈值不因候选来源变化而改。"""
-    if qvs is None:
-        qvs = {2048: np.frombuffer(base64.b64decode(pseudo_vec(query)), dtype=np.float32)}
-    n_cand = max(top_k * 3, 12)
-    vec: list[tuple] = []
-    if vec_cand is not None:
-        vec = list(vec_cand)
-    else:
-        for ch, doc in rows:
-            v = np.frombuffer(base64.b64decode(ch.embedding), dtype=np.float32)
-            qv = qvs.get(len(v))
-            if qv is not None:
-                vec.append((_cos(qv, v), ch, doc))
-    vec.sort(key=lambda x: -x[0])
-    vec = vec[:n_cand]
-    bm = _bm25_rank(query, rows, n_cand)
-    fused: dict[int, list] = {}             # chunk.id → [rrf, ch, doc, vec_score]
-    for rank, (sc, ch, doc) in enumerate(vec):
-        fused.setdefault(ch.id, [0.0, ch, doc, sc])[0] += 1.0 / (60 + rank + 1)
-    for rank, (_sc, ch, doc) in enumerate(bm):
-        fused.setdefault(ch.id, [0.0, ch, doc, 0.0])[0] += 1.0 / (60 + rank + 1)
-    order = sorted(fused.values(), key=lambda x: -x[0])[:n_cand]
-    rs = await _rerank_scores(query, [ch.content[:800] for _, ch, _d, _v in order])
-    out = []
-    if rs is not None:
-        for sc, (_r, ch, doc, _v) in sorted(zip(rs, order), key=lambda x: -x[0]):
-            out.append(_rec(ch, doc, round(float(sc), 4), "rerank"))
-    else:
-        for _r, ch, doc, vsc in order:
-            if vsc > 0.02:
-                out.append(_rec(ch, doc, round(vsc, 4),
-                                "vec" if vsc else "bm25"))
-    return out[:top_k]
+        while True:
+            async with async_session() as s:
+                job = await s.get(KbIngestJob, job_id)
+                if not job or job.status != "running":
+                    break
+                kb = await s.get(KbSpace, kb_id)
+                if kb is None:
+                    raise RuntimeError("目标知识库已不存在")
+                kb_name = kb.name
+                d = (await s.execute(
+                    select(Document).where(Document.kb_id == kb_id, Document.status == "active",
+                                           Document.kind != "link")
+                    .order_by(Document.id).offset(job.done + job.failed).limit(1))).scalars().first()
+                if d is None:
+                    break
+                old = (await s.execute(
+                    select(Chunk.content).where(Chunk.doc_id == d.id).order_by(Chunk.chunk_no))).scalars().all()
+                content = _join_chunk_contents(list(old))
+                if not content.strip():
+                    job.failed += 1
+                    job.results = (list(job.results or []) + [{"doc": d.title, "ok": False, "error": "没有已解析正文"}])[-50:]
+                    await s.commit()
+                    continue
+                await s.execute(delete(Chunk).where(Chunk.doc_id == d.id)
+                                .execution_options(synchronize_session=False))
+                chunks = _split_chunks(content, KB_CHUNK_SIZE, KB_CHUNK_OVERLAP)
+                _einfo: dict = {}
+                embs = await embed_chunks(kb.embed_model or "", chunks, _einfo)
+                new_chunks = []
+                for i, c in enumerate(chunks, 1):
+                    nc = Chunk(doc_id=d.id, chunk_no=i, content=c, page_no=i, embedding=embs[i - 1])
+                    s.add(nc)
+                    new_chunks.append(nc)
+                await s.flush()
+                await _sync_vec(s, new_chunks)
+                await lexindex.add(s, new_chunks)   # D152 词法倒排
+                d.version = (d.version or 1) + 1
+                d.updated_at = dt.datetime.now().strftime("%Y-%m-%d")
+                job.done += 1
+                job.results = (list(job.results or []) + [
+                    {"doc": d.title, "ok": True, "chunks": len(chunks), "before": len(old),
+                     "embed": _einfo.get("mode") or "pseudo"}])[-50:]
+                await s.commit()
+        async with async_session() as s:
+            job = await s.get(KbIngestJob, job_id)
+            if job:
+                job.status, job.finished_at = "done", dt.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+                await s.commit()
+                ok_n, bad_n = job.done, job.failed
+                fallback = sum(1 for r in (job.results or []) if r.get("embed") == "fallback")
+                s.add(Notification(username=username,
+                                   title=f"切片索引重建完成：{ok_n}/{job.total} 篇" + (f"（{bad_n} 篇失败）" if bad_n else ""),
+                                   body=f"知识库「{kb_name}」" + (f"，{fallback} 篇向量化失败暂用伪向量，可稍后对单篇「重新解析」" if fallback else ""),
+                                   ts=dt.datetime.now().strftime("%m-%d %H:%M")))
+                await s.commit()
+        await _awb(username, "kb_reindex_done", f"job#{job_id} kb={kb_name}")
+    except Exception as e:      # noqa: BLE001
+        async with async_session() as s:
+            job = await s.get(KbIngestJob, job_id)
+            if job:
+                job.status, job.finished_at = "done", dt.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+                job.results = list(job.results or []) + [{"doc": "（未处理的文档）", "ok": False,
+                                                          "error": f"任务中断：{str(e)[:120]}"}]
+                await s.commit()
+    finally:
+        _reindex_running.discard(kb_id)
 
 
 @router.post("/retrieval")
 async def retrieval(q: RetrQuery, u: User = Depends(require_menu("kb", "chat"))):
-    _t0 = time.time()        # D129：如实回报耗时（此前写死 8ms）
-    async with async_session() as s:
-        # 可见性过滤在 SQL 内完成；停用条目不进检索
-        vis = await _visible_ids(s, u)
-        if q.kb_ids is not None:      # None=全部可见库；[]=不检索（自由对话）
-            vis &= set(q.kb_ids)
-        rows = (await s.execute(
-            select(Chunk, Document)
-            .join(Document, Chunk.doc_id == Document.id)
-            .where(Document.status == "active",
-                   Document.enabled == True,           # noqa: E712
-                   Document.kb_id.in_(vis)))).all()    # in_(空集) 安全返回空
-        # 真向量库的查询口径：取目标库里第一个配了 embedding 模型的（多库混检以主库为准）
-        hint = ""
-        if q.kb_ids:
-            sp = (await s.execute(
-                select(KbSpace).where(KbSpace.id.in_(q.kb_ids),
-                                      KbSpace.embed_model != ""))).scalars().first()
-            hint = sp.embed_model if sp else ""
-        qvs = await query_vecs_for(q.query, rows, hint)
-        # D80 pgvector 向量腿 SQL 化：IS_PG 且 qvs 里存在与库内真向量同维（1024）的
-        # 查询向量时，向量腿候选取 _vec_topk_sql 的 top-N，按 chunk_id 从已加载 rows
-        # 映射回 (sim, ch, doc)（rows 留在内存供 BM25/重排；映射不到的 id 忽略）；
-        # SQLite 或无匹配维度向量时保持原 Python 余弦路径不动。SQL 腿异常（vec 列/
-        # 扩展未就绪、绑定问题）同样回落内存路径——检索不因 SQL 腿挂掉。
-        vec_cand = None
-        # 覆盖率护栏：本批 rows 中 1024 维真向量占比 ≥95% 才启用 SQL 腿——
-        # 全库重嵌入的过渡期（pg_vectorize 断点续跑中）走内存路径保证不丢候选
-        _cov = (sum(1 for ch, _d in rows
-                    if len(ch.embedding or "") > 5000) / len(rows)) if rows else 0
-        if (IS_PG and not q.wide and rows and _PGVEC_DIM in qvs
-                and _cov >= 0.95):
-            try:
-                by_id = {ch.id: (ch, doc) for ch, doc in rows}
-                n_cand = max(q.top_k * 3, 12)     # 与 _rank_fused 的 n_cand 同式
-                top = await _vec_topk_sql(s, qvs[_PGVEC_DIM], vis, n_cand)
-                vec_cand = [(sim, *by_id[cid]) for sim, cid in top if cid in by_id]
-            except Exception:
-                vec_cand = None
-        # D67：点问/起草走混合检索（BM25+向量 RRF 融合 → 本地重排）；归纳仍宽取样
-        hits = (_rank_wide(q.query, rows, qvs=qvs) if q.wide
-                else await _rank_fused(q.query, rows, q.top_k, qvs, vec_cand))
-        await audit_write(s, u.username, "retrieval",
-                          f"query={q.query[:32]}",
-                          {"hits": len(hits), "kbs": len(vis)})
-        await s.commit()
-        return {"records": hits, "elapsed_ms": int((time.time() - _t0) * 1000)}
+    # A7：端点与 chat / kb_search / bid / research 的内部调用统一走 retrieval.retrieve()
+    return await retrieve(q, u)
 
 
 class TestQuery(BaseModel):

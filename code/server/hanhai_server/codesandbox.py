@@ -92,6 +92,13 @@ def sandbox_env(ws: str, exe: str) -> dict[str, str]:
     os.makedirs(home, exist_ok=True)
     os.makedirs(tmp, exist_ok=True)
     env = {"PYTHONIOENCODING": "utf-8", "PYTHONUTF8": "1", "PYTHONUNBUFFERED": "1"}
+    # D150：BLAS / OpenMP 线程池一律按 1 线程起。numpy 的 OpenBLAS 在 import 时就按机器核数给每个线程预留缓冲
+    # （24 线程开发机实测：仅 import numpy 提交内存就从 8MB 涨到 756MB，工作集只有 60MB）。沙箱里的渲染 / 转换 /
+    # 小脚本用不上多线程 BLAS，却会把按「提交内存」计的限额一口吃满（Windows Job 的内存上限、Linux 的 RLIMIT_DATA
+    # 都是提交量）——PDF / Excel 出稿在 256MB 上限下整批失败就是这个原因；线程数本身也是在跟同机推理引擎抢核。
+    # 用户脚本确实要并行：在 import numpy 之前自己设这几个环境变量即可（库在读入时才看它们）。
+    env.update({"OPENBLAS_NUM_THREADS": "1", "OMP_NUM_THREADS": "1",
+                "MKL_NUM_THREADS": "1", "NUMEXPR_NUM_THREADS": "1"})
     if os.name == "nt":
         root = os.environ.get("SystemRoot") or os.environ.get("WINDIR") or r"C:\Windows"
         sys32 = os.path.join(root, "System32")
@@ -263,10 +270,26 @@ if os.name == "nt":
     _K32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
     _K32.AssignProcessToJobObject.argtypes = [wintypes.HANDLE, wintypes.HANDLE]
     _K32.TerminateJobObject.argtypes = [wintypes.HANDLE, wintypes.UINT]
+    _K32.QueryInformationJobObject.argtypes = [wintypes.HANDLE, ctypes.c_int, wintypes.LPVOID,
+                                               wintypes.DWORD, ctypes.POINTER(wintypes.DWORD)]
+    _K32.QueryInformationJobObject.restype = wintypes.BOOL
     _K32.CloseHandle.argtypes = [wintypes.HANDLE]
     _JOB_OBJECT_EXTENDED_LIMIT_INFORMATION = 9
     _LIMIT_ACTIVE_PROCESS, _LIMIT_JOB_MEMORY, _LIMIT_KILL_ON_JOB_CLOSE = 0x0008, 0x0200, 0x2000
     _PROCESS_SET_QUOTA, _PROCESS_TERMINATE = 0x0100, 0x0001
+
+    class _ProcessEntry32W(ctypes.Structure):
+        _fields_ = [("dwSize", wintypes.DWORD), ("cntUsage", wintypes.DWORD), ("th32ProcessID", wintypes.DWORD),
+                    ("th32DefaultHeapID", ctypes.c_size_t), ("th32ModuleID", wintypes.DWORD),
+                    ("cntThreads", wintypes.DWORD), ("th32ParentProcessID", wintypes.DWORD),
+                    ("pcPriClassBase", wintypes.LONG), ("dwFlags", wintypes.DWORD), ("szExeFile", wintypes.WCHAR * 260)]
+
+    _K32.CreateToolhelp32Snapshot.restype = wintypes.HANDLE
+    _K32.CreateToolhelp32Snapshot.argtypes = [wintypes.DWORD, wintypes.DWORD]
+    _K32.Process32FirstW.argtypes = [wintypes.HANDLE, ctypes.POINTER(_ProcessEntry32W)]
+    _K32.Process32NextW.argtypes = [wintypes.HANDLE, ctypes.POINTER(_ProcessEntry32W)]
+    _TH32CS_SNAPPROCESS = 0x00000002
+    _INVALID_HANDLE = wintypes.HANDLE(-1).value
 
     class _WinJob:
         """把一次运行派生的全部进程装进同一个 Job：整树共享内存上限、进程数上限；
@@ -307,9 +330,56 @@ if os.name == "nt":
                 _K32.CloseHandle(hp)
             return True
 
+        def assign_tree(self, pid: int) -> int:
+            """把 pid 的全部后代进程也装进 Job，返回装进去的个数。
+            进程是「先启动、后装 Job」（asyncio 起子进程没有挂起创建的口子）：python 要几十毫秒才跑到用户代码，
+            但 soffice.exe 这类启动器几毫秒就把真正干活的子进程拉起来了，会赶在装 Job 之前——12-02 实测转换超时
+            强杀后 soffice.bin 还活着。所以主进程存活期间反复收编后代（run_limited 每 100ms 调一次），漏网的很快补收。"""
+            if not self.ok or pid <= 0:
+                return 0
+            snap = _K32.CreateToolhelp32Snapshot(_TH32CS_SNAPPROCESS, 0)
+            if snap == _INVALID_HANDLE:
+                return 0
+            kids: dict[int, list[int]] = {}
+            try:
+                e = _ProcessEntry32W()
+                e.dwSize = ctypes.sizeof(e)
+                more = _K32.Process32FirstW(snap, ctypes.byref(e))
+                while more:
+                    kids.setdefault(int(e.th32ParentProcessID), []).append(int(e.th32ProcessID))
+                    more = _K32.Process32NextW(snap, ctypes.byref(e))
+            finally:
+                _K32.CloseHandle(snap)
+            n, stack, seen = 0, [pid], {pid}
+            while stack:
+                for c in kids.get(stack.pop(), ()):
+                    if c in seen:
+                        continue
+                    seen.add(c)
+                    stack.append(c)
+                    hp = _K32.OpenProcess(_PROCESS_SET_QUOTA | _PROCESS_TERMINATE, False, c)
+                    if not hp:
+                        continue                    # 已经退出 / 无权打开：装不进就跳过，不算失败
+                    try:
+                        if _K32.AssignProcessToJobObject(self._h, hp):
+                            n += 1
+                    finally:
+                        _K32.CloseHandle(hp)
+            return n
+
         def terminate(self) -> None:
             if self.ok:
                 _K32.TerminateJobObject(self._h, 1)
+
+        def peak_mb(self) -> int | None:
+            """整棵进程树的内存峰值（MB）：Job 的 PeakJobMemoryUsed；查询失败返回 None。"""
+            if not self.ok:
+                return None
+            info, ret = _ExtLimit(), wintypes.DWORD(0)
+            if not _K32.QueryInformationJobObject(self._h, _JOB_OBJECT_EXTENDED_LIMIT_INFORMATION,
+                                                  ctypes.byref(info), ctypes.sizeof(info), ctypes.byref(ret)):
+                return None
+            return int(info.PeakJobMemoryUsed // 1048576)
 
         def close(self) -> None:
             if self._h:
@@ -329,11 +399,12 @@ async def _drain(stream, cap: int) -> tuple[bytes, int]:
         dropped += len(chunk) - take
 
 
-async def _wait_exit(proc, ttl: float) -> bool:
+async def _wait_exit(proc, ttl: float, job=None) -> bool:
     """等主进程退出，返回是否超时。
     Windows 下轮询 Popen 句柄：asyncio 的 wait() 要等输出管道全部关闭才返回，而脚本留下的
     后台进程会一直占着管道（实测被拖到满 TTL）。POSIX 下必须走 proc.wait()——子进程只能被
-    回收一次，抢先 poll() 会让 asyncio 的子进程监视器拿不到退出事件、wait() 永远挂起。"""
+    回收一次，抢先 poll() 会让 asyncio 的子进程监视器拿不到退出事件、wait() 永远挂起。
+    job（Windows 的 Job Object）给了的话，轮询间隙顺带把新派生的后代进程收编进去（见 _WinJob.assign_tree）。"""
     if sys.platform != "win32":
         try:
             await asyncio.wait_for(proc.wait(), ttl)
@@ -346,6 +417,8 @@ async def _wait_exit(proc, ttl: float) -> bool:
     while popen.poll() is None:
         if loop.time() >= deadline:
             return True
+        if job is not None:
+            job.assign_tree(proc.pid)
         await asyncio.sleep(0.1)
     return False
 
@@ -417,35 +490,66 @@ async def run(argv: list[str], ws: str, ttl: float = TTL, out_cap: int = OUT_CAP
         await asyncio.wait_for(_slots.acquire(), ttl)
     except asyncio.TimeoutError:
         raise SandboxUnavailable(f"当前运行中的代码已达 {MAX_CONCURRENT} 份，请稍后再试") from None
+    try:
+        return await run_limited(argv, ws, ttl, out_cap, info=info)
+    finally:
+        _slots.release()
+
+
+async def run_limited(argv: list[str], ws: str, ttl: float = TTL, out_cap: int = OUT_CAP, *,
+                      limits: dict | None = None, extra_ro: list[str] | None = None,
+                      env: dict | None = None, stdin: bytes | None = None,
+                      info: dict | None = None) -> dict:
+    """一次受限执行，不带槽位排队（D150 统一执行器 sbox 用：准入 / 排队由 sbox 管，这里只管隔离与限额）。
+    limits 覆盖 {mem_mb, procs, fsize_mb}；extra_ro 追加只读挂载目录（LibreOffice 这类自带目录树的程序）；
+    env 覆盖净化后的环境（渲染 worker 要带用户级 site-packages）；stdin 是喂给子进程的字节（None = 不接）。
+    返回同 run()，另带 peak_mb（整棵进程树的内存峰值；本机取不到时为 None）。"""
+    lim = {**LIMITS, **{k: v for k, v in (limits or {}).items() if v}}
+    info = info or await status()
     job = proc = None
     out_task = err_task = None
     try:
-        env = sandbox_env(ws, argv[0])
+        env = sandbox_env(ws, argv[0]) if env is None else dict(env)
         if sys.platform == "win32":
             launch, kw = list(argv), {}
-            job = _WinJob(LIMITS["mem_mb"], LIMITS["procs"])
+            job = _WinJob(lim["mem_mb"], lim["procs"])
         else:
-            env["HH_SANDBOX_LIMITS"] = ",".join(str(LIMITS[k]) for k in ("mem_mb", "procs", "fsize_mb"))
+            env["HH_SANDBOX_LIMITS"] = ",".join(str(lim[k]) for k in ("mem_mb", "procs", "fsize_mb"))
             launch = [sys.executable, "-I", "-c", _LINUX_BOOT, *argv]
             if info["level"] == LEVEL_FULL:
-                launch = bwrap_command(ws, launch, extra_ro=_exe_dirs(argv[0], ws))
+                launch = bwrap_command(ws, launch, extra_ro=[*_exe_dirs(argv[0], ws), *(extra_ro or ())])
             else:
                 env["HH_SANDBOX_PDEATH"] = "1"      # 无 bwrap 时由启动壳自己设父进程退出信号
             kw = {"start_new_session": True}
         t0 = time.time()
         proc = await asyncio.create_subprocess_exec(
-            *launch, cwd=ws, env=env, stdin=asyncio.subprocess.DEVNULL,
+            *launch, cwd=ws, env=env,
+            stdin=asyncio.subprocess.PIPE if stdin is not None else asyncio.subprocess.DEVNULL,
             stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE, **kw)
         if job is not None and not job.assign(proc.pid):
             job.ok = False             # 没能装进 Job：限额未生效，清树退回 taskkill，结果里如实报告
+        if job is not None and job.ok:
+            job.assign_tree(proc.pid)  # 启动器已经拉起的子进程先收编一批；之后每 100ms 再收
+        if stdin is not None:          # 喂完就关：子进程读完 stdin 才会开始干活
+            try:
+                proc.stdin.write(stdin)
+                await proc.stdin.drain()
+            except (BrokenPipeError, ConnectionResetError, OSError):
+                pass                   # 子进程起不来或已退出：原因看 stderr
+            finally:
+                try:
+                    proc.stdin.close()
+                except (BrokenPipeError, ConnectionResetError, OSError, AttributeError):
+                    pass
         out_task = asyncio.create_task(_drain(proc.stdout, out_cap))
         err_task = asyncio.create_task(_drain(proc.stderr, out_cap))
         killed = orphans = False
-        if await _wait_exit(proc, ttl):                        # 主进程结束（或超时）
+        if await _wait_exit(proc, ttl, job):                   # 主进程结束（或超时）
             killed = True
         else:
             _done, pending = await asyncio.wait({out_task, err_task}, timeout=_GRACE)
             orphans = bool(pending)                             # 留了后台进程占着输出管道
+        peak = job.peak_mb() if (job is not None and job.ok and not killed) else None
         if killed or orphans:
             await _kill_tree(proc, job)
         (out, dropped_out), (err, dropped_err) = await _collect(out_task, err_task)
@@ -459,9 +563,9 @@ async def run(argv: list[str], ws: str, ttl: float = TTL, out_cap: int = OUT_CAP
                 "stderr": err.decode("utf-8", "replace"),
                 "dropped": dropped_out + dropped_err, "elapsed_ms": int((time.time() - t0) * 1000),
                 "level": info["level"],
-                "limits": LIMITS if limited else None,
-                "limits_error": None if limited else (job.error or "资源限额未生效")}
+                "limits": lim if limited else None,
+                "limits_error": None if limited else (job.error or "资源限额未生效"),
+                "peak_mb": peak}
     finally:
         if job is not None:
             job.close()                # KILL_ON_JOB_CLOSE：仍在 Job 里的残余进程随之终止
-        _slots.release()

@@ -9,8 +9,12 @@
 llama-server 拖死 10 分钟）；读超时 180s——30B 档 CPU 预填长引用时首字会慢，
 60s 会误杀（压测 P0-2 同源）。
 """
+import asyncio
 import json
 import re
+import ssl
+import time
+from collections import OrderedDict
 from collections.abc import AsyncGenerator
 
 import httpx
@@ -19,6 +23,292 @@ from . import config as cfg
 
 DEFAULT_MAX_TOKENS = 4096
 _TIMEOUT = httpx.Timeout(180, connect=8)
+_ssl_ctx: ssl.SSLContext | None = None
+
+
+def _build_ssl_ctx() -> ssl.SSLContext:
+    # 与 httpx 默认 verify=True 同源（httpx._config.create_ssl_context）：certifi 整包
+    import certifi
+    return ssl.create_default_context(cafile=certifi.where())
+
+
+async def _verify_ctx() -> ssl.SSLContext:
+    """全模块共享的 TLS 校验上下文，AsyncClient(verify=...) 传入。
+
+    D141：httpx 默认 verify=True 会在每次 AsyncClient() 构造时重新解析 certifi 整包 PEM，
+    这台 Windows 上实测 0.4–1.3 s 且同步占住事件循环——此前每次模型调用都新建 client，
+    对话 meta 帧后整个服务卡 ~1.2 s（healthz / cancel 全要排队）。上下文只建一次；
+    首次也放线程池建，不卡循环。并发首调用各建一次、后者覆盖前者，无碍。"""
+    global _ssl_ctx
+    if _ssl_ctx is None:
+        _ssl_ctx = await asyncio.to_thread(_build_ssl_ctx)
+    return _ssl_ctx
+
+# ---------- D137 引擎调用观测：平台侧的在途 / 排队计数与逐次调用计时 ----------
+# 为什么在 llm_client 记：它是全平台模型调用的唯一出口（对话 / 智能体 / 定时任务 / 标书都走这里），
+# 单槽引擎（30B -np 1）前排队的不只是对话——只数对话流会低估排队深度。
+_engines: dict[str, dict] = {}       # base → {"active": 已发出未结束的调用数, "waiting": 其中还没拿到首字节的}
+_calls = {"active": 0, "waiting": 0}
+_slots_n: dict[str, tuple[float, int]] = {}     # 本地引擎槽数（按地址缓存，引擎重启才会变）
+RETRY_FAST = True                    # 快速失败类错误（连不上 / 对端断开 / 5xx）同一端点先重试一次
+_RETRY_PAUSE = 0.5
+_SLOTS_TTL = 3600.0
+
+
+def _track_begin(base: str) -> dict:
+    st = _engines.setdefault(base, {"active": 0, "waiting": 0})
+    st["active"] += 1
+    st["waiting"] += 1
+    _calls["active"] += 1
+    _calls["waiting"] += 1
+    return {"base": base, "t0": time.monotonic(), "byte": None, "first": None}
+
+
+def _track_byte(tr: dict) -> None:
+    if tr["byte"] is None:
+        tr["byte"] = time.monotonic()
+        _engines[tr["base"]]["waiting"] -= 1
+        _calls["waiting"] -= 1
+
+
+def _track_end(tr: dict) -> None:
+    st = _engines.get(tr["base"])
+    if st is None:
+        return
+    st["active"] = max(0, st["active"] - 1)
+    _calls["active"] = max(0, _calls["active"] - 1)
+    if tr["byte"] is None:
+        st["waiting"] = max(0, st["waiting"] - 1)
+        _calls["waiting"] = max(0, _calls["waiting"] - 1)
+    if not st["active"] and not st["waiting"]:
+        _engines.pop(tr["base"], None)
+
+
+def _note_call(tr: dict, stats: dict, name: str, attempt: int) -> None:
+    """一次端点调用结束：把这次调用的计时记进 stats['calls']（调用方汇总进轮次记录）。
+    queue_ms＝调用发出到引擎回第一个字节，再减去引擎自报的预填耗时；引擎不报 timings 就记 None。"""
+    ttfb = int((tr["byte"] - tr["t0"]) * 1000) if tr["byte"] else None
+    pre = (stats.get("timings") or {}).get("prompt_ms")
+    pre = int(pre) if isinstance(pre, (int, float)) else None
+    stats.setdefault("calls", []).append({
+        "model": name, "attempt": attempt, "ttfb_ms": ttfb, "prefill_ms": pre,
+        "queue_ms": max(0, ttfb - pre) if ttfb is not None and pre is not None else None,
+        "first_tok_ms": int((tr["first"] - tr["t0"]) * 1000) if tr["first"] else None,
+    })
+
+
+def _note_frame(js: dict, stats: dict) -> None:
+    """端点在末帧里给的计时 / 结束原因记进 stats：llama.cpp 的 usage 帧带 timings
+    （prompt_ms / predicted_ms / prompt_n / predicted_n）；finish_reason=length 表示被输出上限截断。"""
+    if isinstance(js.get("timings"), dict):
+        stats["timings"] = js["timings"]
+        # 多轮（工具轮 / 收尾轮）各自一帧：生成耗时与生成 token 数按轮累加，预填取最后一轮的整段提示词
+        if isinstance(js["timings"].get("predicted_ms"), (int, float)):
+            stats["decode_ms"] = stats.get("decode_ms", 0) + int(js["timings"]["predicted_ms"])
+            stats["decoded_n"] = stats.get("decoded_n", 0) + int(js["timings"].get("predicted_n") or 0)
+    for ch in js.get("choices") or []:
+        if isinstance(ch, dict) and ch.get("finish_reason"):
+            stats["finish_reason"] = ch["finish_reason"]
+
+
+def _fast_transient(e: Exception) -> bool:
+    """值得在同一端点立刻重试一次的失败：连不上、对端断开、5xx / 429 / 408。读超时不算——
+    那多半是「引擎忙」，同一端点再等一遍只是把等待时间翻倍（该走备用候选或如实报忙）。"""
+    if isinstance(e, (httpx.ConnectError, httpx.ConnectTimeout, httpx.RemoteProtocolError)):
+        return True
+    return isinstance(e, httpx.HTTPStatusError) and (
+        e.response.status_code >= 500 or e.response.status_code in (408, 429))
+
+
+def _note_errors(e: Exception, errs: list) -> None:
+    """最终抛出的异常带上「这一轮逐个候选的失败」：调用方据此判断原因——例如首选端点因
+    「上下文超限」400 后切到备用，备用端点又连不上，最后抛出的是连接错误，但真正的原因是内容太长。"""
+    try:
+        e.errors = errs  # type: ignore[attr-defined]
+    except Exception:
+        pass
+
+
+def _why(e: Exception) -> str:
+    if isinstance(e, httpx.HTTPStatusError):
+        return f"HTTP {e.response.status_code}"
+    return "响应超时" if isinstance(e, httpx.TimeoutException) else "连接中断"
+
+
+def engine_load() -> dict:
+    """全平台模型调用的在途数 / 等待首字节数，按端点分列（排队深度看 waiting）。"""
+    return {"active": _calls["active"], "waiting": _calls["waiting"],
+            "engines": {b: dict(v) for b, v in _engines.items()}}
+
+
+def waiting_for(base: str) -> int:
+    """这个端点前有几个调用还没拿到首字节（含预填中的）。"""
+    st = _engines.get(base or "")
+    return st["waiting"] if st else 0
+
+
+async def queued(base: str) -> int:
+    """这个端点真正在排队的调用数：在途调用数减去并发槽数——引擎一次最多同时处理槽数那么多个，
+    多出来的在引擎里排队（预填中的占着槽，不算排队）。拿不到槽数的本地引擎按单槽算；
+    外联端点没有「我们这边排队」一说，恒为 0；没人在用返回 0。"""
+    if not base or not cfg._base_is_local(base):
+        return 0
+    st = _engines.get(base)
+    if not st or st["active"] <= 0:
+        return 0
+    return max(0, st["active"] - (await slots_of(base) or 1))
+
+
+async def _slots_info(base: str) -> list[dict] | None:
+    """本地 llama.cpp 引擎 /slots 的条目（id / id_task / is_processing / n_prompt_tokens …）；外联或拿不到返回 None。
+    b12283 实测：/slots 不暴露提示词、流末帧也不带槽号，空闲槽的 processed / cache 计数清零，只剩
+    n_prompt_tokens（KV 长度）和 id_task——自动选槽后只能靠这两项把槽认回来（见 _adopt_slot）。"""
+    if not base or not cfg._base_is_local(base):
+        return None
+    try:
+        async with httpx.AsyncClient(timeout=3.0, verify=await _verify_ctx()) as cli:
+            root = base.rstrip("/")
+            r = await cli.get((root[:-3] if root.endswith("/v1") else root) + "/slots")
+            if r.status_code == 200 and isinstance(r.json(), list):
+                return r.json()
+    except Exception:
+        pass
+    return None
+
+
+async def slots_of(base: str) -> int:
+    """本地 llama.cpp 引擎的并发槽数（/slots 条数）；外联或拿不到返回 0。结果按地址缓存。"""
+    if not base or not cfg._base_is_local(base):
+        return 0
+    hit = _slots_n.get(base)
+    now = time.monotonic()
+    if hit and now - hit[0] < _SLOTS_TTL:
+        return hit[1]
+    val = len(await _slots_info(base) or [])
+    _slots_n[base] = (now, val)
+    return val
+
+
+# ---------- D145 会话粘槽（C2）：conv_id → (引擎地址, 槽号) 的进程内 LRU 映射 ----------
+# 背景：llama.cpp 按提示词公共前缀自动选槽。系统前缀（含工具表）约 3090 token、所有请求完全相同，
+# 所以任何请求对「住过会话」的槽相似度都是 3090、对空槽是 0——没前缀的小调用（蒸馏 / 技能提炼 /
+# 查询改写 / 追问建议 / 别的会话）必然被派到会话槽上，把原来的 KV 顶掉：会话下一轮要么整段冷预填，
+# 要么被挤到别的槽。引擎不回槽号、/slots 也不给提示词，自动选完只能靠 KV 长度事后认领（_adopt_slot），
+# 而认领是「谁后到归谁」——别的会话首轮被自动派到本会话的槽，就把本会话顶掉了。做法：
+# - 会话首轮钉「没被认领、空闲、KV 最长（≥ _FIRST_WARM_KV）」的槽并立即认领（冷槽从头预填 3451 token
+#   要 66 s，暖槽只差几百 token；引擎自动选也是派到最暖的槽，区别只在它不管那槽是不是别人的会话），
+#   续轮带 id_slot 钉回自己的槽（槽忙就在引擎里排队等它空出：b12283 实测等 20 s 不报错）；
+# - 没有可钉的暖无主槽（全冷 / 全被认领）→ 首轮仍交给引擎自动选，流结束后按该槽的 KV 长度到 /slots 认领；
+# - 无会话的小调用固定走没人认领的槽（优先空闲），不再碰会话槽；
+# - 映射只在进程内、引擎重启或端点出错即撤掉（unpin_slot），下一轮重新认领；越界 id_slot 引擎按自动处理。
+_CONV_SLOTS: OrderedDict[int, tuple[str, int]] = OrderedDict()  # conv_id → (base, id_slot)，末尾＝最近使用
+_CONV_SLOTS_MAX = 1024
+_UTILITY_MIN_SLOTS = 4      # 引擎槽数达到这个数才给小调用挑无主槽；单槽 / 双槽 / 三槽引擎交给自动选
+_FIRST_WARM_KV = 2000       # 首轮钉槽的「暖」门槛：KV 没到这个数的槽（冷槽 / 短提示词留下的）不钉，交给引擎自动选
+
+
+async def pin_slot(conv_id: int | None, base: str, *, utility: bool = False) -> int:
+    """这次请求该钉哪个槽（-1 ＝ 交给引擎自动选）。
+    utility＝无会话的小调用：挑没被会话认领的槽里最靠后的那个（它忙就在引擎里排队——小调用之间自己串行，
+    也别去冷槽从头预填 3000 token 的系统前缀）；全被认领就自动选。
+    会话：已认领且仍是同一引擎、槽号仍在范围内 → 钉回自己的槽；换了引擎 → -1（旧映射留着，切回来还能用）；
+    首轮 / 槽号越界作废后 → 钉「没被认领、空闲、KV 最长且 ≥ _FIRST_WARM_KV」的槽并立即认领，没有这样的槽
+    （全冷 / 全被认领 / /slots 拿不到）→ -1，流正常结束后由 _adopt_slot 兜底认领。单槽 / 外联引擎恒为 -1。"""
+    n = await slots_of(base)
+    if n <= 1:
+        return -1
+    if utility:
+        if n < _UTILITY_MIN_SLOTS:
+            return -1
+        taken = {s for b, s in _CONV_SLOTS.values() if b == base}
+        free = [s["id"] for s in await _slots_info(base) or []
+                if isinstance(s, dict) and isinstance(s.get("id"), int) and s["id"] not in taken]
+        return max(free) if free else -1
+    if not conv_id:
+        return -1
+    hit = _CONV_SLOTS.get(conv_id)
+    if hit:
+        if hit[0] != base:
+            return -1                         # 换了引擎的旧映射留着：会话切回来还能用
+        if hit[1] < n:
+            _CONV_SLOTS.move_to_end(conv_id)
+            return hit[1]
+        _CONV_SLOTS.pop(conv_id, None)       # 同一引擎但槽号越界（重启后槽数变少）：旧映射作废，下面重新挑
+    taken = {s for b, s in _CONV_SLOTS.values() if b == base}
+    cands = [s for s in await _slots_info(base) or []
+             if isinstance(s, dict) and isinstance(s.get("id"), int) and s["id"] < n
+             and s["id"] not in taken and not s.get("is_processing")      # 正忙的槽不钉：钉了就得在它后面排队
+             and isinstance(s.get("n_prompt_tokens"), int) and s["n_prompt_tokens"] >= _FIRST_WARM_KV]
+    if not cands:
+        return -1
+    slot = max(cands, key=lambda s: s["n_prompt_tokens"])["id"]
+    _CONV_SLOTS[conv_id] = (base, slot)
+    _CONV_SLOTS.move_to_end(conv_id)
+    while len(_CONV_SLOTS) > _CONV_SLOTS_MAX:
+        _CONV_SLOTS.popitem(last=False)
+    return slot
+
+
+async def _adopt_slot(conv_id: int, base: str, tm: dict) -> None:
+    """首轮自动选槽事后认领：tm＝本次调用流末帧的 timings。b12283 实测流一结束槽就回到空闲、
+    n_prompt_tokens_processed / n_prompt_tokens_cache 清零，只剩 n_prompt_tokens＝该槽此刻的 KV 长度
+    （＝cache_n + prompt_n + predicted_n − 1，三个请求验证过）和 id_task（全局递增的任务号）。
+    就按这个长度到 /slots 里找槽，几个槽同长度（提示词完全一样的会话）取 id_task 最大的那个。
+    对不上（紧接着又有请求复用了该槽、引擎重启、字段缺失）就放弃，下一轮仍是自动选、再认。
+    别的会话已认领该槽（被引擎派去顶了它的 KV）则改记给本会话。"""
+    n = await slots_of(base)
+    if n <= 1:
+        return
+    try:
+        expect = int(tm["cache_n"]) + int(tm["prompt_n"]) + int(tm["predicted_n"]) - 1
+    except (KeyError, TypeError, ValueError):
+        return
+    cands = [s for s in await _slots_info(base) or []
+             if isinstance(s, dict) and isinstance(s.get("id"), int) and s["id"] < n
+             and not s.get("is_processing")            # 正在服务的槽：n_prompt_tokens 是新请求的提示词长度，不算
+             and isinstance(s.get("n_prompt_tokens"), int) and abs(s["n_prompt_tokens"] - expect) <= 1]
+    if not cands:
+        return
+    slot = max(cands, key=lambda s: s.get("id_task") or 0)["id"]
+    for cid, (b, s) in list(_CONV_SLOTS.items()):
+        if b == base and s == slot and cid != conv_id:
+            del _CONV_SLOTS[cid]
+    _CONV_SLOTS[conv_id] = (base, slot)
+    _CONV_SLOTS.move_to_end(conv_id)
+    while len(_CONV_SLOTS) > _CONV_SLOTS_MAX:
+        _CONV_SLOTS.popitem(last=False)
+
+
+def unpin_slot(conv_id: int | None, base: str) -> None:
+    """端点出错（引擎重启 / 状态码错 / 超时）时撤掉这个会话在本引擎上的映射：缓存已不可信，下一轮重新认领。"""
+    if conv_id and _CONV_SLOTS.get(conv_id, ("",))[0] == base:
+        _CONV_SLOTS.pop(conv_id, None)
+        _slots_n.pop(base, None)
+
+
+async def busy(base: str) -> bool:
+    """这个端点此刻还能不能塞进一个低优先级调用（追问建议）：有人在引擎里排队、或槽位已占满就叫忙。
+    单槽引擎只要有一个人在用就叫忙——多排一个，后面来的人都要多等它一个；多槽引擎上一个人在用不算忙。"""
+    if not base or not cfg._base_is_local(base):
+        return False                       # 外联端点不限并发：别人在用不影响
+    st = _engines.get(base)
+    if not st or st["active"] <= 0:
+        return False
+    if await queued(base):
+        return True
+    n = await slots_of(base)
+    return st["active"] >= (n or 1)
+
+
+async def wait_idle(base: str, timeout: float) -> bool:
+    """等这个端点空下来（最多 timeout 秒）；空了返回 True。"""
+    end = time.monotonic() + timeout
+    while await busy(base):
+        if time.monotonic() >= end:
+            return False
+        await asyncio.sleep(0.5)
+    return True
+
 
 # D124 过度思考防线②：llama.cpp 本地思考模型（Qwen3-Thinking 类）会把
 # <think>…</think> 混进 content（D105 实锤：思考 4000+ 字、简单题 8 分钟）。
@@ -81,12 +371,17 @@ def chain_for(username: str = "", model: str = "") -> tuple[list[tuple], str, bo
 
 def _payload(name: str, entry: dict, messages: list, *, base: str = "", stream: bool,
              temperature: float, think: bool, max_tokens: int | None,
-             tools: list | None = None) -> dict:
+             tools: list | None = None, id_slot: int = -1) -> dict:
     body = {"model": name, "stream": stream, "temperature": temperature,
             # 推理模型思考段：GLM 等需要显式关；llama.cpp 忽略未知字段，安全
             "thinking": {"type": "enabled" if think else "disabled"},
             "max_tokens": int(max_tokens or entry.get("max_tokens") or DEFAULT_MAX_TOKENS),
             "messages": messages}
+    if id_slot >= 0:
+        # D145 会话粘槽：钉到平台分配的槽并显式复用该槽的前缀缓存（llama.cpp 两个字段都认，b12283 实测；
+        # 只有本地 llama.cpp 引擎会分配到槽号，外联端点恒为 -1 不带）
+        body["id_slot"] = id_slot
+        body["cache_prompt"] = True
     if not think and base and cfg._base_is_local(base):
         # D124 过度思考防线①（预防）：think=False 的本地调用带 Qwen3 模板原生开关——
         # "thinking" 字段是 GLM 方言，llama.cpp 不认（本地恒不生效）；思考型变体
@@ -108,41 +403,71 @@ def _payload(name: str, entry: dict, messages: list, *, base: str = "", stream: 
 
 async def stream_chat(messages: list, chain: list[tuple], *, temperature: float = 0.2,
                       think: bool = True, stats: dict | None = None,
-                      tools: list | None = None) -> AsyncGenerator[tuple, None]:
+                      tools: list | None = None,
+                      max_tokens: int | None = None,
+                      conv_id: int | None = None, utility: bool = False) -> AsyncGenerator[tuple, None]:
     """流式对话：逐段 yield ('delta', text) / ('think', text)。
 
     stats（可选 dict）回填 {'model': 实际服务模型, 'usage': 端点回执}；
     连接失败在未出内容且还有候选时自动降级，否则抛出由调用方兜底。
     tools（可选 OpenAI 工具表）：模型决定调用时，流末尾额外 yield
     ('tool', [{id, name, arguments}])——片段按 index 归并，arguments 拼接。
+    max_tokens（可选）：输出上限，不给用注册表里的（D137：本地小窗口引擎由调用方按剩余空间收紧）。
+    D137 另回填：'calls'（每次端点调用的计时）、'timings'（引擎自报的预填 / 生成耗时）、
+    'finish_reason'（length＝被输出上限截断）。
+    conv_id（可选，D145）：会话请求续轮钉回自己认领的槽（首轮仍自动选、流结束后认领，见 pin_slot /
+    _adopt_slot）；utility＝无会话的小调用，走没被会话认领的槽、不碰会话槽。两者都不给＝交给引擎自动选槽。
     """
     stats = stats if stats is not None else {}
     got = False
-    for i, (name, base, key, entry) in enumerate(chain):
+    plan = [(c, 1) for c in chain]           # (候选, 这个候选的第几次尝试)
+    retried: set[str] = set()
+    errs: list[Exception] = []     # 这一轮逐个候选的失败（随最终异常带给调用方判原因，见 _note_errors）
+    pos = 0                        # D147：定义在循环外——此前每次尝试都重置，最后只剩末次失败
+    while pos < len(plan):
+        (name, base, key, entry), attempt = plan[pos]
+        pos += 1
+        last = pos == len(plan)
         headers = {"Authorization": f"Bearer {key}"} if key else {}
         _tc: dict[int, dict] = {}      # 工具调用片段归并（index → id/name/arguments）
+        _tm: dict = {}                 # 本候选流末帧的 timings（D145 认领用；不从 stats 取，避免拿到上一轮的）
+        # D147：先钉槽再登记在途。pin_slot 里的 await 不在 try/finally 保护内，取消（客户端断开 /
+        # 上层超时）恰好落在查 /slots 上时 _track_end 不会执行——登记在它之前，计数永久 +1，
+        # 单槽引擎累计到排队上限后对新请求恒 429
+        _pin = await pin_slot(conv_id, base, utility=utility)
+        _tr = _track_begin(base)
         try:
-            async with httpx.AsyncClient(timeout=_TIMEOUT) as cli:
+            async with httpx.AsyncClient(timeout=_TIMEOUT, verify=await _verify_ctx()) as cli:
                 async with cli.stream("POST", f"{base}/chat/completions",
                                       headers=headers,
-                    json=_payload(name, entry, messages, base=base,
+                                      json=_payload(name, entry, messages, base=base,
                                                   stream=True,
                                                   temperature=temperature, think=think,
-                                                  max_tokens=None, tools=tools)) as resp:
+                                                  max_tokens=max_tokens, tools=tools,
+                                                  id_slot=_pin)) as resp:
                     # D75：状态码先判——非 2xx（401 密钥失效/404 模型名错/5xx）时流里
                     # 读不到 data 行，此前会“成功但零内容”且不降级（complete 有
                     # raise_for_status，流式漏了；D69「连通≠可用」的流式盲区）
                     if resp.status_code != 200:
-                        raise httpx.HTTPStatusError(
+                        _err = httpx.HTTPStatusError(
                             f"HTTP {resp.status_code}", request=resp.request,
                             response=resp)
+                        try:               # 带上端点回的错误正文开头：调用方据此区分「上下文超限」等原因
+                            _err.hint = (await resp.aread()).decode("utf-8", "replace")[:200]  # type: ignore[attr-defined]
+                        except Exception:
+                            _err.hint = ""  # type: ignore[attr-defined]
+                        raise _err from None
                     async for line in resp.aiter_lines():
+                        _track_byte(_tr)
                         if not line.startswith("data: ") or line[6:] == "[DONE]":
                             continue
                         try:
                             js = json.loads(line[6:])
                         except json.JSONDecodeError:
                             continue
+                        _note_frame(js, stats)
+                        if isinstance(js.get("timings"), dict):
+                            _tm = js["timings"]
                         ch = (js.get("choices") or [])
                         if not ch:                       # 末尾 usage 帧（空 choices）
                             if isinstance(js.get("usage"), dict):
@@ -152,11 +477,15 @@ async def stream_chat(messages: list, chain: list[tuple], *, temperature: float 
                         if delta.get("content"):
                             got = True
                             stats["model"] = name
+                            if _tr["first"] is None:
+                                _tr["first"] = time.monotonic()
                             yield ("delta", delta["content"])
                         elif delta.get("reasoning_content") or delta.get("reasoning"):
                             # 推理模型思考段：透传给前端做「思考中」动效，不并入答案
                             got = True
                             stats["model"] = name
+                            if _tr["first"] is None:
+                                _tr["first"] = time.monotonic()
                             yield ("think", delta.get("reasoning_content")
                                    or delta.get("reasoning"))
                         for tc in delta.get("tool_calls") or []:
@@ -175,23 +504,41 @@ async def stream_chat(messages: list, chain: list[tuple], *, temperature: float 
                         yield ("tool", [{"id": t["id"] or f"call_{ix}",
                                          "name": t["name"], "arguments": t["arguments"]}
                                         for ix, t in sorted(_tc.items())])
-                return
+            if conv_id and _pin < 0 and not utility:
+                await _adopt_slot(conv_id, base, _tm)     # D145：自动选槽的首轮流正常结束 → 认领该槽
+            return
         except (httpx.ConnectError, httpx.TimeoutException, httpx.HTTPStatusError,
                 httpx.RemoteProtocolError) as e:
-            if got or i == len(chain) - 1:
-                raise                          # 已出内容/已是最后一个：交上层兜底
+            errs.append(e)
+            if not got:
+                unpin_slot(conv_id, base)       # D145：没出字就失败，这个槽的缓存不可信，下一轮重新分配
+            if got:
+                _note_errors(e, errs)
+                raise                          # 已出内容：交上层兜底
+            # D137：快速失败类（连不上 / 对端断开 / 5xx）同一端点先重试一次——引擎重启的那几百毫秒、
+            # 上游瞬断不该让整轮对话报错。读超时不重试：那是「忙」，再等一遍只是把等待翻倍
+            if RETRY_FAST and _fast_transient(e) and name not in retried:
+                retried.add(name)
+                plan.insert(pos, ((name, base, key, entry), 2))     # 紧接着重试，排在换备用候选之前
+                await asyncio.sleep(_RETRY_PAUSE)
+                continue
+            if last:
+                _note_errors(e, errs)
+                raise                          # 已是最后一个：交上层兜底
             # 降级提示：作为独立事件透传，不计入回答正文（与旧实现口径一致）。
             # D75：HTTPStatusError 一并降级——密钥失效/模型名错该换下一个候选，
             # 而不是静默空回答（状态检查在出内容之前，got 必为 False）
             # 生产补充：首个字节前的读超时（远端模型经隧道排队时常见）与连接中断同样降级
-            why = (f"HTTP {e.response.status_code}" if isinstance(e, httpx.HTTPStatusError)
-                   else "响应超时" if isinstance(e, httpx.TimeoutException) else "连接中断")
-            yield ("switch", f"[端点 {name} {why}，自动切换备用模型]")
+            yield ("switch", f"[端点 {name} {_why(e)}，自动切换备用模型]")
+        finally:
+            _track_end(_tr)
+            _note_call(_tr, stats, name, attempt)
 
 
 async def complete(messages: list, chain: list[tuple], *, temperature: float = 0.2,
-                    think: bool = False, max_tokens: int | None = None,
-                    stats: dict | None = None, tools: list | None = None) -> str:
+                      think: bool = False, max_tokens: int | None = None,
+                      stats: dict | None = None, tools: list | None = None,
+                      conv_id: int | None = None, utility: bool = False) -> str:
     """一次调用返回回答全文（逐链尝试；连接失败降级，全败抛异常）。
     底层按流式接收（D133）：非流式一次请求要等整篇生成完才返回，慢引擎上的长文稿必超
     180 秒读超时——标书草案每章约 3000 字，CPU 推理 8–15 字/秒时需要 200–350 秒（隔离实例
@@ -199,32 +546,53 @@ async def complete(messages: list, chain: list[tuple], *, temperature: float = 0
     都不断；对调用方仍是「一次调用、拿全文」，参数与返回值不变，usage 照常回填。
     tools（可选）：与主对话同一工具表——只为让渲染出的提示词前缀逐 token 一致以
     命中推理端提示词缓存（D128 追问建议续写请求）；模型若转而调用工具，content
-    为空由调用方兜底。"""
+    为空由调用方兜底。
+    D137：快速失败类错误（连不上 / 对端断开 / 5xx）同一端点先重试一次；读超时直接换下一候选。
+    conv_id / utility（可选，D145）：与 stream_chat 同义——会话钉回自己的槽；无会话的小调用走工具槽。"""
     stats = stats if stats is not None else {}
     last_err: Exception | None = None
-    for i, (name, base, key, entry) in enumerate(chain):
+    plan = [(c, 1) for c in chain]
+    retried: set[str] = set()
+    errs: list[Exception] = []     # D147：逐个候选的失败（循环外，见 stream_chat）
+    pos = 0
+    while pos < len(plan):
+        (name, base, key, entry), attempt = plan[pos]
+        pos += 1
         headers = {"Authorization": f"Bearer {key}"} if key else {}
         parts: list[str] = []
         reasoning = 0
+        _tm: dict = {}             # 本候选流末帧的 timings（D145 认领用）
+        _pin = await pin_slot(conv_id, base, utility=utility)   # D147：先钉槽再登记（同 stream_chat）
+        _tr = _track_begin(base)
         try:
-            async with httpx.AsyncClient(timeout=_TIMEOUT) as cli:
+            async with httpx.AsyncClient(timeout=_TIMEOUT, verify=await _verify_ctx()) as cli:
                 async with cli.stream("POST", f"{base}/chat/completions", headers=headers,
                                       json=_payload(name, entry, messages, base=base,
                                                     stream=True,
                                                     temperature=temperature, think=think,
-                                                    max_tokens=max_tokens, tools=tools)) as resp:
+                                                    max_tokens=max_tokens, tools=tools,
+                                                    id_slot=_pin)) as resp:
                     # D75：状态码先判——非 2xx 时流里读不到数据行（与 stream_chat 同口径）
                     if resp.status_code != 200:
-                        raise httpx.HTTPStatusError(
+                        _err = httpx.HTTPStatusError(
                             f"HTTP {resp.status_code}", request=resp.request,
                             response=resp)
+                        try:               # 带上端点回的错误正文开头：调用方据此区分「上下文超限」等原因
+                            _err.hint = (await resp.aread()).decode("utf-8", "replace")[:200]  # type: ignore[attr-defined]
+                        except Exception:
+                            _err.hint = ""  # type: ignore[attr-defined]
+                        raise _err from None
                     async for line in resp.aiter_lines():
+                        _track_byte(_tr)
                         if not line.startswith("data: ") or line[6:] == "[DONE]":
                             continue
                         try:
                             js = json.loads(line[6:])
                         except json.JSONDecodeError:
                             continue
+                        _note_frame(js, stats)
+                        if isinstance(js.get("timings"), dict):
+                            _tm = js["timings"]
                         if isinstance(js.get("usage"), dict):      # 末尾 usage 帧（stream_options）
                             stats["usage"] = js["usage"]
                         for ch in js.get("choices") or []:
@@ -241,6 +609,8 @@ async def complete(messages: list, chain: list[tuple], *, temperature: float = 0
             clean, think_chars = strip_think("".join(parts))
             if think_chars or reasoning:
                 stats["think_chars"] = think_chars or reasoning
+            if conv_id and _pin < 0 and not utility:
+                await _adopt_slot(conv_id, base, _tm)     # D145：自动选槽的流正常结束 → 认领该槽
             return clean
         except (httpx.ConnectError, httpx.TimeoutException, httpx.HTTPStatusError,
                 httpx.RemoteProtocolError) as e:
@@ -250,7 +620,18 @@ async def complete(messages: list, chain: list[tuple], *, temperature: float = 0
             # 早已如此，非流式此前直接抛出，起草/蒸馏/定时任务/科研/标书这些结构化
             # 管线遇首选端点故障即整任务失败
             last_err = e
+            errs.append(e)                     # D147：此前从未追加——complete 路径的 e.errors 恒为空
+            unpin_slot(conv_id, base)           # D145：没出字就失败，这个槽的缓存不可信，下一轮重新分配
+            if RETRY_FAST and _fast_transient(e) and name not in retried:
+                retried.add(name)
+                plan.insert(pos, ((name, base, key, entry), 2))     # 紧接着重试，排在换备用候选之前
+                await asyncio.sleep(_RETRY_PAUSE)
             continue
+        finally:
+            _track_end(_tr)
+            _note_call(_tr, stats, name, attempt)
+    if last_err is not None:
+        _note_errors(last_err, errs)
     raise last_err or RuntimeError("没有可用的模型端点")
 
 
@@ -282,7 +663,8 @@ async def gen_image(model: str, prompt: str, username: str = "",
     for name, base, key, entry in chain:
         headers = {"Authorization": f"Bearer {key}"} if key else {}
         try:
-            async with httpx.AsyncClient(timeout=httpx.Timeout(timeout, connect=8)) as cli:
+            async with httpx.AsyncClient(timeout=httpx.Timeout(timeout, connect=8),
+                                         verify=await _verify_ctx()) as cli:
                 r = await cli.post(f"{base}/images/generations", headers=headers,
                                    json={"model": name, "prompt": prompt[:2000],
                                          "size": size, "n": 1,
@@ -318,7 +700,8 @@ async def gen_video(model: str, prompt: str, workflow: dict, username: str = "",
     for name, base, key, entry in chain:
         headers = {"Authorization": f"Bearer {key}"} if key else {}
         try:
-            async with httpx.AsyncClient(timeout=httpx.Timeout(60, connect=8)) as cli:
+            async with httpx.AsyncClient(timeout=httpx.Timeout(60, connect=8),
+                                         verify=await _verify_ctx()) as cli:
                 r = await cli.post(f"{base}/prompt", headers=headers,
                                    json={"prompt": workflow})
                 r.raise_for_status()

@@ -11,6 +11,7 @@
 import datetime as dt
 import json
 
+from .. import lexindex
 from .registry import tool
 
 
@@ -72,7 +73,7 @@ async def kb_ingest(args: dict, ctx) -> dict:
     from ..db import Chunk, Document, async_session
     from ..routers.kb import (_visible_ids, _writable_check, embed_chunks,
                               _sync_vec)
-    from ..textproc import split_chunks
+    from ..textproc import KB_CHUNK_OVERLAP, KB_CHUNK_SIZE, split_chunks
     from ..audit import write
     from sqlalchemy import select
     from ..db import KbSpace
@@ -100,7 +101,7 @@ async def kb_ingest(args: dict, ctx) -> dict:
             lines = [ln for ln in content.splitlines() if ln.strip()]
             chunks = [", ".join(lines)] if lines else []
         else:
-            chunks = split_chunks(content)
+            chunks = split_chunks(content, KB_CHUNK_SIZE, KB_CHUNK_OVERLAP)
         embs = await embed_chunks(kb.embed_model or "", chunks)
         new_chunks = []
         for i, c in enumerate(chunks, 1):
@@ -110,6 +111,7 @@ async def kb_ingest(args: dict, ctx) -> dict:
             new_chunks.append(nc)
         await s.flush()
         await _sync_vec(s, new_chunks)
+        await lexindex.add(s, new_chunks)   # D152 词法倒排
         await write(s, ctx.user.username, "kb_upload",
                     f"doc={title}", {"kb": kb.name, "kind": kind,
                                      "chunks": len(chunks), "agent": True})
@@ -129,7 +131,7 @@ async def kb_ingest(args: dict, ctx) -> dict:
       label="文档分类建议", timeout=20)
 async def kb_classify(args: dict, ctx) -> dict:
     from ..db import Chunk, Document, async_session
-    from ..routers.kb import visible_kbs
+    from ..retrieval import visible_kbs
     from ..textproc import bm25_tokens
     from sqlalchemy import select
     kb_name = str(args.get("kb_name", "")).strip()[:64]
@@ -183,7 +185,7 @@ async def kb_classify(args: dict, ctx) -> dict:
 async def kb_health(args: dict, ctx) -> dict:
     from sqlalchemy import func, select
     from ..db import Chunk, Document, async_session
-    from ..routers.kb import visible_kbs
+    from ..retrieval import visible_kbs
     async with async_session() as s:
         kbs = await visible_kbs(s, ctx.user)
         cnt = dict((await s.execute(

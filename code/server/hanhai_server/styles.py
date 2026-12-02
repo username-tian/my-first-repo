@@ -7,7 +7,14 @@
   worker 只认值不认注册表（子进程无需同步注册表，协议面最小）；
 - 键面 v1：字体×6 / 字号×4 / 行距 / 强调色 accent / 表头底色 head_fill；
   chart_palette 为 F-A⑤⑦（PPT 原生图表 / 对话内图表）预留参数位，本轮不消费；
-- 涉密约束：水印 / 页脚留痕 / 审计不属样式范畴，任何包不可关闭（worker 中不参数化）。
+- 键面 v2（D141，用户反馈「版式一直没变」）：一/二级标题字号 sz_h1/sz_h2、文头下分隔线
+  title_rule、一级标题底色 h1_fill、PDF 字体面 pdf_face_head/pdf_face_body（sans/serif）——
+  此前四套只差字体名/字号/颜色，PDF 直出更是标题与正文同字号同字重，肉眼几乎分不出；
+- 默认版式随文档类型（auto_pick）：用户没选没点名时，按提问关键词给最贴近的包（通知→公文、
+  方案/报告→商务深蓝、技术/手册→科技蓝、清单/纪要→极简），不再千篇一律公文红头；
+- 涉密约束：水印 / 页脚留痕 / 审计不属样式范畴，任何包不可关闭。水印自 D139 起由
+  策略 Setting doc_wm（always 默认 / optional / off）+ 请求值解析（sandbox.resolve_wm），
+  经任务 extra.wm 下发，与样式包互不相干。
 字体可用性：宋体/黑体/楷体/仿宋 = Windows & WPS 标准；微软雅黑 = Windows 标准；
 Linux 交付端查看时回退 NotoSansSC（docker 镜像随包携带，渲染不受影响）。
 """
@@ -27,6 +34,8 @@ STYLE_PACKS: dict[str, dict[str, Any]] = {
             "font_title": "微软雅黑", "font_h1": "微软雅黑", "font_h2": "微软雅黑",
             "font_h3": "微软雅黑", "font_body": "微软雅黑", "font_tbl": "微软雅黑",
             "sz_title": 24, "sz_body": 12, "sz_tbl": 10, "sz_page": 10, "line_pt": 22,
+            "sz_h1": 15, "sz_h2": 13, "title_rule": "1F5AA8", "h1_fill": "DEEAF6",
+            "pdf_face_head": "sans", "pdf_face_body": "sans",
             "accent": "1F5AA8", "head_fill": "DEEAF6",
             "chart_palette": ["1F5AA8", "2E75B6", "8EAADB", "C55A11", "70AD47"],
         },
@@ -38,6 +47,8 @@ STYLE_PACKS: dict[str, dict[str, Any]] = {
             "font_title": "黑体", "font_h1": "黑体", "font_h2": "黑体", "font_h3": "黑体",
             "font_body": "宋体", "font_tbl": "宋体",
             "sz_title": 20, "sz_body": 12, "sz_tbl": 10, "sz_page": 10, "line_pt": 20,
+            "sz_h1": 14, "sz_h2": 12.5, "title_rule": "000000", "h1_fill": "",
+            "pdf_face_head": "sans", "pdf_face_body": "serif",
             "accent": "", "head_fill": "EFEFEF",
             "chart_palette": ["404040", "808080", "BFBFBF", "595959", "A6A6A6"],
         },
@@ -49,11 +60,40 @@ STYLE_PACKS: dict[str, dict[str, Any]] = {
             "font_title": "微软雅黑", "font_h1": "微软雅黑", "font_h2": "楷体",
             "font_h3": "宋体", "font_body": "宋体", "font_tbl": "宋体",
             "sz_title": 24, "sz_body": 12, "sz_tbl": 10.5, "sz_page": 10, "line_pt": 24,
+            "sz_h1": 16, "sz_h2": 13, "title_rule": "17375E", "h1_fill": "",
+            "pdf_face_head": "sans", "pdf_face_body": "serif",
             "accent": "17375E", "head_fill": "D9E2F3",
             "chart_palette": ["17375E", "2E5496", "8EAADB", "BF9000", "375623"],
         },
     },
 }
+
+# 默认版式随文档类型（D141）：按提问关键词挑最贴近的包。顺序即优先级——公文词最具体先判，
+# 「技术方案」同时命中技术/方案归科技蓝，「工作总结」归商务深蓝，「采购清单」归极简黑白。
+# 返回 "" = 默认公文包（与显式 gov-red 同参数）。
+_AUTO_RULES: tuple[tuple[str, tuple[str, ...]], ...] = (
+    ("gov-red", ("通知", "公告", "请示", "批复", "函", "决定", "通报", "命令", "议案", "纪要",
+                 "规定", "办法", "条例", "公文", "红头", "意见书")),
+    ("tech-blue", ("技术", "接口", "手册", "规范", "部署", "教程", "指引", "白皮书", "答辩", "研究",
+                   "实验", "架构", "代码", "开发", "测试", "运维", "算法", "模型", "数据说明")),
+    ("minimal-bw", ("备忘", "清单", "笔记", "要点", "日程", "流程", "步骤", "待办", "对比", "列表",
+                    "表格", "checklist")),
+    ("business-navy", ("方案", "报告", "总结", "计划", "规划", "汇报", "预算", "可行性", "立项", "述职",
+                       "复盘", "建议", "分析", "策划", "营销", "商业", "项目", "周报", "月报", "年报",
+                       "演示", "ppt")),
+)
+
+
+def auto_pick(query: str) -> str:
+    """提问关键词 → 最贴近的默认版式包 id；都不命中返回 ""（默认公文）。
+
+    只在用户既没点名样式、也没有上一份产物可继承时兜底（chat.py 样式决策最后一级）；
+    纯问答不会出稿，判成什么都不影响回答本身。"""
+    q = (query or "").lower()
+    for sid, words in _AUTO_RULES:
+        if any(w in q for w in words):
+            return sid
+    return ""
 
 
 def resolve(style_id: str = "") -> dict:

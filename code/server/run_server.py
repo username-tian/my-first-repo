@@ -1,10 +1,17 @@
 # -*- coding: utf-8 -*-
 """后端守护循环（D80 重建）：uvicorn 挂了 3 秒自动拉起，日志续写 uvicorn.out.log。
 等效于原 bash while 循环；用 python 跑是为了能被 powershell 以隐藏窗口常驻启动。
+
+D147：① 单实例——同一份代码只允许一个守护（进程级文件锁）。此前被中断的轮次会留下游离守护，
+多个守护各自拉起 uvicorn 互相抢 8000，输家每 3 秒崩一次：历史日志里 10563 次启动有 10440 次
+是这种绑定失败。② 子进程起来不到 10 秒就退（端口被别的程序占了 / 导入错误）→ 退避重试 3→60 秒，
+不再每 3 秒刷一屏。
 """
+import hashlib
 import os
 import subprocess
 import sys
+import tempfile
 import time
 
 os.chdir(os.path.dirname(os.path.abspath(__file__)))
@@ -33,12 +40,48 @@ os.environ.setdefault("HANHAI_SEED", "1")
 os.environ.setdefault("PYTHONUTF8", "1")
 os.environ.setdefault("PYTHONIOENCODING", "utf-8")
 
+# 单次 uvicorn 最长运行秒数，到点主动重启（兜底慢泄漏）；0 = 不限时。
+# 72h 长稳验收必须设 0，否则进程永远活不过 24h、长稳数据没有意义。
+MAX_UP_S = float(os.environ.get("HANHAI_DAEMON_MAX_UP_S", "86400") or 0)
+
+
+def _acquire_single_instance():
+    """拿住本代码目录的进程级文件锁（放在系统临时目录，不进仓库）；拿不到返回 None。
+    锁随进程存活、进程退出由操作系统释放——不用 PID 文件（Windows 上 PID 会被立刻复用，误判）。"""
+    tag = hashlib.sha256(os.path.abspath(__file__).encode("utf-8")).hexdigest()[:12]
+    path = os.path.join(tempfile.gettempdir(), f"hanhai_run_server_{tag}.lock")
+    f = open(path, "a+")
+    try:
+        if os.name == "nt":
+            import msvcrt
+            f.seek(0)
+            msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(f.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        f.close()
+        return None
+    return f
+
+
+_LOCK = _acquire_single_instance()      # 持有到进程结束
+if _LOCK is None:
+    print("[run_server] 已有一个 run_server 守护在运行，本进程退出（不再抢 8000）", flush=True)
+    sys.exit(0)
+
+_backoff = 3
 while True:
+    _t0 = time.monotonic()
+    _timed_out = False
     with open("uvicorn.out.log", "ab") as log:
         try:
             subprocess.run([PY, "-m", "uvicorn", "hanhai_server.main:app",
                             "--host", "0.0.0.0", "--port", "8000"],
-                           stdout=log, stderr=log, timeout=86400)
+                           stdout=log, stderr=log, timeout=MAX_UP_S or None)
         except subprocess.TimeoutExpired:
-            pass
-    time.sleep(3)
+            _timed_out = True
+    # 正常退出或跑满时限 → 3 秒拉起；起来不到 10 秒就退 → 指数退避（封顶 60 秒）
+    _ran = time.monotonic() - _t0
+    _backoff = min(_backoff * 2, 60) if (not _timed_out and _ran < 10) else 3
+    time.sleep(_backoff)

@@ -25,25 +25,36 @@ class ToolDef:
     handler: object        # async (args, ctx) -> dict
     label: str = ""        # SSE 状态行的人类可读名
     timeout: float = 30.0  # 执行熔断：防模型发起的重工具拖死对话流
+    available: object = None   # 可选的同步判定 () -> bool：False 时不进工具表、调用即回「未开放」（D151 模型脚本）
 
 
 REGISTRY: dict[str, ToolDef] = {}
 
 
-def tool(name: str, *, desc: str, params: dict, label: str = "", timeout: float = 30.0):
-    """注册一个托管工具插件（在插件模块 import 时生效）。"""
+def tool(name: str, *, desc: str, params: dict, label: str = "", timeout: float = 30.0, available=None):
+    """注册一个托管工具插件（在插件模块 import 时生效）。available 是同步的「此刻是否开放」判定（可选）。"""
     def deco(fn):
         REGISTRY[name] = ToolDef(name=name, desc=desc, params=params,
-                                 handler=fn, label=label or name, timeout=timeout)
+                                 handler=fn, label=label or name, timeout=timeout, available=available)
         return fn
     return deco
 
 
+def is_available(t: ToolDef) -> bool:
+    """工具此刻是否开放：没给判定函数的恒开放；判定函数自己出错按不开放处理。"""
+    if t.available is None:
+        return True
+    try:
+        return bool(t.available())
+    except Exception:      # noqa: BLE001
+        return False
+
+
 def openai_schemas() -> list[dict]:
-    """注册表 → OpenAI tools 表（发模型用；与执行器同源，永不失配）。"""
+    """注册表 → OpenAI tools 表（发模型用；与执行器同源，永不失配）。此刻不开放的工具不出现在表里。"""
     return [{"type": "function", "function": {
         "name": t.name, "description": t.desc, "parameters": t.params}}
-        for t in REGISTRY.values()]
+        for t in REGISTRY.values() if is_available(t)]
 
 
 async def run_tool(name: str, raw_args: str, ctx) -> dict:
@@ -52,6 +63,8 @@ async def run_tool(name: str, raw_args: str, ctx) -> dict:
     t = REGISTRY.get(name)
     if t is None:
         return {"label": name, "result": '{"error": "未知工具"}'}
+    if not is_available(t):
+        return {"label": t.label, "result": json.dumps({"error": "这个工具在本机未开放"}, ensure_ascii=False)}
     try:
         args = json.loads(raw_args or "{}")
         if not isinstance(args, dict):

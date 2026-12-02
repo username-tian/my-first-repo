@@ -225,8 +225,19 @@ async def run_code(b: RunIn, u: User = Depends(_menu_user)):
     # D129：执行走隔离执行器（环境净化 / 限额 / 杀进程树 / Linux 命名空间）。
     # 此前直接 create_subprocess_exec：整份 os.environ 下发给用户代码（含 JWT 密钥、PG 连接串），
     # 无资源限额，输出先全量读入内存再截断，超时只杀直接子进程。
+    # D150：在统一执行器 sbox 登记（「几人在用沙箱」算上代码运行；每人同时 1 个在跑），执行仍走 codesandbox。
+    from .. import sbox
     try:
-        r = await codesandbox.run(list(argv), ws)
+        async with sbox.track("codelab", u.username, label) as sj:
+            r = await codesandbox.run(list(argv), ws)
+            sj.ok = not r["killed"]
+            sj.reason = "超时强杀" if r["killed"] else ""
+            sj.elapsed_ms = r["elapsed_ms"]
+    except sbox.SandboxBusy as e:
+        async with async_session() as s:
+            await write(s, u.username, "codelab_blocked", label, {"reason": str(e)[:200]})
+            await s.commit()
+        raise HTTPException(429, str(e), headers={"Retry-After": str(e.retry_after)})
     except codesandbox.SandboxUnavailable as e:
         async with async_session() as s:
             await write(s, u.username, "codelab_blocked", label, {"reason": str(e)[:200]})

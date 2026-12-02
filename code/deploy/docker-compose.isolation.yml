@@ -1,0 +1,71 @@
+# 瀚海明微 · 代码工坊完整隔离覆盖文件（D148 / HH-01）——可选，由运维显式叠加；基础安装永远不带
+#
+# ── 先读这个：在 Docker 里让 bubblewrap 真正建起沙箱，要过的关卡不止 seccomp 一道 ──────────────
+# 按代价从低到高分档。本文件默认只开第 ① 档；② 以后每一档都是在削弱 app 容器的加固，须安全负责人
+# 书面同意后再开，开到哪一档、谁同意的，记进交付记录。一档都不开（只带基础 compose）时代码工坊保持停用
+# （fail-closed）——这是默认状态，也是安全的默认值。
+#   ① seccomp（本文件已开）
+#      Docker 默认 seccomp 配置拦着 clone / unshare / mount / umount2 / pivot_root / setns。
+#   ② /proc 遮蔽（按需开，文件末尾两行注释放开）
+#      Docker 默认把 /proc/kcore、/proc/keys、/proc/sys 等遮蔽或只读挂载。内核规定：非特权用户命名空间里
+#      要挂一份新的 procfs，现有 /proc 下面就不能再挂任何东西，否则直接拒绝。应用的沙箱命令用的正是
+#      --proc /proc（hanhai_server/codesandbox.py 的 bwrap_command），所以这一档绕不过去。
+#   ③ AppArmor（Ubuntu / Debian / SUSE 等启用了 AppArmor 的宿主机；文件末尾一行注释放开）
+#      Docker 自带的 docker-default 配置里写死了 deny mount，也没有 userns 权限：bwrap 的挂载一律被拒，
+#      Ubuntu >= 23.10 上连建用户命名空间本身都会被拒。只能 apparmor=unconfined，或由安全负责人为 app 容器
+#      写一份放行 mount 与 userns 的专用配置。
+#   ④ 宿主机开关（不是本文件能解决的，须安全负责人评估）
+#      Ubuntu >= 23.10：kernel.apparmor_restrict_unprivileged_userns=1 时，容器里的非特权用户命名空间仍可能被拒
+#      （容器内的 bwrap 不会落到宿主机为 /usr/bin/bwrap 准备的 AppArmor 配置上）。
+#   ⑤ 最后手段：cap_add: ["SYS_ADMIN"]（文件末尾，见那里的说明）
+#
+# 怎么看卡在哪一档——install.sh / update.sh 的自检会打印 bwrap 报错原文的最后一行，对照下表；也可手动执行：
+#   docker compose exec -T app sh -c 'bwrap --unshare-all --ro-bind / / --dev /dev --proc /proc --die-with-parent true'
+#   报错含 "Can't mount proc on /newroot/proc"                         → 第 ② 档（dmesg 另有 "VFS: Mount too revealing"）
+#   报错含 "Failed to make / slave"                                    → 第 ③ 档（journalctl -k 里 apparmor="DENIED"）
+#   报错含 "No permissions to creating new namespace" / "uid map"      → 第 ① 档没生效，或第 ③④ 档
+#   报错含 "bwrap: not found" / "command not found"                    → 镜像里没有 bubblewrap（旧镜像，重新构建 / 更新）
+#
+# ── 用法（在 /opt/hanhai 下执行；两份 compose 文件与 seccomp/ 目录须同在一处）────────────────
+#   docker compose -f docker-compose.yml -f docker-compose.isolation.yml up -d      # app 会被重建，短暂中断
+#   此后每条 compose 命令都要带两个 -f，否则 app 会按基础配置重建（隔离丢失，自检回到 NOT-ISOLATED）。
+#   省事做法（可选）：在 /opt/hanhai/.env 里加一行 COMPOSE_FILE=docker-compose.yml:docker-compose.isolation.yml
+#   之后 up / restart / exec / ps 自动叠加，update.sh、health.sh 也不用改。
+#
+# ── seccomp/hanhai-userns.json —— 出处与许可（JSON 放不下注释，记在这里）─────────────────────
+#   派生自 Moby 官方默认配置：https://github.com/moby/profiles/blob/main/seccomp/default.json
+#   （commit 9ee3204f0d0cfa19ca2c6a7b0fcf5a2b353954ae，2026-11-10；上游 Apache-2.0 许可，LICENSE 见同仓库）。
+#   改动只有命名空间这一处：删掉对 clone 的命名空间标志位掩码（2114060288）两条规则，把 clone / unshare /
+#   mount / umount2 / pivot_root / setns 从「有 CAP_SYS_ADMIN 才放行」挪进无条件放行清单；其余逐字节同上游。
+#   clone3 对非特权容器仍回 ENOSYS（与上游一致，glibc 自动回落到 clone）。
+#   放行的只是系统调用入口，内核的权限检查照旧：非特权进程只能在自己新建的用户命名空间里挂载 / 切根。
+#   路径由 compose 自己读取：相对路径按 compose 项目目录（/opt/hanhai）解析，文件内容被嵌进容器配置，
+#   不依赖 daemon 的工作目录。文件不在会在 up 时直接报 opening seccomp profile (...) failed。
+#   Docker 版本很旧、不认这份配置里的新调用名时：改用你那个版本的 default.json 做同样的六项改动。
+#
+# ── 验证 ────────────────────────────────────────────────────────────────────────────────
+#   docker compose exec -T app sh -c 'command -v bwrap >/dev/null && bwrap --unshare-all --ro-bind / / --dev /dev --proc /proc --die-with-parent true && echo ISOLATED || echo NOT-ISOLATED'
+#   应用自己的判定：GET /api/codelab/sandbox 的 level 应为 isolated（需登录会话；「代码工坊」页面也如实标注）
+#   彻底验证：code/tests/codelab_isolation_e2e.py（断网 / 文件系统隔离逐项断言）——交付前须在目标机跑通
+#   其它宿主机前提（仍不通时逐项核对）：
+#     sysctl user.max_user_namespaces          须 > 0（RHEL / CentOS 7 默认 0）
+#     sysctl kernel.unprivileged_userns_clone  仅 Debian 旧内核有；有则须为 1（新内核无此开关，属正常）
+services:
+  app:
+    security_opt:
+      - "no-new-privileges:true"
+      # ① seccomp：放行用户命名空间相关的六条调用（见上）
+      - "seccomp=./seccomp/hanhai-userns.json"
+      # ② /proc 遮蔽：自检报 "Can't mount proc on /newroot/proc" 时，两行一起去掉行首注释。
+      #    代价：容器内不再遮蔽 /proc/kcore、/proc/keys、/sys/firmware 等，/proc/sys 不再只读——
+      #    应用以非 root（uid 10001、无 capability）运行时其中大部分仍不可读写，但加固面确实变小
+      # - "unmask=ALL"
+      # - "systempaths=unconfined"
+      # ③ AppArmor：自检报 "Failed to make / slave"，或 journalctl -k 有 apparmor="DENIED" 时去掉行首注释。
+      #    代价：app 容器脱离 AppArmor 约束（docker-default 里的 deny mount、/proc 与 /sys 写保护一并失效）
+      # - "apparmor=unconfined"
+    # ⑤ 最后手段（①②③ 都开了仍不通、且经安全负责人书面评估）：去掉下一行的注释。建议与上面的 seccomp 行
+    #    一起用——Docker 默认配置的放行清单里没有 pivot_root（bwrap 切根要用），单靠「默认配置 + SYS_ADMIN」
+    #    不一定够。它等于明显放大 app 容器的权限（挂载、改主机名、操作 cgroup 等一整组调用全部解锁）：
+    #    只在镜像以非 root（uid 10001）运行的前提下考虑，并且上机验证通过才算数。
+    # cap_add: ["SYS_ADMIN"]

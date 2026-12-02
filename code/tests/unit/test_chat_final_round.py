@@ -132,6 +132,28 @@ def test_context_budget_follows_the_engine_slot_size():
         assert chat._is_loopback(ext) is False, ext          # 外联 / 内网其它机器：不去查，按固定预算
 
 
+def test_context_budget_for_external_models():
+    """D149：外联模型不按本地 4B 的 7000 管——按注册表 context_len 减同一余量、封顶 32000；
+    本地引擎的口径不变。提示文案不再写「本地模型单槽容量有限」，并要求模型不把容量限制转述给用户。"""
+    f = chat._ctx_budget_for
+    assert f(0, local=False, ctx_tokens=32768) == 32768 - 1192
+    assert f(0, local=False, ctx_tokens=131072) == chat._CTX_BUDGET_EXT == 32000
+    assert f(0, local=False, ctx_tokens=16000) == 16000 - 1192
+    assert f(0, local=False, ctx_tokens=0) == chat._CTX_BUDGET_TOKENS      # 窗口没填也不比本地基线小
+    assert f(32768, local=True, ctx_tokens=32768) == 24000                 # 本地大槽位照旧
+    assert "本地模型单槽" not in chat._FULL_NOTICE and "不要向用户提及" in chat._FULL_NOTICE
+    assert "本地模型单槽" not in chat._ADMIT_NOTE and "不要再调用工具" in chat._FULL_NOTICE
+
+
+def test_model_ctx_uses_registry_window_for_external_models():
+    """外联模型不查 /slots：窗口取注册表 context_len，没填按 32768；local 标 False。"""
+    async def go(entry):
+        return await chat._model_ctx([("m", "https://api.example.com/v4", "", entry)])
+    assert asyncio.run(go({})) == (chat._DEFAULT_CTX, False)
+    assert asyncio.run(go({"context_len": 200000})) == (200000, False)
+    assert asyncio.run(chat._model_ctx([])) == (chat._DEFAULT_CTX, False)
+
+
 def test_slot_ctx_lookup_is_cached_and_never_raises():
     """对本地引擎查 /slots：取各槽最大值并缓存；拿不到（非 llama.cpp、超时）返回 0，不抛。"""
     import httpx

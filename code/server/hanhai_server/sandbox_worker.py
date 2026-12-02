@@ -21,6 +21,7 @@ job_id, job_type, input_name, owner = (
     params["owner"])
 job_names = params["job_names"]
 extra = params.get("extra") or {}
+WM = bool(extra.get("wm", True))   # D139 操作人水印开关（默认带；策略由 sandbox.resolve_wm 解析）
 _today = __import__("datetime").date.today()
 safe_name = os.path.splitext(os.path.basename(input_name))[0] or "产物"
 
@@ -32,6 +33,10 @@ LINE_PT = 28                            # 正文固定行距（三号字 28 磅�
 INDENT2 = str(int(SZ_BODY * 2 * 20))    # 首行缩进 2 字符兜底值（twips）
 ACCENT = ""                             # F-A 样式包（D97）：标题/表头强调色（空=默认黑）
 HEAD_FILL = "D9D9D9"                    # F-A 样式包：表头底色
+SZ_H1 = SZ_H2 = SZ_BODY                 # F-A v2（D141）：一/二级标题字号（默认与正文同号 = 公文口径）
+TITLE_RULE = ""                         # F-A v2：文头下分隔线色（空=不画）
+H1_FILL = ""                            # F-A v2：一级标题底色（空=不铺）
+FACE_HEAD = FACE_BODY = "sans"          # F-A v2：PDF 字体面 sans=NotoSansSC / serif=NotoSerifSC
 
 _CN_H1 = re.compile(r"^[一二三四五六七八九十]{1,3}、")
 _CN_H2 = re.compile(r"^（[一二三四五六七八九十]{1,3}）")
@@ -98,18 +103,49 @@ def _shade(cell, fill):
     tcPr.append(shd)
 
 
+# 段落级 pPr 子元素 schema 顺序：pBdr 在 shd/tabs/spacing/ind/jc 之前，shd 在 tabs/spacing… 之前
+_PBDR_SUCCESSORS = ("w:shd", "w:tabs", "w:suppressAutoHyphens", "w:kinsoku", "w:wordWrap",
+                    "w:overflowPunct", "w:topLinePunct", "w:autoSpaceDE", "w:autoSpaceDN", "w:bidi",
+                    "w:adjustRightInd", "w:snapToGrid", "w:spacing", "w:ind", "w:contextualSpacing",
+                    "w:mirrorIndents", "w:suppressOverlap", "w:jc", "w:textDirection",
+                    "w:textAlignment", "w:textboxTightWrap", "w:outlineLvl", "w:divId", "w:cnfStyle",
+                    "w:rPr", "w:sectPr", "w:pPrChange")
+
+
+def _para_fill(pPr, fill):
+    """段落底色（F-A v2 一级标题铺底）：w:shd 按 schema 顺序插在 spacing/ind/jc 之前。"""
+    shd = OxmlElement("w:shd")
+    shd.set(qn("w:val"), "clear")
+    shd.set(qn("w:color"), "auto")
+    shd.set(qn("w:fill"), fill)
+    pPr.insert_element_before(shd, *_PBDR_SUCCESSORS[1:])
+
+
+def _para_bottom_rule(pPr, color):
+    """段落下边框（F-A v2 文头分隔线）：w:pBdr/w:bottom 单线 1.5 磅，距文字 6 磅。"""
+    pBdr = OxmlElement("w:pBdr")
+    b = OxmlElement("w:bottom")
+    b.set(qn("w:val"), "single")
+    b.set(qn("w:sz"), "12")
+    b.set(qn("w:space"), "6")
+    b.set(qn("w:color"), color)
+    pBdr.append(b)
+    pPr.insert_element_before(pBdr, *_PBDR_SUCCESSORS)
+
+
 def _page_footer(doc):
-    """页脚一行排：左=操作人水印（审计要求），右=页码「— N —」（PAGE 域自动更新）。
-    D70 视觉评审：水印原在正文文头上方，破坏公文文头，移入页脚与页码同排。"""
+    """页脚一行排：左=操作人水印（审计要求；D139 起 wm=False 时不附加），右=页码「— N —」
+    （PAGE 域自动更新）。D70 视觉评审：水印原在正文文头上方，破坏公文文头，移入页脚与页码同排。"""
     from docx.enum.text import WD_TAB_ALIGNMENT
     fp = doc.sections[0].footer.paragraphs[0]
     usable = doc.sections[0].page_width - doc.sections[0].left_margin - doc.sections[0].right_margin
     fp.paragraph_format.tab_stops.add_tab_stop(usable, WD_TAB_ALIGNMENT.RIGHT)
     fp.paragraph_format.line_spacing_rule = WD_LINE_SPACING.SINGLE
-    r = fp.add_run(f"水印：{owner} / {_today}（操作人水印，导出自动附加）")
-    r.font.size = Pt(8)
-    r.italic = True
-    _run_ea(r, F_TBL)
+    if WM:
+        r = fp.add_run(f"水印：{owner} / {_today}（操作人水印，导出自动附加）")
+        r.font.size = Pt(8)
+        r.italic = True
+        _run_ea(r, F_TBL)
     fp.add_run("\t")
     r = fp.add_run("— ")
     _run_ea(r, F_TBL)
@@ -254,12 +290,12 @@ def std_doc(title):
     sec.left_margin, sec.right_margin = Cm(2.8), Cm(2.6)
     _style_ea(doc.styles["Normal"], F_BODY)
     doc.styles["Normal"].font.size = Pt(SZ_BODY)
-    for name, ea, bold in (("Heading 1", F_H1, False),      # 黑体（自带笔重，不再加粗）
-                           ("Heading 2", F_H2, True),       # 楷体加粗
-                           ("Heading 3", F_H3, True)):      # 仿宋加粗
+    for name, ea, bold, sz in (("Heading 1", F_H1, False, SZ_H1),      # 黑体（自带笔重，不再加粗）
+                               ("Heading 2", F_H2, True, SZ_H2),        # 楷体加粗
+                               ("Heading 3", F_H3, True, SZ_BODY)):     # 仿宋加粗
         h = doc.styles[name]
         _style_ea(h, ea)
-        h.font.size = Pt(SZ_BODY)
+        h.font.size = Pt(sz)
         h.font.bold = bold
         h.font.color.rgb = (RGBColor.from_string(ACCENT) if ACCENT
                             else RGBColor(0, 0, 0))       # 去模板蓝；F-A 样式包强调色
@@ -267,6 +303,8 @@ def std_doc(title):
         # 一段放不下整链就整链推下页，页尾留大片空白（D70 视觉评审实锤）
         h.paragraph_format.keep_with_next = False
         h.paragraph_format.keep_together = False
+        if name == "Heading 1" and H1_FILL:                      # F-A v2：一级标题铺底色（科技蓝）
+            _para_fill(h.element.get_or_add_pPr(), H1_FILL)
     h = doc.sections[0].header.paragraphs[0]
     h.text = "瀚海明微 · 自动生成"
     h.runs[0].font.size = Pt(9)
@@ -283,6 +321,9 @@ def std_doc(title):
     pf.line_spacing_rule = WD_LINE_SPACING.EXACTLY
     pf.line_spacing = Pt(33)
     pf.space_after = Pt(16)
+    if TITLE_RULE:                                           # F-A v2：文头下分隔线（科技蓝/深蓝/黑白）
+        _para_bottom_rule(t._p.get_or_add_pPr(), TITLE_RULE)
+        pf.space_after = Pt(10)
     _page_footer(doc)
     return doc
 
@@ -352,6 +393,8 @@ def render_ppt(title, content, owner, charts=None):
     _mark = f"内部 · {owner} · {_dt.date.today().isoformat()} · 瀚海明微"
 
     def _wm(slide):
+        if not WM:                     # D139：无水印产物不加角标
+            return
         from pptx.util import Emu as _E
         box = slide.shapes.add_textbox(_E(7600000), _E(6500000), _E(4400000), _E(300000))
         p = box.text_frame.paragraphs[0]
@@ -366,11 +409,15 @@ def render_ppt(title, content, owner, charts=None):
     s0.placeholders[0].text_frame.paragraphs[0].runs[0].text = title[:40] or "瀚海明微"
     if len(s0.placeholders) > 1:
         _set_font(s0.placeholders[1].text_frame.paragraphs[0].add_run(), 16, gray=True)
-        s0.placeholders[1].text_frame.paragraphs[0].runs[0].text = _mark
+        s0.placeholders[1].text_frame.paragraphs[0].runs[0].text = _mark if WM else "瀚海明微"
     _wm(s0)
 
     # 正文切分：#/##/### 或既有中文序号正则（_CN_H1/H2/H3、_NUM）起 section
+    # 2026-11-30（D139 单测实锤）：此前当前 section 只在遇到下一个标题时才入列，而且入列的是
+    # 新建的空 section——首章节永远丢失；全篇只有一个「一、…」章节时正文全丢、渲染成
+    # 「概述（无正文内容）」。改为每个 section 建出来就入列，正文往同一个对象里追加。
     secs, cur = [], ["概述", []]
+    secs.append(cur)
     for ln in (content or "").splitlines():
         s = ln.strip()
         if not s:
@@ -381,15 +428,12 @@ def render_ppt(title, content, owner, charts=None):
             secs.append(cur)
         elif _CN_H1.match(s) or _CN_H2.match(s) or ((_NUM.match(s) or _CN_H3.match(s))
                                                      and len(s) <= 30):
-            if cur[1]:
-                cur = [s[:40], []]
-                secs.append(cur)
-            else:
-                cur[0] = s[:40]
+            cur = [s[:40], []]
+            secs.append(cur)
         else:
             cur[1].append(s.lstrip("-* ").lstrip("0123456789.、")[:80])
-    if not secs or not any(b for _, b in ([cur] if not secs else secs)):
-        secs = secs or [["概述", ["（无正文内容）"]]]
+    if not any(b for _, b in secs):
+        secs = [["概述", ["（无正文内容）"]]]
 
     for sec_title, bullets in [s for s in secs if s[1]]:
         chunks = [bullets[i:i + 7] for i in range(0, len(bullets), 7)]
@@ -418,7 +462,8 @@ def render_ppt(title, content, owner, charts=None):
 def render_pdf(title, content):
     """把（类）Markdown 文本渲染成 PDF——fpdf2 + 自托管思源黑体（SIL OFL），
     与 docx 同口径（D70 公文版式）：公文页边距/二号居中文头/三号正文/首行缩进/
-    表头灰底/页码；字体面为思源黑体单一字重（无黑体/楷体分面，层级靠字号与留白）。"""
+    表头灰底/页码；黑体面为思源黑体单一字重，样式包可指定衬线面（NotoSerifSC）与
+    标题字号 / 文头分隔线 / 一级标题底色（F-A v2，D141）。"""
     from fpdf import FPDF, FontFace
 
     class P(FPDF):
@@ -427,21 +472,23 @@ def render_pdf(title, content):
             self.set_text_color(150)
             self.cell(0, 6, "瀚海明微 · 自动生成", align="C")
             self.ln(6)
-            # 对角水印先画、正文后画：正文压在水印上，留白处可见
-            with self.rotation(45, x=self.w / 2, y=self.h / 2):
-                self.set_font_size(24)
-                self.set_text_color(226, 226, 226)
-                self.text(self.w / 2 - 70, self.h / 2 - 50, f"{owner} / {_today}")
-                self.text(self.w / 2 - 70, self.h / 2 + 30, f"{owner} / {_today}")
-            self.set_text_color(0)
+            if WM:                       # D139：对角水印只在带水印时画
+                # 对角水印先画、正文后画：正文压在水印上，留白处可见
+                with self.rotation(45, x=self.w / 2, y=self.h / 2):
+                    self.set_font_size(24)
+                    self.set_text_color(226, 226, 226)
+                    self.text(self.w / 2 - 70, self.h / 2 - 50, f"{owner} / {_today}")
+                    self.text(self.w / 2 - 70, self.h / 2 + 30, f"{owner} / {_today}")
+                self.set_text_color(0)
 
         def footer(self):
             self.set_y(-13)
             self.set_font("noto", "", 8)
             self.set_text_color(150)
-            epw = self.epw
-            self.cell(epw - 22, 5, f"水印：{owner} / {_today}（操作人水印，导出自动附加）",
-                      align="C")
+            if WM:
+                epw = self.epw
+                self.cell(epw - 22, 5, f"水印：{owner} / {_today}（操作人水印，导出自动附加）",
+                          align="C")
             self.set_font_size(10)
             self.cell(0, 5, f"— {self.page_no()} —", align="R")
 
@@ -452,15 +499,32 @@ def render_pdf(title, content):
     pdf.set_auto_page_break(True, margin=35)               # 下 3.5 cm
     pdf.add_font("noto", "", params["font"])
     pdf.add_font("noto", "B", params["font"])   # 表头强调用同字体（无独立粗体，视觉同重）
+    # F-A v2（D141）：衬线字体面（宋体/仿宋/楷体类正文）——同目录 NotoSerifSC-VF.ttf，缺文件退黑体面。
+    # D150：只在样式真的用到衬线面时才加载——这个 25MB 的可变字体解析一遍要上百 MB 提交内存，
+    # 而沙箱按「提交内存」限额；默认公文版式（黑体文头 + 黑体正文）用不上它
+    _serif = os.path.join(os.path.dirname(params["font"]), "NotoSerifSC-VF.ttf")
+    _want_serif = FACE_HEAD == "serif" or FACE_BODY == "serif"
+    _has_serif = _want_serif and os.path.isfile(_serif)
+    if _has_serif:
+        pdf.add_font("serif", "", _serif)
+        pdf.add_font("serif", "B", _serif)
+    face_h = "serif" if (FACE_HEAD == "serif" and _has_serif) else "noto"
+    face_b = "serif" if (FACE_BODY == "serif" and _has_serif) else "noto"
     pdf.add_page()
-    pdf.set_font_size(SZ_TITLE)                           # 二号文头，居中
+    pdf.set_font(face_h, "", SZ_TITLE)                      # 二号文头，居中
     if ACCENT:                                            # F-A 样式包：文头强调色
         pdf.set_text_color(*_rgb(ACCENT))
-    pdf.multi_cell(0, 11, _md(title)[:60], align="C")
+    pdf.multi_cell(pdf.epw, 11, _md(title)[:60], align="C")
     if ACCENT:
         pdf.set_text_color(0)
-    pdf.ln(6)
-    pdf.set_font_size(SZ_BODY)                            # 三号正文
+    if TITLE_RULE:                                          # F-A v2：文头下分隔线
+        pdf.ln(2)
+        pdf.set_draw_color(*_rgb(TITLE_RULE))
+        pdf.set_line_width(0.8)
+        pdf.line(pdf.l_margin, pdf.get_y(), pdf.l_margin + pdf.epw, pdf.get_y())
+        pdf.ln(6)
+    pdf.ln(4)
+    pdf.set_font(face_b, "", SZ_BODY)                       # 三号正文
     indent2 = pdf.get_string_width("重重")                 # 首行缩进 2 字符（块缩进近似）
     body_h = LINE_PT * 0.3528                              # 28 磅固定行距 → mm
     lines = content.splitlines()
@@ -487,7 +551,7 @@ def render_pdf(title, content):
                         for ci in range(ncol)]
                 _tot = sum(_raw) or 1.0
                 _widths = [pdf.epw * 0.98 * w / _tot for w in _raw]
-                pdf.set_font_size(SZ_TBL)
+                pdf.set_font(face_b, "", SZ_TBL)
                 with pdf.table(line_height=6, padding=1, col_widths=_widths,
                                headings_style=FontFace(emphasis="BOLD",
                                                        fill_color=_rgb(HEAD_FILL))) as tb:
@@ -495,17 +559,43 @@ def render_pdf(title, content):
                         row = tb.row()
                         for ci in range(ncol):
                             row.cell(r[ci] if ci < len(r) else "")
-                pdf.set_font_size(SZ_BODY)
+                pdf.set_font(face_b, "", SZ_BODY)
             pdf.ln(3)
             continue
         m = re.match(r"^(#{1,6})\s+(.*)$", s)
         s2 = _md(re.sub(r"^>\s*", "", s))
+        # F-A v2（D141）：标题分级——与 docx render 同一套识别（# / 一、/（一）/1.）。
+        # 此前 PDF 直出标题与正文同字号同字重，只多留 1mm，整页平铺看不出层级
+        lvl = 0
         if m:
-            pdf.ln(1)
+            lvl = min(len(m.group(1)), 3)
+        elif _CN_H1.match(s):
+            lvl = 1
+        elif _CN_H2.match(s):
+            lvl = 2
+        elif (_NUM.match(s) or _CN_H3.match(s)) and len(s) <= 30:
+            lvl = 3
+        if lvl:
+            pdf.ln(1.5)
+            pdf.set_font(face_h if lvl == 1 else face_b, "",
+                         SZ_H1 if lvl == 1 else SZ_H2 if lvl == 2 else SZ_BODY)
+            if ACCENT and lvl <= 2:
+                pdf.set_text_color(*_rgb(ACCENT))
+            if H1_FILL and lvl == 1:
+                pdf.set_fill_color(*_rgb(H1_FILL))
+            pdf.set_x(pdf.l_margin + indent2)
+            # 按字符换行（D141）：fpdf2 默认按「词」换行，无空格的长中文段被当成一个词、
+            # 两端对齐时把稀有的几个空格拉成大空隙；CHAR 模式在行尾最后一个能放下的字符处断行
+            pdf.multi_cell(0, body_h, (_md(m.group(2)) if m else _md(s))[:200],
+                           fill=bool(H1_FILL) and lvl == 1, wrapmode="CHAR")
+            if ACCENT and lvl <= 2:
+                pdf.set_text_color(0)
+            pdf.ln(1.5)
+            pdf.set_font(face_b, "", SZ_BODY)
+            i += 1
+            continue
         pdf.set_x(pdf.l_margin + indent2)                  # 首行缩进（段落块整体缩进）
-        pdf.multi_cell(0, body_h, (s2 if not m else _md(m.group(2)))[:2000])
-        if m:
-            pdf.ln(1)
+        pdf.multi_cell(0, body_h, s2[:2000], wrapmode="CHAR")   # D141：正文同上，按字符换行
         pdf.ln(1.5)
         i += 1
     out = f"job{job_id}_{safe_name}.pdf"
@@ -535,6 +625,8 @@ def render_xls(title, content, owner):
         return k
 
     def _wm(ws):
+        if not WM:                     # D139：无水印产物不写操作人页脚
+            return
         ws.oddFooter.center.text = f"操作人：{owner} · {_today} · 瀚海明微"
         ws.oddFooter.center.size = 8
 
@@ -620,6 +712,12 @@ if _sty:
     INDENT2 = str(int(SZ_BODY * 2 * 20))
     ACCENT = str(_sty.get("accent") or "")
     HEAD_FILL = str(_sty.get("head_fill") or "D9D9D9")
+    SZ_H1 = float(_sty.get("sz_h1", SZ_BODY))
+    SZ_H2 = float(_sty.get("sz_h2", SZ_BODY))
+    TITLE_RULE = str(_sty.get("title_rule") or "")       # F-A v2（D141）
+    H1_FILL = str(_sty.get("h1_fill") or "")
+    FACE_HEAD = str(_sty.get("pdf_face_head") or "sans")
+    FACE_BODY = str(_sty.get("pdf_face_body") or "sans")
 
 if job_type == "chatppt":
     out = render_ppt(input_name[:40], extra.get("content", ""), owner,

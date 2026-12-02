@@ -6,8 +6,10 @@ D118：附件形态——对话上传的文件不经入库即可编辑/转格式
 spawn_chatdoc 既有链）。
 
 边界（诚实口径，写进工具描述让模型自知）：
-- 内容级编辑+重排版渲染，非字节级保真编辑（docx 样式按平台版式重排）；
-- file_* 源 = 知识库已入库文档；attach_* 源 = 当前对话附件（本人所有）。
+- file_* 源 = 知识库已入库文档——库里只存切片文本、没有原件，file_edit / file_convert 都是「抽文本 → 重排」；
+- attach_* 源 = 当前对话附件（本人所有）。D151 起附件有了保真转换与原地修改（经 fileops 在沙箱里跑）：
+  attach_convert 保真转格式、doc_outline + apply_edits 原地改文字、run_file_script 模型脚本（仅完整隔离）；
+  attach_edit 仍是「模型重写全文 → 平台版式重排」，适合整篇改写。
 D135：一轮可带多份附件——attach_* 的可选参数 filename 指明是哪一份（只带了一份时不用给）。
 """
 import asyncio
@@ -20,7 +22,7 @@ async def _find_doc(s, ctx, title: str):
     """按标题模糊找当前用户可见的文档（query_data 同款可见性口径）。"""
     from sqlalchemy import select
     from ..db import Document
-    from ..routers.kb import _visible_ids
+    from ..retrieval import _visible_ids
     vis = await _visible_ids(s, ctx.user)
     return (await s.execute(
         select(Document).where(Document.status == "active",
@@ -96,8 +98,9 @@ async def file_edit(args: dict, ctx) -> dict:
 
 @tool("file_convert",
       desc="转换知识库文件的格式：把已入库文档转成 docx / pdf / xlsx / md 输出。"
-           "内容不变，按平台版式重新排版渲染（非像素级保真）。"
-           "用户要「转成 PDF / 导出成 Excel / 提取为 Markdown」时调用。",
+           "知识库里只存了切片文本、没有原件，所以是按平台版式重新排版（原版式、图片不保留）；"
+           "要保真转换请用户把原文件作为附件上传后用 attach_convert。"
+           "用户要「把库里某文档转成 PDF / 导出成 Excel / 提取为 Markdown」时调用。",
       params={"type": "object", "properties": {
           "doc_title": {"type": "string", "description": "文档标题（模糊匹配）"},
           "fmt": {"type": "string", "enum": ["docx", "pdf", "xlsx", "md"],
@@ -134,19 +137,20 @@ async def file_convert(args: dict, ctx) -> dict:
 # ---------- D118：对话附件形态（源=FileUpload，本人所有——chat 层已校验 owner） ----------
 # D135：一轮可以带多份附件。ctx.files 是全部，ctx.file 是第一份（旧工具只认单个）；
 # attach_* 工具的可选参数 filename 用来指明是哪一份（只带了一份时不用给）。
+# D151：附件多了一类——本对话之前生成的「工作文件」（转换 / 修改 / 脚本处理的产物，同样登记为本人附件），
+# chat 层在用户没带附件、但话里明显在说文件时把它当作本轮附件传进来，所以「改完再改」不用重新上传。
 
 
 class _NoPick(Exception):
     """按文件名挑附件没挑出唯一的一份；args[0] 是回给模型的 error JSON。"""
 
 
-async def _attach_src(ctx, name: str = "") -> tuple[str, str]:
-    """当前对话的附件 → (全文, 文件名)；无附件返回 ("", "")。name 非空时按文件名片段挑：
-    恰好一份就用它；对上多份、或一份都没对上（且本轮不止一份）抛 _NoPick；
-    本轮只有一份时名字对不上也用这一份。"""
+def _pick_attach(ctx, name: str = ""):
+    """按文件名片段挑附件。返回 (附件行, 回给模型的 error JSON)——没附件 / 挑不出时附件行为 None。
+    恰好一份就用它；对上多份、或一份都没对上（且本轮不止一份）回 _NoPick 的说明；本轮只有一份时名字对不上也用这一份。"""
     files = list(getattr(ctx, "files", None) or ([ctx.file] if getattr(ctx, "file", None) else []))
     if not files:
-        return "", ""
+        return None, _NO_ATTACH
     f = files[0]
     name = (name or "").strip()
     if name:
@@ -154,13 +158,23 @@ async def _attach_src(ctx, name: str = "") -> tuple[str, str]:
         if len(hit) == 1:
             f = hit[0]
         elif len(hit) > 1:
-            raise _NoPick(json.dumps(
+            return None, json.dumps(
                 {"error": f"有多份附件都对得上「{name}」，请用 filename 指明是哪一份："
-                          + "、".join(x.filename for x in hit)}, ensure_ascii=False))
+                          + "、".join(x.filename for x in hit)}, ensure_ascii=False)
         elif len(files) > 1:
-            raise _NoPick(json.dumps(
+            return None, json.dumps(
                 {"error": f"没有文件名含「{name}」的附件；本轮的附件是："
-                          + "、".join(x.filename for x in files)}, ensure_ascii=False))
+                          + "、".join(x.filename for x in files)}, ensure_ascii=False)
+    return f, ""
+
+
+async def _attach_src(ctx, name: str = "") -> tuple[str, str]:
+    """当前对话的附件 → (全文, 文件名)；无附件返回 ("", "")。挑不出唯一的一份抛 _NoPick（说明回给模型）。"""
+    f, err = _pick_attach(ctx, name)
+    if not f:
+        if err and err != _NO_ATTACH:       # 对不上 / 对上多份：把说明带给模型，而不是当作「没有附件」
+            raise _NoPick(err)
+        return "", ""
     from ..textproc import extract_text
     try:
         # 提取/OCR 是 CPU 密集的同步调用：放线程池，工具在对话流里执行时不卡事件循环
@@ -195,9 +209,149 @@ def _filename_param() -> dict:
                            "只传了一份可省略"}
 
 
+# ---------- D151：文件能力（保真转换 / 结构清单 / 原地修改 / 脚本）——都经 fileops 在沙箱里跑 ----------
+
+def _fo_err(e) -> dict:
+    """FileOpsError → 回给模型的结果（沙箱忙时带 retry_after）。"""
+    from ..fileops import FileOpsError
+    if isinstance(e, FileOpsError):
+        d = {"error": str(e)[:300]}
+        if e.retry_after:
+            d["retry_after"] = e.retry_after
+            d["hint"] = "沙箱正忙：请告诉用户稍等几秒再试，或等前面的任务完成"
+        return {"result": json.dumps(d, ensure_ascii=False)}
+    return {"result": json.dumps({"error": f"{type(e).__name__}: {str(e)[:200]}"}, ensure_ascii=False)}
+
+
+def _fo_artifact(r: dict) -> dict:
+    """fileops 的产物描述 → 对话流认识的 artifact：src=file（附件，预览 / 下载走 /api/files）或 src=job（出稿任务）。"""
+    if r.get("file"):
+        f = r["file"]
+        return {"src": "file", "id": f["id"], "name": f["name"], "ext": f["ext"],
+                "label": r.get("label", ""), "note": r.get("note") or ""}
+    j = r.get("job") or {}
+    return {"src": "job", "id": j.get("id"), "name": j.get("name", ""), "ext": j.get("ext", "docx"),
+            "label": r.get("label", ""), "note": r.get("note") or "", "queue_pos": j.get("queue_pos") or 0}
+
+
+@tool("attach_convert",
+      desc="转换当前对话附件的格式。pdf / docx / xlsx / pptx / html / csv / txt 是保真转换：保留原版式、图片与表格样式"
+           "（需要服务器装了转换组件；没装会退回按平台版式重排，并在产物上标明）。md=直接返回附件全文文本。"
+           "用户说「把这个转成 PDF / 导出 Excel / 另存为 Word」时调用。知识库文档用 file_convert。",
+      params={"type": "object", "properties": {
+          "fmt": {"type": "string", "enum": ["pdf", "docx", "xlsx", "pptx", "html", "csv", "txt", "md"],
+                  "description": "目标格式；md=直接返回全文文本"},
+          "filename": _filename_param()},
+          "required": ["fmt"]},
+      label="转换附件", timeout=150)
+async def attach_convert(args: dict, ctx) -> dict:
+    fmt = str(args.get("fmt") or "").lower().lstrip(".")
+    f, err = _pick_attach(ctx, str(args.get("filename", "") or ""))
+    if err:
+        return {"result": err}
+    if fmt == "md" or fmt not in ("pdf", "docx", "xlsx", "pptx", "html", "csv", "txt"):
+        src, fname, err2 = await _attach_call(args, ctx)
+        if err2:
+            return {"result": err2}
+        return {"label": f"提取附件《{fname}》为 Markdown", "result": src[:40_000]}
+    from .. import fileops
+    try:
+        r = await fileops.convert(f.path, f.filename, ctx.user.username, fmt)
+    except Exception as e:      # noqa: BLE001
+        return {**_fo_err(e), "label": "转换附件"}
+    return {"label": f"转换附件《{f.filename}》→ {fmt}",
+            "result": json.dumps({"ok": True, "source": f.filename, "fmt": fmt, "mode": r["mode"],
+                                  "label": r["label"], "note": r.get("note") or "",
+                                  "name": (r.get("file") or r.get("job") or {}).get("name", "")},
+                                 ensure_ascii=False),
+            "artifact": _fo_artifact(r)}
+
+
+def _script_allowed() -> bool:
+    """模型脚本是否开放（完整隔离可用，或开发机显式开关）——不给开放的环境里这个工具根本不出现在工具表里。"""
+    from ..fileops import script_allowed
+    return script_allowed()
+
+
+_EDITS_DESC = ("操作清单，每项一个对象。Word：{op:'replace',find,replace}（全文替换，含表格与页眉页脚）、"
+               "{op:'set_paragraph',index,text}、{op:'delete_paragraph',index}、{op:'insert_after',index,text}、"
+               "{op:'set_cell',table,row,col,text}；Excel：{op:'replace',find,replace}（只改文字单元格）、"
+               "{op:'set_cell',sheet,cell,text}（cell 如 B2）；PPT：{op:'replace',find,replace}、{op:'set_shape',slide,shape,text}。"
+               "编号以 doc_outline 为准")
+
+
+@tool("doc_outline",
+      desc="列出当前对话附件的结构（带编号）：Word 的段落序号、样式与文字，表格的行列数与表头；Excel 的工作表名、"
+           "行列数与前几行预览；PPT 的页码、形状序号与文字。要原地修改附件（改段落、填单元格、删段、插段）前先调用它拿编号。",
+      params={"type": "object", "properties": {"filename": _filename_param()}},
+      label="读取文件结构", timeout=90)
+async def doc_outline(args: dict, ctx) -> dict:
+    f, err = _pick_attach(ctx, str(args.get("filename", "") or ""))
+    if err:
+        return {"result": err}
+    from .. import fileops
+    try:
+        out = await fileops.outline(f, ctx.user.username)
+    except Exception as e:      # noqa: BLE001
+        return {**_fo_err(e), "label": "读取文件结构"}
+    txt = json.dumps(out, ensure_ascii=False)
+    return {"label": f"读取《{f.filename}》的结构",
+            "result": txt[:24000] + ("…（内容过长已截断；按已给出的编号修改）" if len(txt) > 24000 else "")}
+
+
+@tool("apply_edits",
+      desc="在当前对话附件的副本上原地修改文字——保留版式、图片、表格样式与页眉页脚（不改原件）。适合「把 X 改成 Y」"
+           "「填某个单元格」「删掉第 N 段」「在第 N 段后插入一段」这类明确的修改；一次最多 60 条；"
+           "没对上的修改会跳过并在结果里说明原因，如实转告用户。edits：" + _EDITS_DESC,
+      params={"type": "object", "properties": {
+          "edits": {"type": "array", "items": {"type": "object"}, "description": _EDITS_DESC},
+          "filename": _filename_param()},
+          "required": ["edits"]},
+      label="原地修改附件", timeout=180)
+async def apply_edits(args: dict, ctx) -> dict:
+    f, err = _pick_attach(ctx, str(args.get("filename", "") or ""))
+    if err:
+        return {"result": err}
+    from .. import fileops
+    try:
+        r = await fileops.edit(f, ctx.user.username, args.get("edits") or [])
+    except Exception as e:      # noqa: BLE001
+        return {**_fo_err(e), "label": "原地修改附件"}
+    return {"label": f"原地修改《{f.filename}》",
+            "result": json.dumps({"ok": True, "source": f.filename, "applied": r["applied"], "skipped": r["skipped"],
+                                  "note": r.get("note") or "", "name": r["file"]["name"]}, ensure_ascii=False),
+            "artifact": _fo_artifact(r)}
+
+
+@tool("run_file_script",
+      desc="用 python 脚本批量处理当前对话附件（复杂修改、批量填表、数据加工）。脚本里用变量 INPUT（输入文件路径）"
+           "和 OUTPUT（必须把结果写到这个路径）；可用库：python-docx / openpyxl / python-pptx。"
+           "只在服务器的完整隔离环境可用。小改动优先用 apply_edits。",
+      params={"type": "object", "properties": {
+          "code": {"type": "string", "description": "完整的 python 脚本"},
+          "out_ext": {"type": "string", "description": "输出文件扩展名（默认与输入相同），如 docx / xlsx / pdf"},
+          "filename": _filename_param()},
+          "required": ["code"]},
+      label="脚本处理附件", timeout=150,
+      available=_script_allowed)
+async def run_file_script(args: dict, ctx) -> dict:
+    f, err = _pick_attach(ctx, str(args.get("filename", "") or ""))
+    if err:
+        return {"result": err}
+    from .. import fileops
+    try:
+        r = await fileops.run_script(f, ctx.user.username, str(args.get("code") or ""), str(args.get("out_ext") or ""))
+    except Exception as e:      # noqa: BLE001
+        return {**_fo_err(e), "label": "脚本处理附件"}
+    return {"label": f"脚本处理《{f.filename}》",
+            "result": json.dumps({"ok": True, "source": f.filename, "name": r["file"]["name"],
+                                  "stdout": r.get("stdout", "")[-800:]}, ensure_ascii=False),
+            "artifact": _fo_artifact(r)}
+
+
 @tool("attach_edit",
-      desc="编辑当前对话上传的附件：按指令修改后生成新文档（docx/pdf/xlsx）。"
-           "用户上传了文件并要求「改一下这个文件/帮我修订/调整附件」时调用；"
+      desc="按指令重写当前对话附件的内容后生成新文档（docx/pdf/xlsx，按平台版式重排，原版式不保留）。"
+           "适合整篇改写、调语气、大幅修订；只改几处字又要保留原版式时用 apply_edits。"
            "编辑知识库已入库的文档用 file_edit。",
       params={"type": "object", "properties": {
           "instruction": {"type": "string", "description": "编辑指令：改什么、怎么改"},
@@ -226,41 +380,18 @@ async def attach_edit(args: dict, ctx) -> dict:
                              temperature=0.1)
     revised = (revised or "").strip() or src
     from ..sandbox import spawn_chatdoc, spawn_chatxls
-    if fmt == "xlsx":
-        art = await spawn_chatxls(ctx.user.username, out_title, content=revised)
-    else:
-        art = await spawn_chatdoc(ctx.user.username, out_title, content=revised, fmt=fmt)
+    from ..sbox import SandboxBusy
+    try:
+        if fmt == "xlsx":
+            art = await spawn_chatxls(ctx.user.username, out_title, content=revised)
+        else:
+            art = await spawn_chatdoc(ctx.user.username, out_title, content=revised, fmt=fmt)
+    except SandboxBusy as e:
+        return {"result": json.dumps({"error": str(e)[:200], "retry_after": e.retry_after}, ensure_ascii=False)}
     return {"label": f"编辑附件《{fname}》→ {fmt}",
             "result": json.dumps({"ok": True, "source": fname, "name": art["name"],
                                   "fmt": fmt, "chars": len(revised)}, ensure_ascii=False),
-            "artifact": {"id": art["id"], "name": art["name"], "ext": fmt}}
+            "artifact": {"src": "job", "id": art["id"], "name": art["name"], "ext": fmt,
+                         "label": "整篇重写", "note": "内容已按平台版式重新排版，原版式未保留",
+                         "queue_pos": art.get("queue_pos") or 0}}
 
-
-@tool("attach_convert",
-      desc="转换当前对话附件的格式：转成 docx / pdf / xlsx / md 输出，内容不变"
-           "（按平台版式重排，非像素级保真）。用户说「把这个转成 PDF / 导出 Excel /"
-           "提取为 Markdown」时调用；需要逐字读取附件原文时也可用（fmt=md 返回全文）。"
-           "知识库文档用 file_convert。",
-      params={"type": "object", "properties": {
-          "fmt": {"type": "string", "enum": ["docx", "pdf", "xlsx", "md"],
-                  "description": "目标格式；md=直接返回全文文本"},
-          "filename": _filename_param()},
-          "required": ["fmt"]},
-      label="转换附件", timeout=60)
-async def attach_convert(args: dict, ctx) -> dict:
-    src, fname, err = await _attach_call(args, ctx)
-    if err:
-        return {"result": err}
-    fmt = args.get("fmt") if args.get("fmt") in ("docx", "pdf", "xlsx", "md") else "docx"
-    if fmt == "md":
-        return {"label": f"提取附件《{fname}》为 Markdown", "result": src[:40_000]}
-    from ..sandbox import spawn_chatdoc, spawn_chatxls
-    out_title = fname.rsplit(".", 1)[0] if "." in fname else fname
-    if fmt == "xlsx":
-        art = await spawn_chatxls(ctx.user.username, out_title, content=src)
-    else:
-        art = await spawn_chatdoc(ctx.user.username, out_title, content=src, fmt=fmt)
-    return {"label": f"转换附件《{fname}》→ {fmt}",
-            "result": json.dumps({"ok": True, "source": fname,
-                                  "name": art["name"], "fmt": fmt}, ensure_ascii=False),
-            "artifact": {"id": art["id"], "name": art["name"], "ext": fmt}}

@@ -20,7 +20,7 @@
         <h2 class="ft">登录</h2>
         <el-form @submit.prevent="doLogin">
           <el-input v-model="username" placeholder="账号" size="large" aria-label="账号"
-                    autocomplete="username" name="username" class="fld" />
+                    autocomplete="username" name="username" class="fld" @keyup.enter="doLogin" />
           <el-input v-model="password" type="password" placeholder="密码" size="large" show-password
                     aria-label="密码" autocomplete="current-password" name="password" @keyup.enter="doLogin" />
           <el-button type="primary" size="large" class="go" :loading="loading" @click="doLogin">登 录</el-button>
@@ -92,9 +92,12 @@ async function doApply() {
 }
 
 async function doLogin() {
+  if (loading.value) return   // 回车连按 / 按钮连点：在途请求不重复发（失败会计入登录锁定计数）
+  const u = username.value.trim()
+  if (!u || !password.value) return ElMessage.warning('请输入账号和密码')
   loading.value = true
   try {
-    const r = await api('/api/auth/login', { method: 'POST', body: { username: username.value, password: password.value } })
+    const r = await api('/api/auth/login', { method: 'POST', body: { username: u, password: password.value } })
     setToken(r.token)
     // 跳转后由 Layout 落地页显示（这里弹会被 location.href 立即打断，用户看不到）
     if (r.kicked > 0) sessionStorage.setItem('hh_login_kicked', String(r.kicked))

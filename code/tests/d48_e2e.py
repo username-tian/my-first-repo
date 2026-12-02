@@ -35,7 +35,8 @@ def chat(tok, q, kb_ids, timeout=180):
     req = urllib.request.Request(BASE + "/api/chat/stream", method="POST")
     req.add_header("Content-Type", "application/json")
     req.add_header("Authorization", "Bearer " + tok)
-    body = json.dumps({"query": q, "kb_ids": kb_ids}).encode()
+    body = json.dumps({"query": q, "kb_ids": kb_ids,
+                       "model": os.environ.get("MODEL", "qwen3-4b")}).encode()   # 钉 4B（注册表已标 strong，F3 按强档口径断言）
     ans = ""
     with urllib.request.urlopen(req, body, timeout=timeout) as r:
         for line in r.read().decode().splitlines():
@@ -48,7 +49,8 @@ def chat(tok, q, kb_ids, timeout=180):
 
 
 def main():
-    st, r = call("POST", "/api/auth/login", {"username": "zhang", "password": "hanhai123"})
+    st, r = call("POST", "/api/auth/login",
+                 {"username": "zhang", "password": os.environ.get("PWD_ZHANG", "hanhai123")})
     tok = json.loads(r)["token"]
 
     # F1 未选库自由起草（用户原题）：应直接产出，不拒答
@@ -62,14 +64,22 @@ def main():
     check("F2 未选库常识问答正常作答", len(ans2.strip()) >= 10
           and not ans2.strip().startswith("不知道"), ans2[:80].replace("\n", " "))
 
-    # F3 选库点问无关问题：平台确定性拒答口径原样（防幻觉红线不动）
+    # F3 选库点问无关问题：防幻觉红线不动——声明库内无依据 + 不编造天气。
+    # 断言修订（D144 后，同 d42 F13 的 D105 模式）：注册表 qwen3-4b 已标 strong（D106 全平台双档 agent），
+    # D66 强档豁免平台罐头拒答，回答从固定开头「知识库中没有检索到」变为模型自行措辞
+    # （12-02 实测「我无法提供明天天气情况…知识库中不包含天气信息」）。验收含义不降级：
+    # 仍须声明知识库无此信息，且不得给出任何具体天气 / 温度。
     st, sp = call("GET", "/api/kb/spaces", t=tok)
     kbs = json.loads(sp)
     kid = next((k["id"] for k in kbs if k.get("mine") or k.get("writable")), kbs[0]["id"] if kbs else None)
     if kid:
         ans3 = chat(tok, "明天天气怎么样", [kid])
-        check("F3 选库无关问仍平台拒答（口径未动）",
-              ans3.startswith("知识库中没有检索到"), ans3[:60].replace("\n", " "))
+        _declines3 = any(k in ans3 for k in ("知识库中没有检索到", "没有检索到", "未找到", "无法找到", "不包含",
+                                             "不涵盖", "未涉及", "不涉及", "无法提供", "无法依据", "没有直接相关",
+                                             "没有相关信息", "无法回答"))
+        _no_fab3 = not any(k in ans3 for k in ("℃", "气温", "多云", "晴转", "小雨", "大雨", "降水概率", "风力"))
+        check("F3 选库无关问：声明库内无依据、不编造天气（强档口径）",
+              _declines3 and _no_fab3, ans3[:100].replace("\n", " "))
     else:
         check("F3 跳过（无可见库）", True)
 

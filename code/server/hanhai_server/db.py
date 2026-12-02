@@ -1,7 +1,7 @@
 """数据模型（D80 起模拟生产：PostgreSQL 为主，SQLite 为无 PG 环境回落；模型结构一致）。"""
 import datetime as dt
 
-from sqlalchemy import (Boolean, JSON, BigInteger, Float, ForeignKey, Integer, SmallInteger,
+from sqlalchemy import (Boolean, JSON, BigInteger, Float, ForeignKey, Index, Integer, SmallInteger,
                         String, Text, event)
 from sqlalchemy.ext.asyncio import (AsyncSession, async_sessionmaker,
                                     create_async_engine)
@@ -110,6 +110,15 @@ class Chunk(Base):
     content: Mapped[str] = mapped_column(Text)
     page_no: Mapped[int] = mapped_column(Integer, default=1)
     embedding: Mapped[bytes] = mapped_column(Text, default="")  # base64(伪向量)
+
+
+class ChunkTerm(Base):
+    """D152 词法倒排：切片的二元组 / 英文词 → 切片 id（大库窄候选的词法腿做索引查找，见 lexindex.py）。
+    删切片由外键级联删词项；复合主键 (term, chunk_id) 即按词项查找的索引。"""
+    __tablename__ = "chunk_terms"
+    __table_args__ = (Index("ix_chunk_terms_chunk_id", "chunk_id"),)
+    term: Mapped[str] = mapped_column(String(64), primary_key=True)
+    chunk_id: Mapped[int] = mapped_column(ForeignKey("chunks.id", ondelete="CASCADE"), primary_key=True)
 
 
 class AuditLog(Base):
@@ -251,6 +260,25 @@ class DocJob(Base):
     created_at: Mapped[str] = mapped_column(String(32), default="")
 
 
+class SandboxJob(Base):
+    """沙箱任务登记（D150 统一执行器 sbox）：每一次渲染 / 转换 / 模型脚本 / 代码运行都落一行——谁、哪一类、
+    排了多久、跑了多久、内存峰值、为什么结束。进程内登记是权威（重启即失效），这张表用于重启后的僵尸恢复
+    与事后核对；时间列是本地时间字符串（与 doc_jobs 同口径），清扫任务删 30 天前的行。"""
+    __tablename__ = "sandbox_jobs"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    kind: Mapped[str] = mapped_column(String(16))       # render / convert / script / codelab
+    owner: Mapped[str] = mapped_column(String(64))
+    label: Mapped[str] = mapped_column(String(160), default="")
+    status: Mapped[str] = mapped_column(String(16), default="queued")   # queued/running/done/failed/cancelled/expired
+    created_at: Mapped[str] = mapped_column(String(32), default="")
+    started_at: Mapped[str] = mapped_column(String(32), default="")
+    finished_at: Mapped[str] = mapped_column(String(32), default="")
+    queue_wait_ms: Mapped[int] = mapped_column(Integer, default=0)
+    elapsed_ms: Mapped[int] = mapped_column(Integer, default=0)
+    peak_mb: Mapped[int] = mapped_column(Integer, default=0)
+    reason: Mapped[str] = mapped_column(String(200), default="")
+
+
 class Notification(Base):
     __tablename__ = "notifications"
     id: Mapped[int] = mapped_column(primary_key=True)
@@ -315,6 +343,9 @@ class Conversation(Base):
     # 原文保留可随时撤销；0=未压缩）
     ctx_summary: Mapped[str] = mapped_column(Text, default="")
     ctx_upto: Mapped[int] = mapped_column(Integer, default=0)
+    # D140 对话协议（借 Octop 轮次状态机）：idle / streaming / awaiting_tools / compacting / cancelling
+    # ——轮次开始置 streaming、结束回 idle；另一标签页 / 崩溃恢复据此判断会话是否有轮次在途
+    phase: Mapped[str] = mapped_column(String(16), default="idle")
 
 
 class Message(Base):
@@ -324,6 +355,13 @@ class Message(Base):
     role: Mapped[str] = mapped_column(String(16))       # user/assistant
     content: Mapped[str] = mapped_column(Text, default="")
     meta: Mapped[dict] = mapped_column(JSON, default=dict)  # artifact（对话生成文档）等扩展信息
+    # D140 轮次结构化字段（meta 保留兼容）：seq=会话内单调序号（插入时 MAX(seq)+1）；
+    # blocks=助手消息的内容块 [{type:text|tool|citations|chart|artifact,...}]；
+    # status=done/error/truncated/cancelled（半截回答可识别）；parent_id=所属提问 id（预留 regen 分支链）
+    seq: Mapped[int] = mapped_column(Integer, default=0)
+    blocks: Mapped[list | None] = mapped_column(JSON, nullable=True)
+    status: Mapped[str] = mapped_column(String(16), default="done")
+    parent_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
 
 
 class SchedTask(Base):
@@ -430,6 +468,7 @@ class KbIngestJob(Base):
     results: Mapped[list] = mapped_column(JSON, default=list)
     created_at: Mapped[str] = mapped_column(String(32), default="")
     finished_at: Mapped[str] = mapped_column(String(32), default="")
+    kind: Mapped[str] = mapped_column(String(16), default="ingest")      # ingest=批量入库 / reindex=D152 按库重建切片索引
 
 
 class AgentTask(Base):
@@ -447,3 +486,54 @@ class AgentTask(Base):
     err: Mapped[str] = mapped_column(String(256), default="")
     created_at: Mapped[str] = mapped_column(String(32), default="")
     finished_at: Mapped[str] = mapped_column(String(32), default="")
+
+
+# ---------- sandbox_jobs 的两条维护操作（D150）：先查后逐行改 / 删，全程 ORM，不拼 SQL ----------
+
+async def sandbox_jobs_mark_stale(reason: str) -> int:
+    """启动时把上次进程遗留的 queued / running 登记行改成 failed，返回改了几行。"""
+    from sqlalchemy import select
+    async with async_session() as s:
+        rows = (await s.execute(
+            select(SandboxJob).where(SandboxJob.status.in_(("queued", "running"))))).scalars().all()
+        for r in rows:
+            r.status, r.reason = "failed", reason[:200]
+        await s.commit()
+        return len(rows)
+
+
+async def sandbox_jobs_prune(days: int) -> int:
+    """删掉 days 天前的登记行，返回删了几行。"""
+    from sqlalchemy import select
+    cutoff = (dt.date.today() - dt.timedelta(days=days)).strftime("%Y-%m-%d")
+    async with async_session() as s:
+        rows = (await s.execute(
+            select(SandboxJob.id).where(SandboxJob.created_at < cutoff))).scalars().all()
+        for rid in rows:
+            r = await s.get(SandboxJob, rid)
+            if r is not None:
+                await s.delete(r)
+        await s.commit()
+        return len(rows)
+
+
+async def sandbox_jobs_latest() -> tuple:
+    """最近一条登记行的 (kind, status, peak_mb, elapsed_ms, reason)；表空时返回空元组。"""
+    from sqlalchemy import select
+    async with async_session() as s:
+        r = (await s.execute(
+            select(SandboxJob.kind, SandboxJob.status, SandboxJob.peak_mb, SandboxJob.elapsed_ms, SandboxJob.reason)
+            .order_by(SandboxJob.id.desc()).limit(1))).first()
+        return tuple(r) if r else ()
+
+
+async def notifications_delete_for(username: str) -> int:
+    """删掉某人的全部站内通知，返回删了几条（测试收尾用；删号回收在 admin.py 里另有一套）。"""
+    from sqlalchemy import select
+    async with async_session() as s:
+        rows = (await s.execute(
+            select(Notification).where(Notification.username == username))).scalars().all()
+        for r in rows:
+            await s.delete(r)
+        await s.commit()
+        return len(rows)

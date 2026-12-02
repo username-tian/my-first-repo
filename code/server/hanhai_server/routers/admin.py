@@ -521,7 +521,7 @@ async def user_delete(username: str, u=Depends(require_role("sec"))):
         from ..db import (AccountRequest, Agent, AgentShare, AgentTask, Approval, BidTask,
                           Chunk, Conversation, DocJob, Document, FileUpload, Friendship,
                           GenJob, KbGrant, KbIngestJob, KbShare, LoginFail, LoginSession,
-                          Memory, Message, Notification, ResearchTask, TeamMember)
+                          Memory, Message, Notification, ResearchTask, SandboxJob, TeamMember)
         from ..sandbox import UPLOADS
         from .sched import purge_tasks_for_kb, purge_tasks_for_user
         _bulk = {"synchronize_session": False}   # 批量语句：被删行未加载进会话，无需回写
@@ -591,6 +591,7 @@ async def user_delete(username: str, u=Depends(require_role("sec"))):
                     delete(KbIngestJob).where(KbIngestJob.username == username),
                     delete(Memory).where(Memory.username == username),
                     delete(Notification).where(Notification.username == username),
+                    delete(SandboxJob).where(SandboxJob.owner == username),      # D150：沙箱登记行一并回收
                     delete(AccountRequest).where(AccountRequest.username == username,
                                                  AccountRequest.status == "pending"),
                     delete(LoginFail).where(LoginFail.username == username),
@@ -917,6 +918,109 @@ async def wm_set(b: WmIn, u=Depends(require_role("sys"))):
     return {"ok": True, "wm": b.on}
 
 
+class DocWmIn(BaseModel):
+    mode: str = "always"           # D139 文档水印策略：always 始终附加 / optional 允许用户选择 / off 全部不附加
+
+
+@router.post("/admin/docwm")
+async def doc_wm_set(b: DocWmIn, u=Depends(require_role("sys"))):
+    """文档（docx/pdf/pptx/xlsx 产物）操作人水印策略（D139）：默认 always＝涉密基线不变；
+    optional 时对话框出现「水印」开关、导出与自动出稿按请求值；off 全部不附加。仅 sys，写审计。"""
+    from ..sandbox import WM_MODES
+    from ..db import Setting
+    if b.mode not in WM_MODES:
+        raise HTTPException(400, "mode 仅支持 always / optional / off")
+    async with async_session() as s:
+        row = await s.get(Setting, "doc_wm")
+        if not row:
+            row = Setting(key="doc_wm", value=b.mode)
+            s.add(row)
+        row.value = b.mode
+        await write(s, u.username, "docwm_set", WM_MODES[b.mode])
+        await s.commit()
+    return {"ok": True, "doc_wm": b.mode}
+
+
+class BuiltinPromptIn(BaseModel):
+    text: str | None = ""        # D146 内置提示词：空白 = 恢复默认
+
+
+@router.get("/admin/builtin-prompt")
+async def builtin_prompt_get(u=Depends(require_role("sys"))):
+    """内置提示词（D146）：text=生效文本、custom=已保存的自定义文本（空=未配置）、default=默认文本、
+    max_chars=上限。仅 sys（治理面配置，越权 403）——文本不随 /api/me 下发给普通用户。"""
+    from ..builtin_prompt import DEFAULT_TEXT, MAX_CHARS, stored_prompt
+    custom = await stored_prompt()
+    return {"text": custom or DEFAULT_TEXT, "custom": custom, "default": DEFAULT_TEXT,
+            "max_chars": MAX_CHARS}
+
+
+@router.post("/admin/builtin-prompt")
+async def builtin_prompt_set(b: BuiltinPromptIn, u=Depends(require_role("sys"))):
+    """设置内置提示词（D146）：空白 = 恢复默认（删掉自定义值）；超过上限 400。仅 sys，写审计；
+    下一轮提问即生效（对话流每轮读一次）。"""
+    from ..builtin_prompt import DEFAULT_TEXT, MAX_CHARS, KEY
+    from ..db import Setting
+    text = (b.text or "").strip()
+    if len(text) > MAX_CHARS:
+        raise HTTPException(400, f"内置提示词最多 {MAX_CHARS} 字")
+    async with async_session() as s:
+        row = await s.get(Setting, KEY)
+        if not text:
+            if row:
+                await s.delete(row)
+            obj = "恢复默认"
+        else:
+            if not row:
+                row = Setting(key=KEY, value=text)
+                s.add(row)
+            row.value = text
+            row.updated_by = u.username
+            obj = f"设置（{len(text)} 字）"
+        await write(s, u.username, "builtin_prompt_set", obj)
+        await s.commit()
+    return {"ok": True, "text": text or DEFAULT_TEXT, "custom": text}
+
+
+class KbScopeModeIn(BaseModel):
+    mode: str = ""
+
+
+@router.get("/admin/kb-scope-mode")
+async def kb_scope_mode_get(u=Depends(require_role("sys"))):
+    """选库口径（D149）：当前值、默认值与可选项。仅 sys。"""
+    from .. import chat_policy as _cp
+    return {"mode": await _cp.kb_scope_mode(), "default": _cp.DEFAULT,
+            "options": [{"value": m, "label": _cp.LABEL[m]} for m in _cp.MODES]}
+
+
+@router.post("/admin/kb-scope-mode")
+async def kb_scope_mode_set(b: KbScopeModeIn, u=Depends(require_role("sys"))):
+    """设置选库口径（D149）：选了知识库、库内却没有相关内容时强档模型怎么答。mode 须为 answer / strict；
+    空白 = 恢复默认（删掉设置行）。仅 sys，写审计；下一轮提问即生效（对话流每轮读一次）。"""
+    from .. import chat_policy as _cp
+    from ..db import Setting
+    mode = (b.mode or "").strip().lower()
+    if mode and mode not in _cp.MODES:
+        raise HTTPException(400, "口径只能是 answer（说明库内无依据后可按库外知识简答）或 strict（只说明库内没有）")
+    async with async_session() as s:
+        row = await s.get(Setting, _cp.KEY)
+        if not mode:
+            if row:
+                await s.delete(row)
+            obj = "恢复默认"
+        else:
+            if not row:
+                row = Setting(key=_cp.KEY, value=mode)
+                s.add(row)
+            row.value = mode
+            row.updated_by = u.username
+            obj = _cp.LABEL[mode]
+        await write(s, u.username, "kb_scope_mode_set", obj)
+        await s.commit()
+    return {"ok": True, "mode": mode or _cp.DEFAULT, "custom": mode}
+
+
 class ModelEntryIn(BaseModel):
     name: str
     type: str = "chat"            # D21 模型目录 8 类：见 cfg.MODEL_TYPES
@@ -1110,6 +1214,12 @@ async def mcp_servers_put(b: McpServersIn, u=Depends(require_role("sys"))):
             raise HTTPException(400, f"MCP「{sv.name}」参数过多/过长")
         if not 5 <= sv.timeout <= 120:
             raise HTTPException(400, f"MCP「{sv.name}」超时须在 5-120s")
+        # D148：拒绝以 sh / bash / cmd / powershell 等解释器作启动命令（argv 列表只在程序本身不是 shell 时
+        # 才是安全的）；可选目录白名单 HANHAI_MCP_CMD_ROOTS（未配置 = 不限制）。子进程环境净化见 mcp_lite.child_env
+        from ..mcp_lite import command_problem
+        _why = command_problem([sv.command.strip(), *sv.args])
+        if _why:
+            raise HTTPException(400, f"MCP「{sv.name}」{_why}")
     val = _json.dumps([s.model_dump() for s in b.servers], ensure_ascii=False)
     async with async_session() as s:
         row = await s.get(Setting, "mcp_servers")
@@ -1295,12 +1405,28 @@ async def sys_status(u=Depends(require_role("sys"))):
             _text("SELECT pg_database_size(current_database())"))).scalar()
     else:
         db_bytes = _os.path.getsize(DB_PATH) if _os.path.exists(DB_PATH) else 0
-    return {"version": "0.9.63",
+    from .. import llm_client as _llm
+    from .. import turnstats as _ts
+    _snap = _ts.snapshot(recent=0)      # D137：对话负载摘要（在途 / 排队 / 首字分布 / 空答率 / 结束原因）
+    return {"version": "0.9.72",
             "python": _sys.version.split()[0],
             "uptime_min": int((_time.time() - _START_TS) / 60),
             "db_bytes": db_bytes,
             "db_engine": "postgresql" if IS_PG else "sqlite",   # D110：运维卡如实显示引擎（曾写死 SQLite）
-            "uploads_bytes": uploads_bytes, "counts": counts}
+            "uploads_bytes": uploads_bytes, "counts": counts,
+            "chat": {"inflight": _snap["inflight"], "queue": _llm.engine_load()["waiting"],
+                     "ttft_ms": _snap["ttft_ms"], "empty_rate": _snap["empty_rate"],
+                     "finished": _snap["finished"], "since_min": _snap["since_min"]}}
+
+
+@router.get("/sys/chatstats")
+async def sys_chatstats(u=Depends(require_role("sys"))):
+    """对话负载与耗时观测（D137，评测报告 2.1）：在途 / 排队、首字与总耗时分布、结束原因、空答率、
+    最近若干轮的分段计时（检索 / 读附件 / 排队 / 预填 / 首字 / 生成）、各端点的在途调用数。
+    进程内存数据，重启清零；记录里只有计时、模型名、会话号，不含任何对话文本。"""
+    from .. import llm_client as _llm
+    from .. import turnstats as _ts
+    return {**_ts.snapshot(), "engines": _llm.engine_load()["engines"]}
 
 
 @router.post("/sys/backup")

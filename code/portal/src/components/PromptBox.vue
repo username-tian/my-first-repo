@@ -1,29 +1,36 @@
 <template>
   <div class="pb" :class="[variant, { focus: focused }]">
-    <!-- 已选上下文：专家 / 技能 / 附件（知识库走「知识范围」胶囊）；附件可以有多份，逐份可移除 -->
-    <div v-if="chips.length" class="pb-chips">
-      <span v-for="c in chips" :key="c.k" class="ctxchip" :title="c.tip">
-        <el-icon :size="12"><component :is="c.icon" /></el-icon>{{ c.label }}
-        <i class="cx" role="button" tabindex="0" :aria-label="c.aria"
-           @click="$emit(c.ev, c.arg)" @keyup.enter="$emit(c.ev, c.arg)">✕</i>
-      </span>
-    </div>
+    <!-- 输入区（已选上下文 + 文本框 + 联想菜单）：菜单以它为定位基准，始终贴在底部控件行上方，不随控件行折成几行而变 -->
+    <div class="pb-body">
+      <!-- 已选上下文：专家 / 技能 / 附件（知识库走「知识范围」胶囊）；附件可以有多份，逐份可移除 -->
+      <div v-if="chips.length" class="pb-chips">
+        <span v-for="c in chips" :key="c.k" class="ctxchip" :title="c.tip">
+          <el-icon :size="12"><component :is="c.icon" /></el-icon>
+          <!-- 附件标签的文件名可点开预览（D141）；其它胶囊只显示文字 -->
+          <span v-if="c.open" class="op" role="button" tabindex="0" :aria-label="'预览 ' + c.label"
+                @click="$emit(c.open, c.arg)" @keyup.enter.stop="$emit(c.open, c.arg)">{{ c.label }}</span>
+          <template v-else>{{ c.label }}</template>
+          <i class="cx" role="button" tabindex="0" :aria-label="c.aria"
+             @click="$emit(c.ev, c.arg)" @keyup.enter="$emit(c.ev, c.arg)">✕</i>
+        </span>
+      </div>
 
-    <textarea ref="taEl" :value="modelValue" rows="1" :placeholder="placeholder" :disabled="disabled"
-              @input="onInput" @keydown="onKey" @focus="focused = true" @blur="onBlur"
-              @click="syncCaret" @keyup="onKeyUp"></textarea>
+      <textarea ref="taEl" :value="modelValue" rows="1" :placeholder="placeholder" :disabled="disabled"
+                @input="onInput" @keydown="onKey" @focus="focused = true" @blur="onBlur"
+                @click="syncCaret" @keyup="onKeyUp"></textarea>
 
-    <!-- 行首打「/」调用技能、打「@」选知识库：联想菜单，↑↓ 选择、回车选用、Esc 关闭 -->
-    <div v-if="menu.open" class="pb-menu" role="listbox">
-      <div class="pb-mh">{{ menu.kind === 'skill' ? '技能' : '知识库' }}<span>{{ menu.kind === 'skill' ? '回车选用' : '可多选' }}</span></div>
-      <button v-for="(it, i) in menu.items" :key="it.key" type="button" class="pb-mi" :class="{ on: i === menu.idx, sel: it.checked }"
-              role="option" :aria-selected="i === menu.idx" @mousedown.prevent @mousemove="menu.idx = i" @click="pick(it)">
-        <el-icon :size="14"><component :is="it.icon" /></el-icon><span class="nm">{{ it.name }}</span>
-        <small v-if="it.desc" class="d">{{ it.desc }}</small>
-        <span v-if="it.tag" class="tag">{{ it.tag }}</span>
-      </button>
-      <div v-if="!menu.items.length" class="pb-none">{{ menu.kind === 'skill' ? '没有匹配的技能' : '没有可见的知识库' }}</div>
-      <button v-if="menu.kind === 'kb'" type="button" class="pb-mi lnk" @mousedown.prevent @click="go('/kb')">管理知识库 ↗</button>
+      <!-- 行首打「/」调用技能、打「@」选知识库：联想菜单，↑↓ 选择、回车选用、Esc 关闭 -->
+      <div v-if="menu.open" class="pb-menu" role="listbox">
+        <div class="pb-mh">{{ menu.kind === 'skill' ? '技能' : '知识库' }}<span>{{ menu.kind === 'skill' ? '回车选用' : '可多选' }}</span></div>
+        <button v-for="(it, i) in menu.items" :key="it.key" type="button" class="pb-mi" :class="{ on: i === menu.idx, sel: it.checked }"
+                role="option" :aria-selected="i === menu.idx" @mousedown.prevent @mousemove="menu.idx = i" @click="pick(it)">
+          <el-icon :size="14"><component :is="it.icon" /></el-icon><span class="nm">{{ it.name }}</span>
+          <small v-if="it.desc" class="d">{{ it.desc }}</small>
+          <span v-if="it.tag" class="tag">{{ it.tag }}</span>
+        </button>
+        <div v-if="!menu.items.length" class="pb-none">{{ menu.kind === 'skill' ? '没有匹配的技能' : '没有可见的知识库' }}</div>
+        <button v-if="menu.kind === 'kb'" type="button" class="pb-mi lnk" @mousedown.prevent @click="go('/kb')">管理知识库 ↗</button>
+      </div>
     </div>
 
     <div class="pb-row">
@@ -52,11 +59,11 @@
         </div>
       </el-popover>
 
-      <!-- 模型：自动（默认）/ 深度思考 / 高级指定 -->
+      <!-- 模型：自动（默认）/ 深度模式 / 高级指定 -->
       <el-popover :placement="variant === 'hero' ? 'bottom-end' : 'top-end'" :width="304" trigger="click" popper-class="hh-pbpop">
         <template #reference>
           <button class="hh-pillbtn" type="button" :disabled="!modelsLive"
-                  :title="modelsLive ? '自动：日常问题快速作答；复杂问题可切到深度思考' : '推理服务未接入，请联系系统管理员'">
+                  :title="modelsLive ? '自动：日常问题快速作答；复杂问题可切到深度模式（强档模型 + 知识库 + 工具）' : '推理服务未接入，请联系系统管理员'">
             <el-icon :size="14"><component :is="thinkOn ? MagicStick : Cpu" /></el-icon>{{ modelLabel }}<el-icon class="car" :size="12"><ArrowDown /></el-icon>
           </button>
         </template>
@@ -68,7 +75,7 @@
           </button>
           <button type="button" class="pop-i" :class="{ sel: thinkOn }" @click="$emit('pick-mode', 'deep')">
             <el-icon :size="14"><MagicStick /></el-icon>
-            <span class="nm">深度思考<small class="d">复杂问题更准：会自己查知识库、调用工具，首答较慢</small></span>
+            <span class="nm">深度模式<small class="d">复杂问题更准：强档模型 + 思考段，会自己查知识库、调用工具，首答较慢</small></span>
             <el-icon v-if="thinkOn" class="ok" :size="14"><Check /></el-icon>
           </button>
           <div class="pop-h">高级：指定模型</div>
@@ -79,7 +86,20 @@
         </div>
       </el-popover>
 
-      <span class="sp" />
+      <!-- 沙箱占用（D150）：出文件 / 格式转换 / 代码运行共用的执行池，有人用时才显示「在跑/上限」；
+           自己的任务在排队时带上位置。只读提示，没有交互 -->
+      <span v-if="sandbox && (sandbox.running || sandbox.queued)" class="hh-pillbtn sb" :class="{ full: sandbox.running >= sandbox.cap }"
+            :title="sandboxTip" aria-live="polite">
+        <el-icon :size="14"><Monitor /></el-icon>沙箱 {{ sandbox.running }}/{{ sandbox.cap }}<template v-if="sandbox.queued"> · 排队 {{ sandbox.queued }}</template><template v-if="sandbox.my && sandbox.my.position"> · 我第 {{ sandbox.my.position }} 位</template>
+      </span>
+
+      <!-- 文档水印（D139）：仅系统策略为「允许用户选择」时出现；开＝导出的文件附加操作人水印 -->
+      <button v-if="wmOptional" class="hh-pillbtn wm" :class="{ muted: !wmOn }" type="button"
+              :title="wmOn ? '导出的 Word / PDF / PPT / Excel 会附加操作人水印，点击关闭' : '导出的文件不带水印（审计仍会记录），点击开启'"
+              :aria-pressed="wmOn" @click="$emit('toggle-wm')">
+        <el-icon :size="14"><Stamp /></el-icon>水印：{{ wmOn ? '开' : '关' }}
+      </button>
+
       <button v-if="busy" class="hh-send stop" type="button" title="停止生成" @click="$emit('stop')">
         <el-icon :size="15"><VideoPause /></el-icon>
       </button>
@@ -98,7 +118,7 @@
  *  口径提醒：「知识范围：未选择」＝不检索直接回答（后端 kb_ids=[]）；选了库才会带出处。 */
 import { computed, nextTick, reactive, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
-import { Plus, ArrowDown, Top, Collection, MagicStick, Cpu, Files, Check, VideoPause, Paperclip, Lightning } from '@element-plus/icons-vue'
+import { Plus, ArrowDown, Top, Collection, MagicStick, Cpu, Files, Check, VideoPause, Paperclip, Lightning, Stamp, Monitor } from '@element-plus/icons-vue'
 
 const props = defineProps({
   modelValue: { type: String, default: '' },
@@ -117,12 +137,24 @@ const props = defineProps({
   modelSel: { type: String, default: '' },
   fastModel: { type: String, default: '' },              // 注册表首项（快速档）＝「自动」位
   thinkOn: { type: Boolean, default: false },
-  modelsLive: { type: Boolean, default: false }
+  modelsLive: { type: Boolean, default: false },
+  wmOn: { type: Boolean, default: true },                // D139：文档水印开关状态（父级按账号持久化）
+  wmOptional: { type: Boolean, default: false },         // 系统策略 optional 时才显示水印胶囊
+  sandbox: { type: Object, default: null }               // D150：沙箱占用 { running, cap, queued, my:{position} }；null＝旧后端，不显示
 })
 const emit = defineEmits(['update:modelValue', 'send', 'stop', 'attach', 'toggle-kb', 'set-kbs',
-  'pick-skill', 'clear-skill', 'clear-assistant', 'remove-attach', 'pick-mode', 'pick-model'])
+  'pick-skill', 'clear-skill', 'clear-assistant', 'remove-attach', 'open-attach', 'pick-mode', 'pick-model', 'toggle-wm'])
 const router = useRouter()
 const go = p => router.push(p)
+
+/** D150 沙箱胶囊的悬停说明：在跑 / 排队 / 上限，自己的位置 */
+const sandboxTip = computed(() => {
+  const s = props.sandbox
+  if (!s) return ''
+  const mine = s.my && s.my.position ? `；你的任务排第 ${s.my.position} 位` : ''
+  return `沙箱：生成文件、转换格式、运行代码共用的执行池。现在 ${s.running} 个在跑（上限 ${s.cap}）、${s.queued} 个在排队${mine}。`
+    + (s.running >= s.cap ? '已到上限，新任务会先排队。' : '')
+})
 
 const taEl = ref()
 const focused = ref(false)
@@ -137,7 +169,8 @@ const chips = computed(() => {
     tip: '本次使用的技能（点 ✕ 取消）', aria: '取消技能', ev: 'clear-skill' })
   const files = props.attachNames.length ? props.attachNames : (props.attachName ? [props.attachName] : [])
   files.forEach((name, i) => out.push({ k: 'f' + i + ':' + name, icon: Paperclip, label: name,
-    tip: '附件：随本任务每轮提供（点 ✕ 移除这一份）', aria: '移除附件 ' + name, ev: 'remove-attach', arg: i }))
+    tip: '附件：随本任务每轮提供；点文件名可预览，点 ✕ 移除这一份', aria: '移除附件 ' + name, ev: 'remove-attach', arg: i,
+    open: 'open-attach' }))
   return out
 })
 
@@ -149,11 +182,12 @@ const scopeLabel = computed(() => {
 })
 const allOn = computed(() => props.kbs.length > 0 && props.kbSels.length === props.kbs.length)
 
-/** 「自动」＝快速档且未开深度思考；深度思考开启时胶囊直接显示「深度思考」 */
+/** 「自动」＝快速档且未开深度模式；深度模式开启时胶囊直接显示「深度模式」（D141 改名：
+ *  它不只是「多想一段」，而是强档模型 + 思考段 + 知识库/工具编排的整套待遇） */
 const isAuto = computed(() => props.modelsLive && !props.thinkOn &&
   (!props.modelSel || props.modelSel === props.fastModel))
 const modelLabel = computed(() => !props.modelsLive ? '未接入'
-  : props.thinkOn ? '深度思考' : isAuto.value ? '自动' : props.modelSel)
+  : props.thinkOn ? '深度模式' : isAuto.value ? '自动' : props.modelSel)
 
 // ---------- 联想菜单（/ 技能、@ 知识库）----------
 const menu = reactive({ open: false, kind: 'skill', start: 0, idx: 0, items: [] })
@@ -246,17 +280,23 @@ defineExpose({ focus: () => taEl.value?.focus() })
 .pb textarea::placeholder { color: var(--hh-text3); }
 .pb textarea:disabled { opacity: .6; }
 .pb-chips { display: flex; flex-wrap: wrap; gap: 6px; padding: 0 2px 8px; }
-.pb-row { display: flex; align-items: center; gap: 4px; }
-.pb-row .sp { flex: 1; }
+/* 可换行：可用宽度放不下整行时胶囊折到下一行，发送/停止键靠 margin-left:auto 贴最后一行右端、始终可点
+ * （此前不换行 + 子项全 flex:none，窄视口下停止键被顶出可视区，生成中无法停止） */
+.pb-row { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; }
+.pb-row .hh-send { margin-left: auto; }
 /* 已选上下文 chip：品牌色浅底 + 发丝描边，✕ 移除 */
 .ctxchip { display: inline-flex; align-items: center; gap: 5px; height: 26px; padding: 0 4px 0 9px; border: 1px solid rgba(var(--hh-primary-rgb), .3);
   border-radius: 8px; background: var(--hh-primary-tint); color: var(--hh-primary); font-size: 12px; font-weight: 500; max-width: 220px; white-space: nowrap; }
 .ctxchip .el-icon { flex: none; opacity: .85; }
+.ctxchip .op { overflow: hidden; text-overflow: ellipsis; cursor: pointer; }
+.ctxchip .op:hover, .ctxchip .op:focus-visible { text-decoration: underline; outline: none; }
 .ctxchip .cx { display: inline-flex; align-items: center; justify-content: center; width: 18px; height: 18px; margin-left: 2px; border-radius: 5px;
   font-style: normal; font-size: 11px; cursor: pointer; opacity: .7; }
 .ctxchip .cx:hover { opacity: 1; background: rgba(var(--hh-primary-rgb), .15); }
-/* 联想菜单：浮在输入框内、底部一行之上 */
-.pb-menu { position: absolute; z-index: 5; left: 10px; right: 10px; bottom: 58px; max-height: 300px; overflow-y: auto;
+/* 输入区：联想菜单的定位基准（原先以整个 .pb 为基准、bottom:58px 按单行控件行写死，控件行折成两行后菜单压住第一行胶囊） */
+.pb-body { position: relative; }
+/* 联想菜单：底边离控件行 10px；左右 -4px 抵消 .pb 的 14px 内边距，与改动前（离 .pb 边 10px）等宽 */
+.pb-menu { position: absolute; z-index: 5; left: -4px; right: -4px; bottom: 10px; max-height: 300px; overflow-y: auto;
   padding: 6px; background: var(--hh-surface); border: 1px solid var(--hh-border); border-radius: 14px; box-shadow: var(--hh-shadow-md); }
 .pb-mh { display: flex; justify-content: space-between; padding: 6px 10px 5px; font-size: 11.5px; font-weight: 600; letter-spacing: .04em; color: var(--hh-text3); }
 .pb-mh span { font-weight: 400; letter-spacing: 0; }
@@ -270,4 +310,7 @@ defineExpose({ focus: () => taEl.value?.focus() })
 .pb-mi .tag { flex: none; font-size: 11px; color: var(--hh-text3); }
 .pb-mi.lnk { color: var(--hh-primary); font-size: 12.5px; }
 .pb-none { padding: 10px; text-align: center; font-size: 12.5px; color: var(--hh-text3); }
+/* D150 沙箱占用胶囊：只读；到上限时用警示色 */
+.hh-pillbtn.sb { cursor: default; color: var(--hh-text2); }
+.hh-pillbtn.sb.full { color: var(--hh-warn, #b45309); }
 </style>

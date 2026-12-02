@@ -5,6 +5,9 @@
 #                HANHAI_PG_URL（外部 PostgreSQL 连接串；不设则用本机 PostgreSQL 自动建角色建库）
 #                HANHAI_DB=sqlite（仅演示/试用：显式允许 SQLite；正式环境必须 PostgreSQL）
 set -euo pipefail
+# D148：密钥文件一律按 077 掩码生成——此前 cat > /etc/hanhai.env 之后才 chmod 600，中间有一段 0644 的窗口。
+# 第 5 步写完环境文件即恢复 022（服务单元文件等保持常规权限）
+umask 077
 
 HANHAI_HOME="${HANHAI_HOME:-/opt/hanhai}"
 HANHAI_PORT="${HANHAI_PORT:-8000}"
@@ -109,8 +112,36 @@ fi
 # 不写 HANHAI_SEED：演示数据默认不播种（演示账号是固定口令，正式环境不得带出）。
 # 第一个管理账号用部署初始化命令创建，见脚本末尾提示
 chmod 600 /etc/hanhai.env
+umask 022
 
 echo "== [6/7] 安装服务 =="
+# D151：对话里的保真格式转换（docx / xlsx / pptx / pdf 互转）与 Word/PPT/Excel 在线预览都靠 LibreOffice 无头模式；
+# 没有它时转换退回「按平台版式重排」、预览退回文本概览（产物上会如实标明），不中断安装。
+# 纯离线机：把 libreoffice-*.deb 与 fonts-noto-cjk*.deb 放进安装包 debs/ 目录；有 apt 源则直接装
+if command -v soffice >/dev/null 2>&1 || command -v libreoffice >/dev/null 2>&1; then
+  echo "LibreOffice：已就位（保真转换 / 在线预览可用）"
+elif ls "$SRC_DIR"/debs/libreoffice-core_*.deb >/dev/null 2>&1; then
+  { dpkg -i "$SRC_DIR"/debs/*.deb || apt-get -y -f install; } \
+    || echo "  [warn] LibreOffice 离线包安装失败（dpkg 报错见上）——格式转换退回重排、预览退回文本概览"
+else
+  { apt-get -o Acquire::Retries=0 -o Acquire::http::Timeout=10 -o Acquire::https::Timeout=10 update -qq \
+      && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+           libreoffice-writer libreoffice-calc libreoffice-impress libreoffice-draw fonts-noto-cjk fontconfig; } \
+    || echo "  [warn] 未能安装 LibreOffice（无 apt 源的离线机请把 libreoffice-*.deb 放进安装包 debs/ 目录后重跑）——格式转换退回重排、预览退回文本概览"
+fi
+# D148（HH-01）：代码工坊完整隔离依赖 bubblewrap，与下面写进服务单元的 HANHAI_CODELAB_REQUIRE_ISOLATION=1 配套——
+# 装不上时代码工坊按 fail-closed 停用，不退回「受限模式」（那等于让登录用户以服务账号身份跑任意代码）。
+# 纯离线机：把 bubblewrap_*.deb 放进安装包 debs/ 目录；有 apt 源则直接装；两样都没有只告警，不中断安装
+if command -v bwrap >/dev/null 2>&1; then
+  echo "bubblewrap：$(command -v bwrap) 已就位"
+elif ls "$SRC_DIR"/debs/bubblewrap_*.deb >/dev/null 2>&1; then
+  { dpkg -i "$SRC_DIR"/debs/bubblewrap_*.deb || apt-get -y -f install; } \
+    || echo "  [warn] bubblewrap 离线包安装失败（dpkg 报错见上）——代码工坊将停用"
+else
+  { apt-get -o Acquire::Retries=0 -o Acquire::http::Timeout=10 -o Acquire::https::Timeout=10 update -qq \
+      && apt-get install -y --no-install-recommends bubblewrap; } \
+    || echo "  [warn] 未能安装 bubblewrap（无 apt 源的离线机请把 bubblewrap_*.deb 放进安装包 debs/ 目录后重跑）——代码工坊将停用"
+fi
 if command -v systemctl >/dev/null; then
   AFTER_PG=""
   if [ "$LOCAL_PG" = "1" ]; then AFTER_PG=" postgresql.service"; fi
@@ -124,6 +155,9 @@ Wants=${AFTER_PG}
 User=hanhai
 WorkingDirectory=$HANHAI_HOME/app
 EnvironmentFile=/etc/hanhai.env
+# D148（HH-01）：代码工坊 fail-closed——本机达不到完整隔离就拒绝运行。要显式放开须在 /etc/hanhai.env
+# 里写 HANHAI_CODELAB_REQUIRE_ISOLATION=0（EnvironmentFile 的值优先于本行）
+Environment=HANHAI_CODELAB_REQUIRE_ISOLATION=1
 # 单 worker：进程内调度循环、模型注册表等运行时状态都在进程内存里，多 worker 会重复调度、
 # 配置互不一致（审计链写锁在 PostgreSQL 下另有跨进程 advisory 锁，但不改变前两条）
 ExecStart=$HANHAI_HOME/venv/bin/python -m uvicorn hanhai_server.main:app --host 0.0.0.0 --port $HANHAI_PORT --workers 1
@@ -138,6 +172,8 @@ else
   # 无 systemd（WSL/容器）：nohup 后台
   cd "$HANHAI_HOME/app"
   set -a; . /etc/hanhai.env; set +a
+  : "${HANHAI_CODELAB_REQUIRE_ISOLATION:=1}"      # D148：与 systemd 单元同口径（环境文件里显式写了的优先）
+  export HANHAI_CODELAB_REQUIRE_ISOLATION
   nohup "$HANHAI_HOME/venv/bin/python" -m uvicorn hanhai_server.main:app \
     --host 0.0.0.0 --port "$HANHAI_PORT" \
     > "$HANHAI_HOME/hanhai.log" 2>&1 &
@@ -168,6 +204,33 @@ if [ "$ok" = 1 ]; then
   echo " 生产建议：配置 nginx 反代 + TLS；为 PostgreSQL 配置 pg_dump 定时备份"
   if [ "$USE_SQLITE" = "1" ]; then
     echo " 注意：当前为 SQLite 演示模式，正式环境请改用 PostgreSQL"
+  fi
+  echo "=============================================================="
+  # D148：代码工坊隔离自检——以服务用户 hanhai 的身份实测 bubblewrap（如实报告，不改变安装结果）。
+  # NOT-ISOLATED 时服务照常运行，只是代码工坊按 fail-closed 停用（不退回「受限模式」放行）
+  iso="$(su -s /bin/sh hanhai -c 'command -v bwrap >/dev/null && bwrap --unshare-all --ro-bind / / --dev /dev --proc /proc --die-with-parent true && echo ISOLATED || echo NOT-ISOLATED' 2>/dev/null || echo NOT-ISOLATED)"
+  if [ "$iso" = "ISOLATED" ]; then
+    echo " 代码工坊完整隔离可用：bubblewrap 已能建起沙箱（断网 · 文件系统隔离）"
+  else
+    # 报错原文的最后一行（对照 docker-compose.isolation.yml 文件头的对照表）
+    why="$(su -s /bin/sh hanhai -c 'bwrap --unshare-all --ro-bind / / --dev /dev --proc /proc --die-with-parent true' 2>&1 | tail -1 || true)"
+    cat <<EOF
+ !!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+ !  代码工坊未达到完整隔离：代码运行已停用（fail-closed，不会退回「受限模式」放行）
+ !  不用代码工坊可忽略本提示。bwrap 报错原文：
+ !    ${why:-（bwrap 没有输出；查 journalctl -u hanhai 与 dmesg）}
+ !  要启用按顺序排查：
+ !    ① 安装 bubblewrap：apt-get install bubblewrap，或把 bubblewrap_*.deb 放进安装包 debs/ 后重跑
+ !    ② Ubuntu >= 23.10：bwrap 要有 AppArmor 放行 userns 才能建用户命名空间——发行版自带的
+ !       /etc/apparmor.d/bwrap 即含该权限；用 dpkg 离线装的，装完执行 systemctl restart apparmor 让它加载。
+ !       journalctl -k | grep -i 'apparmor="DENIED"' 有 bwrap 相关拒绝即这一条
+ !    ③ 宿主机用户命名空间：sysctl user.max_user_namespaces（须 > 0）；
+ !       kernel.unprivileged_userns_clone（有此开关须为 1）
+ !    ④ 以服务用户复核：su -s /bin/sh hanhai -c 'bwrap --unshare-all --ro-bind / / --dev /dev --proc /proc --die-with-parent true && echo OK'
+ !  应用内复核（需登录会话）：curl -s http://127.0.0.1:$HANHAI_PORT/api/codelab/sandbox（level 应为 isolated）
+ !  服务单元已设 HANHAI_CODELAB_REQUIRE_ISOLATION=1；确需放开须在 /etc/hanhai.env 显式写 =0（不建议）
+ !!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+EOF
   fi
   echo "=============================================================="
 else

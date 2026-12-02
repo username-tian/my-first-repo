@@ -22,19 +22,27 @@ from .registry import tool
           "required": ["title", "content"]},
       label="生成文档", timeout=60)
 async def gen_doc(args: dict, ctx) -> dict:
-    from ..sandbox import spawn_chatdoc, spawn_chatxls
+    from ..sandbox import doc_wm_mode, resolve_wm, spawn_chatdoc, spawn_chatxls
     from ..styles import STYLE_PACKS
-    title = str(args.get("title", ""))[:40].strip() or "对话产物"
-    fmt = args.get("fmt") if args.get("fmt") in ("docx", "pdf", "xlsx") else "docx"
-    style = args.get("style") if args.get("style") in STYLE_PACKS else ""
+    doc = getattr(ctx, "doc", None) or {}   # D139：对话流注入的本轮决策（水印 / 样式 / 继承的格式与文件名）；智能任务直调为空
+    _fmts = ("docx", "pdf", "xlsx")
+    title = doc.get("title") or str(args.get("title", ""))[:40].strip() or "对话产物"
+    fmt = next((f for f in (doc.get("fmt"), args.get("fmt")) if f in _fmts), "docx")
+    style = doc.get("style") or (args.get("style") if args.get("style") in STYLE_PACKS else "")
     content = str(args.get("content", ""))[:200_000]
+    wm = doc["wm"] if doc.get("wm") is not None else resolve_wm(await doc_wm_mode(), None)   # 模型不决定水印
     if fmt == "xlsx":                 # F-A：表格类内容直出 Excel（同款式样包/水印/审计）
-        art = await spawn_chatxls(ctx.user.username, title, content=content, style=style)
+        art = await spawn_chatxls(ctx.user.username, title, content=content, style=style, wm=wm)
     else:
         art = await spawn_chatdoc(ctx.user.username, title, content=content,
-                                  fmt=fmt, style=style)
+                                  fmt=fmt, style=style, wm=wm)
+    _q = int(art.get("queue_pos") or 0)      # D150：沙箱排队位置（0 = 已在渲染）
     return {"label": f"生成{fmt.upper()}《{title}》",
             "result": json.dumps({"ok": True, "name": art["name"], "fmt": fmt,
-                                  **({"style": style} if style else {})},
+                                  **({"style": style} if style else {}),
+                                  **({"queue_pos": _q,
+                                      "hint": f"文件已进入沙箱队列（排第 {_q} 位），渲染完成前下载会提示稍候；"
+                                              "照常告诉用户文件正在生成即可"} if _q else {})},
                                  ensure_ascii=False),
-            "artifact": {"id": art["id"], "name": art["name"], "ext": fmt}}
+            "artifact": {"id": art["id"], "name": art["name"], "ext": fmt, "style": style, "wm": wm,
+                         **({"queue_pos": _q} if _q else {})}}

@@ -197,27 +197,36 @@ def main():
 
     # ---- C4 上下文预算安全网：超预算会话「最新优先」装填，不报错、不静默切慢档 ----
     # 预算随模型窗口走（D136）：历史预算 = 窗口 − 输出预留（本地最多 1/4 窗口）− 余量 − 系统提示词 − 本轮问题。
-    # 隔离实例默认档是本地 4B（每槽 8192）：8192 − 2048 − 1024 − 系统(~1200) − 1920 字的问题(~1450) ≈ 2450，
-    # 只装得下 1 条长消息（~1440）→ 第 3 轮起超预算；换成更大的窗口，触发轮相应后移。所以这里不钉死
-    # 轮次（D136 之前钉 T1-T4 / T5 / T6，只在固定 7000 预算下成立，且只差 3 个 token）：
-    # 要求「第 2 轮（已带 1 条长消息）仍无提示」「第 5 轮前必定开始提示」「提示之后每轮都提示」。
+    # 隔离实例默认档是本地 4B（每槽 8192）：历史预算 8192 − 2048（输出预留，窗口的 1/4）− 1024（余量）
+    # − 系统提示词 − 本轮问题（1920 字≈1450 token）；每条长消息≈1440 token → 带得下 1～2 条，第 3～4 轮起溢出；
+    # 换成更大的窗口，触发轮相应后移。所以不钉死轮次，只钉行为（D136 之后溢出不再是「只带最近几条」）：
+    # ① 第 1～2 轮无提示；② 第 5 轮前必出现提示；③ 溢出轮自动把早期对话整理成要点（ctx 事件）；
+    # ④ 每一轮都由所选模型正常作答；⑤ 整理之后的下一轮松下来（不再溢出），再长一轮又溢出（低水位来回）；
+    # ⑥ 短问正常作答；⑦ 原文一条不少。
     print("C4 上下文预算安全网")
     big = ("会议纪要：本期质量控制评审覆盖设计输入、过程记录、不合格品处置与纠正措施四项，"
            "各部门须在五个工作日内闭环反馈，逾期纳入月度考核。" * 30)   # 1920 字：提问上限 2000 字，须留出后缀
-    conv2, _, _, ev1 = ask(t_ev, big + " 只回复：收到1。", None, "预算T1")
-    notes = ["ctxnote" in ev1]                    # T1：没有历史
+    conv2, ans1, _, ev1 = ask(t_ev, big + " 只回复：收到1。", None, "预算T1")
+    rows = [(1, "ctxnote" in ev1, "ctx" in ev1, "收到" in ans1)]      # (轮次, 有提示, 自动整理, 正常作答)
     for k in (2, 3, 4, 5):
         conv2, ans, _, evk = ask(t_ev, big + f" 只回复：收到{k}。", conv2, f"预算T{k}")
-        notes.append("ctxnote" in evk)
+        rows.append((k, "ctxnote" in evk, "ctx" in evk, "收到" in ans))
+    notes = [n for _k, n, _c, _a in rows]
     check("预算内各轮无提示（T1-T2）", not any(notes[:2]), str(notes))
-    first = notes.index(True) + 1 if True in notes else 99
     check("超预算后给出 ctxnote 提示（第 5 轮前）", True in notes, str(notes))
-    check("提示是连续的（超预算后每轮都提示）", all(notes[first - 1:]), str(notes))
-    check("超预算仍由所选模型正常作答（未切备用）", "收到" in ans and "端点" not in ans, ans[:40])
-    conv2, ans, _, ev6 = ask(t_ev, "只回复：收到6。", conv2, "预算T6（短问仍超）")
-    check("短问一轮同样受预算保护并提示", "ctxnote" in ev6 and "收到" in ans, str(sorted(ev6)))
+    check("溢出轮自动整理早期对话（ctx 事件）", any(c for _k, _n, c, _a in rows), str(rows))
+    check("每一轮都由所选模型正常作答（未切备用）", all(a for _k, _n, _c, a in rows), str(rows))
     st, h = call("GET", f"/api/chat/history/{conv2}", t=t_ev)
-    check("未带入≠删除：12 条原文俱在", st == 200 and len(h["messages"]) == 12, str(len(h["messages"])))
+    _s, r = call("DELETE", f"/api/chat/convs/{conv2}/ctx", {}, t=t_ev)   # 撤销自动整理：让下一轮重新溢出
+    check("自动整理的结果可以撤销（与手动压缩同一组字段）", st == 200 and (h.get("ctx") or {}).get("upto", 0) > 0
+          and r.get("ok"), (h.get("ctx"), r))
+    conv2, ans, _, ev6 = ask(t_ev, big + " 只回复：收到6。", conv2, "预算T6（撤销后再次溢出）")
+    check("撤销后再问一轮：照常溢出并再次自动整理", "ctxnote" in ev6 and "ctx" in ev6 and "收到" in ans,
+          str(sorted(ev6)))
+    conv2, ans, _, ev7 = ask(t_ev, "只回复：收到7。", conv2, "预算T7（短问）")
+    check("短问一轮正常作答", "收到" in ans and "端点" not in ans, ans[:40])
+    st, h = call("GET", f"/api/chat/history/{conv2}", t=t_ev)
+    check("未带入≠删除：14 条原文俱在", st == 200 and len(h["messages"]) == 14, str(len(h["messages"])))
 
     print(f"\n==== D127 结果：{len(OK)} PASS / {len(FAIL)} FAIL ====")
     for f in FAIL:

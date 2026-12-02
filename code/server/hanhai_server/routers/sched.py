@@ -18,7 +18,7 @@ from ..audit import write
 from ..auth import current_user, require_menu
 from ..llm_client import build_chain, complete
 from ..db import (Notification, RateHit, SchedRun, SchedTask, User, async_session)
-from .kb import _rank, _visible_ids
+from ..retrieval import _rank, _visible_ids   # A7
 
 # D129 菜单闸门：「定时任务」入口可被保密员从角色收回，接口必须同样拒绝（非只藏入口）
 router = APIRouter(prefix="/api", tags=["sched"],
@@ -125,7 +125,7 @@ async def _execute(task_id: int) -> None:
                         .where(Document.status == "active",
                                Document.enabled == True,      # noqa: E712
                                Document.kb_id == t.kb_id))).all()
-                    from .kb import query_vecs_for
+                    from ..embedding import query_vecs_for
                     kb_row = await s.get(KbSpace, t.kb_id)
                     qvs = await query_vecs_for(t.query, rows,
                                                kb_row.embed_model if kb_row else "")
@@ -258,6 +258,7 @@ async def scheduler_loop() -> None:
     print("[sched] 定时任务调度循环已启动（30s tick）")
     _usage_cleaned_day = ""     # D59：用量表滚动清理节流（每天一次）
     _alerts_day = ""            # F5（D97）：数据预警节流（每天一次）
+    _sbox_tick = -1             # D150：沙箱清扫节流（每 20 个 tick）
     # M7（D99）：多实例唯一调度——PG 下以会话级 advisory 锁竞选 leader，
     # 未取得者待机（不跑任务不清理不预警）；单实例/SQLite 不受影响
     _leader, _lead_conn = True, None
@@ -298,6 +299,15 @@ async def scheduler_loop() -> None:
                     await daily_alerts()
                 except Exception:
                     pass
+            # D150：沙箱清扫每 20 个 tick（约 10 分钟）一次，首个 tick 也跑一次（启动时残留的工作目录）。
+            # 只清沙箱工作目录、代码工坊过期临时目录、超容量预览缓存与 30 天前的登记行——产物与附件不动
+            _sbox_tick += 1
+            if _sbox_tick % 20 == 0:
+                from .. import sbox as _sbox
+                try:
+                    await _sbox.sweep()
+                except Exception as e:        # 清扫失败不影响调度
+                    print("[sched] 沙箱清扫失败:", type(e).__name__)
             async with async_session() as s:
                 due = (await s.execute(
                     select(SchedTask.id).where(

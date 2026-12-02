@@ -8,8 +8,16 @@ p() { printf "%-14s %s\n" "$1" "$2"; }
 
 # 对外端口
 curl -sf -o /dev/null -m 5 http://127.0.0.1/ && p "front :80" "OK" || p "front :80" "FAIL"
-VER=$(curl -sf -m 5 http://127.0.0.1:8000/openapi.json 2>/dev/null | grep -o '"version":"[^"]*"' | head -1)
-[ -n "$VER" ] && p "app :8000" "OK $VER" || p "app :8000" "FAIL"
+# D148（HH-04）：/openapi.json 只在开发模式挂载——版本号改从 /healthz 取（{"status":"ok","version":"x.y.z"}）
+VER=$(curl -sf -m 5 http://127.0.0.1:8000/healthz 2>/dev/null | grep -o '"version": *"[^"]*"' | head -1 | cut -d'"' -f4)
+[ -n "$VER" ] && p "app :8000" "OK 版本 $VER" || p "app :8000" "FAIL"
+# 代码工坊隔离自检（D148）：ISOLATED = bubblewrap 能在 app 容器内建起完整沙箱；
+# NOT-ISOLATED = 达不到完整隔离，代码运行已按 fail-closed 停用。不通时再打印 bwrap 报错原文的最后一行——
+# 对照 docker-compose.isolation.yml 文件头的对照表即可定位卡在哪一档（seccomp / /proc 遮蔽 / AppArmor）
+ISO=$(docker compose exec -T app sh -c 'command -v bwrap >/dev/null && bwrap --unshare-all --ro-bind / / --dev /dev --proc /proc --die-with-parent true && echo ISOLATED || echo NOT-ISOLATED' 2>/dev/null \
+  || echo "未知（app 容器未运行）")
+p "codelab" "隔离自检: $ISO"
+[ "$ISO" = "ISOLATED" ] || p "codelab-err" "自检报错: $(docker compose exec -T app sh -c 'bwrap --unshare-all --ro-bind / / --dev /dev --proc /proc --die-with-parent true' 2>&1 | tail -1)"
 
 # 容器态（10 容器应全 Up）
 echo "--- 容器 ---"

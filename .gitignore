@@ -20,6 +20,7 @@ code/server/backups/
 code/server/uploads/
 code/server/static/
 code/server/*.log
+code/server/mcp_work/
 tools/*.log
 
 # ---- 本地开发环境同步脚本（内嵌 VM SSH 凭据） ----
@@ -45,6 +46,8 @@ tools/pg-install/pgvector-master/
 tools/pg-install/build.log
 tools/pg-install/install.log
 tools/tunnel/
+# 开发机的 ngrok 公网隧道（脚本带本机凭据、日志带公网地址）：本机运行件，不入库
+code/server/tunnel/
 tools/imgserve/
 tools/vidstub/
 
@@ -90,3 +93,7 @@ _tmp/
 
 # ---- 运行日志（全局兜底：任何 .log 都是运行产物，不得入库） ----
 *.log
+# 高峰压测的逐请求流水（--journal 时每小时数千行）
+code/tests/out/peak_load/
+# 其余套件 / 探针的输出目录（样本全文、运行日志；D146 的对照采样含模型回答原文）
+code/tests/out/

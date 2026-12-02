@@ -29,6 +29,9 @@ _ACT = {
     "retrieval": "检索调用", "codelab_run": "代码运行", "codelab_ai": "AI 助手",   # codelab 两键随 D79 模块下线，保留供历史审计展示
     "sched_add": "建定时任务", "sched_run": "定时运行", "sched_toggle": "任务启停", "sched_del": "删定时任务",
     "bid_review": "标书审查", "bid_draft": "标书制作", "bid_export": "标书导出",
+    "builtin_prompt_set": "内置提示词", "docwm_set": "文档水印", "wm_set": "屏幕水印",   # D146 / D139 / D39 治理配置
+    "kb_scope_mode_set": "选库口径",   # D149
+    "sbox_limits_set": "沙箱限额", "sbox_sweep": "沙箱清扫",   # D150
 }
 
 

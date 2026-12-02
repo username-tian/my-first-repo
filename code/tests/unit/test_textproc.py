@@ -21,6 +21,46 @@ def test_split_chunks_aggregates_blank_line_paragraphs():
     assert "".join(c.replace("\n", "") for c in chunks) == doc.replace("\n", "")   # 不丢字
 
 
+def test_split_chunks_cuts_long_paragraphs_at_sentence_bounds():
+    """D152：超过 chunk_size 的长段落按句子边界再切——此前整段成一块（几千字的条款一篇就是一片）。"""
+    para = "".join(f"第{i}条 本条款规定相关事项按流程办理。" for i in range(40))     # 约 760 字、没有空行
+    chunks = tp.split_chunks(para, chunk_size=300)
+    assert len(chunks) >= 3 and all(len(c) <= 300 for c in chunks)
+    assert "".join(chunks) == para                                               # 不丢字（overlap=0）
+    assert all(c.endswith(("。",)) for c in chunks[:-1])                        # 在句界处切
+    huge = "无标点" * 300                                                         # 单句超长：硬切
+    assert all(len(c) <= 300 for c in tp.split_chunks(huge, chunk_size=300))
+
+
+def test_split_chunks_overlap_repeats_tail_at_sentence_boundaries():
+    """D152：相邻块带重叠——新块开头重复上一块结尾约 overlap 字，交界处的句子在两块里都读得全。"""
+    paras = [f"第{i}条 " + "内容" * 60 + "。" for i in range(12)]
+    doc = "\n\n".join(paras)
+    chunks = tp.split_chunks(doc, chunk_size=300, overlap=50)
+    assert len(chunks) > 3
+    overlap = 50
+    for prev, nxt in zip(chunks, chunks[1:]):
+        head = nxt.split("\n")[0]
+        assert head and prev.endswith(head), (prev[-60:], nxt[:60])            # 新块开头 = 上一块结尾
+        assert overlap // 2 <= len(head) <= 75                        # 整句 25～75 字，或硬取 50 字
+    assert all(len(c) <= 300 + 76 for c in chunks)
+    # 重叠只重复、不丢字：去掉每块开头的重叠后拼起来等于原文
+    joined = chunks[0].replace("\n", "")
+    for c in chunks[1:]:
+        body = c.replace("\n", "")
+        k = max((i for i in range(80, 0, -1) if body[:i] and joined.endswith(body[:i])), default=0)
+        joined += body[k:]
+    assert joined == doc.replace("\n", "")
+
+
+def test_split_chunks_default_is_unchanged_for_research_and_bid():
+    """研究 / 标书 / 智能体自己切块时不带 overlap：行为与 D152 之前一致（只多出长段落再切这一项）。"""
+    paras = [f"第{i}条 " + "内容" * 60 for i in range(12)]
+    doc = "\n\n".join(paras)
+    assert tp.split_chunks(doc, chunk_size=300) == tp.split_chunks(doc, chunk_size=300, overlap=0)
+    assert tp.KB_CHUNK_SIZE == 700 and tp.KB_CHUNK_OVERLAP == 50
+
+
 def test_bm25_tokens_handles_chinese_and_ascii():
     toks = tp.bm25_tokens("差旅住宿标准 Travel-Expense 450元")
     assert "travel" in toks and "expense" in toks and "450" in toks

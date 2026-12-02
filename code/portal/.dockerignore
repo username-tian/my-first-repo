@@ -1,0 +1,13 @@
+# D148（HH-12）：门户镜像构建上下文（Dockerfile.front 的 context = code/portal）
+# 镜像在容器里 npm ci + npm run build，只需要源码与 package*.json ——
+# 开发机的 node_modules / dist 不能带进上下文（体积大，且平台不同的依赖会覆盖容器内的安装）。
+node_modules
+dist
+.env*
+*.log
+.git
+.vscode
+.idea
+Thumbs.db
+**/Thumbs.db
+**/.DS_Store

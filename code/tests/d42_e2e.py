@@ -48,6 +48,8 @@ def login(u, p=None):
 
 
 def chat(t, body, timeout=180):
+    if os.environ.get("MODEL"):            # 可钉模型（如全局默认已切 30B 时按基线 4B 跑）；不设则走服务端默认
+        body = {**body, "model": os.environ["MODEL"]}
     st, raw, _ = call("POST", "/api/chat/stream", body, t, raw=True, timeout=timeout)
     raw = raw.decode("utf-8", "replace")
     ds = [json.loads(l[6:]) for l in raw.splitlines() if l.startswith("data: ")]

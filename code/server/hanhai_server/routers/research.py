@@ -163,9 +163,9 @@ async def _kb_basis(dim: str, dim_desc: str, username: str, kb_ids: list[int]) -
     if not kb_ids:
         return ""
     try:
-        from .kb import retrieval, RetrQuery
+        from ..retrieval import retrieve, RetrQuery
         u = SimpleNamespace(username=username, role="user")
-        r = await retrieval(RetrQuery(query=f"{dim} {dim_desc}", kb_ids=kb_ids, top_k=3), u)
+        r = await retrieve(RetrQuery(query=f"{dim} {dim_desc}", kb_ids=kb_ids, top_k=3), u)
         hits = r.get("records", [])[:3]
         return "审查依据（制度库检索，须与材料一致才可引用）：\n" + "\n".join(
             f"- 《{h['doc_title']}》段{h['page_no']}：{h['content'][:160]}" for h in hits) + "\n" \

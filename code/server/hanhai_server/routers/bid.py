@@ -284,9 +284,9 @@ async def _run_review(task_id: int, tenders: list[FileUpload], bids: list[FileUp
 async def _kb_material(query: str, username: str, kb_ids: list[int]) -> str:
     """制作引用知识库素材：复用 kb 检索链（可见性过滤），失败静默降级为空。"""
     try:
-        from .kb import retrieval, RetrQuery
+        from ..retrieval import retrieve, RetrQuery
         u = SimpleNamespace(username=username, role="user")
-        r = await retrieval(RetrQuery(query=query, kb_ids=kb_ids, top_k=3), u)
+        r = await retrieve(RetrQuery(query=query, kb_ids=kb_ids, top_k=3), u)
         hits = r.get("records", [])[:3]
         return "可引用的公司素材（须与事实一致）：\n" + "\n".join(
             f"- 《{h['doc_title']}》段{h['page_no']}：{h['content'][:160]}" for h in hits) + "\n" \

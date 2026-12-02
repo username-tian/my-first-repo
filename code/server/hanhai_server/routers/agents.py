@@ -112,7 +112,7 @@ async def agent_import(file: UploadFile = File(...), u=Depends(require_menu("ass
     安全：仅收 .md（≤20 个 / 总 2MB），防 zip-slip，写审计。"""
     if not (file.filename or "").lower().endswith(".zip"):
         raise HTTPException(400, "仅支持 .zip 技能包")
-    data = await file.read()
+    data = await file.read(2 * 1024 * 1024 + 1)     # D147 / HH-08：带上限读，超限的只多读 1 字节
     if len(data) > 2 * 1024 * 1024:
         raise HTTPException(400, "技能包过大（>2MB）")
     try:
@@ -180,7 +180,8 @@ async def agent_draft(b: DraftIn, u=Depends(require_menu("assistant"))):
     _stats: dict = {}
     try:
         raw = await complete([{"role": "user", "content": prompt}], _chain,
-                             max_tokens=900, stats=_stats)
+                             max_tokens=900, stats=_stats,
+                             utility=True)   # D145：智能体草案是无前缀小调用，走工具槽不碰会话槽
         from ..usage import log_usage_mixed
         await log_usage_mixed(u.username, _stats.get("model", ""),
                               _stats.get("usage"), prompt, raw, scene="draft")

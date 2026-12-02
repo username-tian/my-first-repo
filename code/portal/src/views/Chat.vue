@@ -1,229 +1,264 @@
 <template>
   <div class="work" v-drop="{ exts: ATTACH_EXTS, onDrop: dropAttach }">
-    <!-- 整页都是拖放区：文件拖进来即作为本任务附件 -->
-    <!-- ================= 新任务页 ================= -->
-    <section v-if="!started" class="home">
-      <h1 class="greet">{{ greet }}，{{ user?.display_name || '欢迎' }}</h1>
-      <div v-if="proEntries.length" class="hh-seg seg">
-        <button type="button" :class="{ on: mode === 'office' }" @click="mode = 'office'"><el-icon :size="15"><Briefcase /></el-icon>日常办公</button>
-        <button type="button" :class="{ on: mode === 'pro' }" @click="mode = 'pro'"><el-icon :size="15"><Grid /></el-icon>专业工作台</button>
-      </div>
-      <div class="entries">
-        <template v-if="mode === 'office'">
-          <!-- 场景入口来自真实数据（内置技能 + 我的专家）：点一下只把示例填进输入框，不直接发送 -->
-          <button v-for="c in officeEntries" :key="c.key" type="button" class="hh-entry" :title="c.desc" @click="useEntry(c)">
-            <el-icon :size="15"><component :is="c.icon" /></el-icon>{{ c.name }}
-          </button>
-          <router-link v-if="hasMenu('assistant')" class="hh-entry" to="/assistant?tab=expert" title="全部专家与技能">更多 ›</router-link>
-        </template>
-        <template v-else>
-          <router-link v-for="p in proEntries" :key="p.key" class="hh-entry" :to="p.path" :title="p.d">
-            <el-icon :size="15"><component :is="p.icon" /></el-icon>{{ p.t }}
-          </router-link>
-        </template>
-      </div>
-      <div class="hint" :class="{ show: hint }" aria-live="polite">{{ hint }}</div>
-      <PromptBox ref="heroBox" v-model="q" variant="hero" :disabled="busy || ctxBusy" :busy="busy"
-                 :kbs="kbOptions" :kb-sels="kbSels" :skills="skills" :skill-sel="skillSel" :assistant-name="assistantName"
-                 :attach-names="attachNames" :models="models" :model-sel="modelSel" :fast-model="models[0] || ''"
-                 :think-on="thinkOn" :models-live="modelsLive"
-                 @send="send" @stop="stopGen" @attach="attachInput?.click()" @toggle-kb="toggleKb" @set-kbs="setKbs"
-                 @pick-skill="v => skillSel = v" @clear-skill="skillSel = ''" @clear-assistant="clearAssistant"
-                 @remove-attach="removeAttach" @pick-mode="pickMode" @pick-model="pickModel" />
-      <div class="home-foot">回答仅供参考，请以正式文件为准</div>
-    </section>
-
-    <!-- ================= 任务页：对话区 + 产物区 ================= -->
-    <section v-else class="task" :class="{ nopanel: !panelOpen }">
-      <div class="conv">
-        <div class="thead">
-          <b :title="currentTitle">{{ currentTitle }}</b>
-          <span v-if="assistantName" class="schip">{{ assistantName }}</span>
-          <span class="sp" />
-          <el-popover v-model:visible="moreOpen" placement="bottom-end" :width="216" trigger="click" popper-class="hh-navpop" :show-arrow="false">
-            <template #reference>
-              <button class="hh-iconbtn" type="button" title="更多"><el-icon><MoreFilled /></el-icon></button>
-            </template>
-            <div @click="moreOpen = false">
-              <button class="np-i" type="button" @click="renameCurrent"><el-icon><EditPen /></el-icon>重命名</button>
-              <button class="np-i" type="button" :disabled="!canCompress" :title="ctxTip" @click="compressCtx">
-                <el-icon><Files /></el-icon>精简早期对话
-              </button>
-              <button class="np-i" type="button" @click="newChat"><el-icon><Plus /></el-icon>新建任务</button>
-            </div>
-          </el-popover>
-          <button class="hh-iconbtn" :class="{ on: panelOpen }" type="button" title="产物区" @click="panelOpen = !panelOpen">
-            <el-icon><Expand /></el-icon>
-          </button>
+    <div class="wgrid" :class="{ panel: panelOpen }">
+      <!-- 整页都是拖放区：文件拖进来即作为本任务附件 -->
+      <!-- ================= 新任务页 ================= -->
+      <section v-if="!started" class="home">
+        <h1 class="greet">{{ greet }}，{{ user?.display_name || '欢迎' }}</h1>
+        <div v-if="proEntries.length" class="hh-seg seg">
+          <button type="button" :class="{ on: mode === 'office' }" @click="mode = 'office'"><el-icon :size="15"><Briefcase /></el-icon>日常办公</button>
+          <button type="button" :class="{ on: mode === 'pro' }" @click="mode = 'pro'"><el-icon :size="15"><Grid /></el-icon>专业工作台</button>
         </div>
+        <div class="entries">
+          <template v-if="mode === 'office'">
+            <!-- 场景入口来自真实数据（内置技能 + 我的专家）：点一下只把示例填进输入框，不直接发送 -->
+            <button v-for="c in officeEntries" :key="c.key" type="button" class="hh-entry" :title="c.desc" @click="useEntry(c)">
+              <el-icon :size="15"><component :is="c.icon" /></el-icon>{{ c.name }}
+            </button>
+            <router-link v-if="hasMenu('assistant')" class="hh-entry" to="/assistant?tab=expert" title="全部专家与技能">更多 ›</router-link>
+          </template>
+          <template v-else>
+            <router-link v-for="p in proEntries" :key="p.key" class="hh-entry" :to="p.path" :title="p.d">
+              <el-icon :size="15"><component :is="p.icon" /></el-icon>{{ p.t }}
+            </router-link>
+          </template>
+        </div>
+        <div class="hint" :class="{ show: hint }" aria-live="polite">{{ hint }}</div>
+        <PromptBox ref="heroBox" v-model="q" variant="hero" :disabled="busy || ctxBusy" :busy="busy"
+                   :kbs="kbOptions" :kb-sels="kbSels" :skills="skills" :skill-sel="skillSel" :assistant-name="assistantName"
+                   :attach-names="attachNames" :models="models" :model-sel="modelSel" :fast-model="models[0] || ''"
+                   :think-on="thinkOn" :models-live="modelsLive" :wm-on="wmOn" :wm-optional="wmOptional" :sandbox="sandbox"
+                   @send="send" @stop="stopGen" @attach="attachInput?.click()" @toggle-kb="toggleKb" @set-kbs="setKbs"
+                   @pick-skill="v => skillSel = v" @clear-skill="skillSel = ''" @clear-assistant="clearAssistant"
+                   @remove-attach="removeAttach" @open-attach="openAttach" @pick-mode="pickMode" @pick-model="pickModel" @toggle-wm="toggleWm" />
+        <div class="home-foot">回答仅供参考，请以正式文件为准</div>
+      </section>
 
-        <div class="log" ref="logEl" @click="onLogClick">
-          <!-- 精简分界卡（D127）：以上 N 条已压成摘要（原文可展开、可撤销） -->
-          <div v-if="ctxUpto && oldCount" class="ctxcard">
-            <div class="ctxline">
-              <el-icon :size="13"><CopyDocument /></el-icon>
-              <span>以上 {{ oldCount }} 条已精简为摘要（{{ ctxSummary.length }} 字）· 后续提问只带摘要与最近几轮</span>
-              <button class="ctxop" type="button" @click="ctxOpen = !ctxOpen">{{ ctxOpen ? '收起摘要' : '查看摘要' }}</button>
-              <button class="ctxop" type="button" @click="toggleCtxExpand">{{ ctxExpand ? '收起原文' : '展开原文' }}</button>
-              <button class="ctxop" type="button" :disabled="ctxBusy" @click="restoreCtx">撤销</button>
-            </div>
-            <div v-if="ctxOpen" class="ctxsum">{{ ctxSummary }}</div>
+      <!-- ================= 任务页：对话区 + 产物区 ================= -->
+      <section v-else class="task">
+        <div class="conv">
+          <div class="thead">
+            <b :title="currentTitle">{{ currentTitle }}</b>
+            <span v-if="assistantName" class="schip">{{ assistantName }}</span>
+            <span class="sp" />
+            <el-popover v-model:visible="moreOpen" placement="bottom-end" :width="216" trigger="click" popper-class="hh-navpop" :show-arrow="false">
+              <template #reference>
+                <button class="hh-iconbtn" type="button" title="更多"><el-icon><MoreFilled /></el-icon></button>
+              </template>
+              <div @click="moreOpen = false">
+                <button class="np-i" type="button" @click="renameCurrent"><el-icon><EditPen /></el-icon>重命名</button>
+                <button class="np-i" type="button" :disabled="!canCompress" :title="ctxTip" @click="compressCtx">
+                  <el-icon><Files /></el-icon>精简早期对话
+                </button>
+                <button class="np-i" type="button" @click="newChat"><el-icon><Plus /></el-icon>新建任务</button>
+              </div>
+            </el-popover>
+            <button class="hh-iconbtn" :class="{ on: panelOpen }" type="button" title="产物区" @click="panelOpen = !panelOpen">
+              <el-icon><Expand /></el-icon>
+            </button>
           </div>
 
-          <div v-for="(m, i) in shownMsgs" :key="m._k" class="msg" :class="[m.role, { editing: editing === m }]">
-            <!-- 用户消息：右对齐浅底气泡；最后一条可编辑后重发（D68） -->
-            <div v-if="m.role === 'user'" class="bubble">
-              <!-- 这轮提问带的附件（可以有多份，D135）；旧消息只有 file 一个名字 -->
-              <div v-for="(fn, k) in (m.files ?? (m.file ? [m.file] : []))" :key="k" class="ufile" :title="fn">
-                <el-icon :size="12"><Paperclip /></el-icon>{{ fn }}</div>
-              <div v-if="editing === m" class="ueditbox">
-                <div class="uedittag">编辑问题 · 保存后将删除旧回答并重新生成</div>
-                <el-input v-model="editDraft" type="textarea" :autosize="{ minRows: 1, maxRows: 6 }" />
-                <div class="ueditops">
-                  <el-button size="small" @click="editing = null">取消</el-button>
-                  <el-button size="small" type="primary" :disabled="!editDraft.trim()" @click="saveEdit(m)">保存并发送</el-button>
-                </div>
+          <div class="log" ref="logEl" @click="onLogClick">
+            <!-- 精简分界卡（D127）：以上 N 条已压成摘要（原文可展开、可撤销） -->
+            <div v-if="ctxUpto && oldCount" class="ctxcard">
+              <div class="ctxline">
+                <el-icon :size="13"><CopyDocument /></el-icon>
+                <span>以上 {{ oldCount }} 条已精简为摘要（{{ ctxSummary.length }} 字）· 后续提问只带摘要与最近几轮</span>
+                <button class="ctxop" type="button" @click="ctxOpen = !ctxOpen">{{ ctxOpen ? '收起摘要' : '查看摘要' }}</button>
+                <button class="ctxop" type="button" @click="toggleCtxExpand">{{ ctxExpand ? '收起原文' : '展开原文' }}</button>
+                <button class="ctxop" type="button" :disabled="ctxBusy" @click="restoreCtx">撤销</button>
               </div>
-              <div v-else class="uwrap">
-                <span v-html="esc(m.text) || '…'" />
-                <button v-if="m.id && isLastUser(i) && !busy" class="uedit" title="编辑后重新发送" @click="startEdit(m)">编辑</button>
-              </div>
+              <div v-if="ctxOpen" class="ctxsum">{{ ctxSummary }}</div>
             </div>
 
-            <!-- 助手消息：头像 + 状态行 + 过程 + 正文 + 产物 + 操作行 -->
-            <template v-else>
-              <div class="aav">瀚</div>
-              <div class="body">
-                <!-- 状态行：生成中「正在处理 · N 秒」；完成后「已完成 · N 秒 · K 步」（有步骤才可展开） -->
-                <div v-if="m._err || isLive(m, i) || m.tools?.length || (m._ms || 0) >= 5000" class="stat">
-                  <template v-if="m._err"><i class="dot bad" />未完成</template>
-                  <template v-else-if="isLive(m, i)"><i class="dot run" />正在处理 · {{ liveSecs(m) }} 秒</template>
-                  <button v-else type="button" class="statbtn" :disabled="!m.tools?.length" @click="m._tsOpen = !m._tsOpen">
-                    <i class="dot" />已完成<template v-if="m._ms"> · {{ secs(m._ms) }} 秒</template>
-                    <template v-if="m.tools?.length">&nbsp;· {{ m.tools.length }} 步<el-icon class="car" :size="12" :class="{ open: m._tsOpen }"><CaretRight /></el-icon></template>
-                  </button>
-                </div>
-                <div v-if="m.tools?.length && m._tsOpen" class="steps">
-                  <div v-for="(t, j) in m.tools" :key="j"><i />{{ j + 1 }}. {{ t.label || t }}</div>
-                </div>
-                <div v-if="isLive(m, i) && (m.tool || (m.prog && !m.text && !m.think))" class="toolrun"><i class="dot run" />{{ m.tool || m.prog }}</div>
-
-                <!-- 思考过程（推理模型）：生成中实时展开跟随，完成后自动收起、可手动开合（D49 三态） -->
-                <div v-if="m.think" class="think"
-                     :class="{ open: m._thinkOpen === true || (isLive(m, i) && m._thinkOpen !== false) }">
-                  <button class="think-h" type="button" @click="toggleThink(m, i)">
-                    <i class="tdot" />{{ isLive(m, i) ? '思考中 · 实时' : '思考过程' }}
-                    <span class="tn">{{ isLive(m, i) ? m.think.length + ' 字' : (m._thinkOpen === true ? '收起' : '展开') }}</span>
-                  </button>
-                  <div v-if="m._thinkOpen === true || (isLive(m, i) && m._thinkOpen !== false)" class="think-b">{{ m.think.slice(-600) }}</div>
-                </div>
-                <div v-if="isLive(m, i) && !m.text && !m.think && !m.tool && !m.prog" class="waitdots"><span></span><span></span><span></span></div>
-
-                <div class="md" :class="{ typing: isLive(m, i) }" v-html="md(m.text) || (isLive(m, i) ? '' : '…')"></div>
-
-                <!-- 出错：独立提示 + 重试（此前把原始错误文字拼进回答正文） -->
-                <div v-if="m._err" class="errbox" role="alert">
-                  <el-icon :size="15"><WarningFilled /></el-icon><span>{{ m._err }}</span>
-                  <button type="button" class="op" @click="retry(m)">重试</button>
-                </div>
-
-                <div v-for="(sv, ci) in m.charts" :key="ci" class="chartsvg" v-html="sv"></div>
-
-                <!-- 引用出处 -->
-                <div v-if="m.citations?.length || m.filtered_out" class="cites">
-                  <div v-for="(c, j) in m.citations" :key="j" class="cite" :class="{ open: openCite === c.id }"
-                       @click="openCite = openCite === c.id ? null : c.id">
-                    <div class="cline">
-                      <b>[{{ j + 1 }}]</b> {{ c.doc_title }} · 第{{ c.page_no }}段
-                      <span class="exp">{{ openCite === c.id ? '收起' : '查看原文' }}</span>
-                    </div>
-                    <div v-if="openCite === c.id" class="raw">{{ c.content }}</div>
+            <div v-for="(m, i) in shownMsgs" :key="m._k" class="msg" :class="[m.role, { editing: editing === m }]">
+              <!-- 用户消息：右对齐浅底气泡；最后一条可编辑后重发（D68） -->
+              <div v-if="m.role === 'user'" class="bubble">
+                <!-- 这轮提问带的附件（可以有多份，D135）；旧消息只有 file 一个名字 -->
+                <!-- 带 id 的附件可点开预览 / 下载（D141）；旧消息回查不到 id 的只显示文件名 -->
+                <div v-for="(fn, k) in (m.files ?? (m.file ? [m.file] : []))" :key="k" class="ufile"
+                     :class="{ link: m.file_ids?.[k] }" :title="m.file_ids?.[k] ? '点开预览 / 下载' : fn"
+                     :role="m.file_ids?.[k] ? 'button' : undefined" :tabindex="m.file_ids?.[k] ? 0 : undefined"
+                     @click="openFile(m.file_ids?.[k], fn)" @keyup.enter="openFile(m.file_ids?.[k], fn)">
+                  <el-icon :size="12"><Paperclip /></el-icon>{{ fn }}</div>
+                <div v-if="editing === m" class="ueditbox">
+                  <div class="uedittag">编辑问题 · 保存后将删除旧回答并重新生成</div>
+                  <el-input v-model="editDraft" type="textarea" :autosize="{ minRows: 1, maxRows: 6 }" />
+                  <div class="ueditops">
+                    <el-button size="small" @click="editing = null">取消</el-button>
+                    <el-button size="small" type="primary" :disabled="!editDraft.trim()" @click="saveEdit(m)">保存并发送</el-button>
                   </div>
-                  <div v-if="m.filtered_out" class="cite fgate">已滤除 {{ m.filtered_out }} 条与问题无关的内容</div>
                 </div>
-
-                <!-- 产物卡：点卡片在右侧产物区打开；右侧图标钮直接下载 -->
-                <div v-if="m.artifact" class="artcard">
-                  <button type="button" class="art" :title="canPreview(m.artifact) ? '预览' : '在产物区打开'" @click="openArt(m.artifact)">
-                    <span class="fi" :class="fiKind(m.artifact.ext)"><el-icon :size="17"><component :is="fiIcon(m.artifact.ext)" /></el-icon></span>
-                    <span class="ainfo"><b>{{ m.artifact.name }}.{{ m.artifact.ext || 'docx' }}</b><small>{{ fiLabel(m.artifact.ext) }}</small></span>
-                  </button>
-                  <button class="hh-iconbtn" type="button" title="下载" :disabled="dlBusy" @click="dlArt(m.artifact)">
-                    <el-icon :class="{ 'is-loading': dlBusy }"><Download /></el-icon>
-                  </button>
-                </div>
-
-                <!-- 操作行（图标）：复制 / 重新生成 / 导出 ▾ / 更多 ▾（版式、存为技能） -->
-                <div class="ops">
-                  <button class="hh-iconbtn" type="button" :title="copied === m ? '已复制' : '复制'" @click="copyMsg(m)">
-                    <el-icon><Check v-if="copied === m" /><CopyDocument v-else /></el-icon>
-                  </button>
-                  <button v-if="i >= shownMsgs.length - 2" class="hh-iconbtn" type="button" title="重新生成" @click="regen">
-                    <el-icon><Refresh /></el-icon>
-                  </button>
-                  <el-dropdown v-if="m.id" trigger="click" placement="bottom-end" @command="fmt => toDocMsg(m, fmt)">
-                    <button class="hh-iconbtn" type="button" title="导出 Word / PDF / Excel / PPT" :disabled="m._doc">
-                      <el-icon :class="{ 'is-loading': m._doc }"><Download /></el-icon>
-                    </button>
-                    <template #dropdown>
-                      <el-dropdown-menu>
-                        <el-dropdown-item command="docx">Word 文档</el-dropdown-item>
-                        <el-dropdown-item command="pdf">PDF</el-dropdown-item>
-                        <el-dropdown-item command="xlsx">Excel 表格</el-dropdown-item>
-                        <el-dropdown-item v-if="caps.ppt" command="ppt">PPT 演示</el-dropdown-item>
-                      </el-dropdown-menu>
-                    </template>
-                  </el-dropdown>
-                  <el-popover v-model:visible="m._more" placement="bottom-end" :width="232" trigger="click" popper-class="hh-navpop" :show-arrow="false">
-                    <template #reference>
-                      <button class="hh-iconbtn" type="button" title="更多"><el-icon><MoreFilled /></el-icon></button>
-                    </template>
-                    <div class="np-h">导出版式</div>
-                    <button v-for="s in stylePackOpts" :key="s.id || '_d'" type="button" class="np-i"
-                            :class="{ on: (m._style || '') === s.id }" @click="m._style = s.id">
-                      <el-icon><Check v-if="(m._style || '') === s.id" /><Document v-else /></el-icon>{{ s.name }}
-                    </button>
-                    <div class="np-div" />
-                    <button class="np-i" type="button" @click="m._more = false; openSkillify(m)"><el-icon><MagicStick /></el-icon>存为技能</button>
-                  </el-popover>
-                </div>
-
-                <!-- 追问建议：点一下直接提问 -->
-                <div v-if="i === shownMsgs.length - 1 && m.suggest?.length" class="suggest">
-                  <button v-for="(s, j) in m.suggest" :key="j" type="button" class="hh-entry" @click="q = s; send()">{{ s }}</button>
+                <div v-else class="uwrap">
+                  <span v-html="esc(m.text) || '…'" />
+                  <button v-if="m.id && isLastUser(i) && !busy" class="uedit" title="编辑后重新发送" @click="startEdit(m)">编辑</button>
                 </div>
               </div>
-            </template>
+
+              <!-- 助手消息：头像 + 状态行 + 过程 + 正文 + 产物 + 操作行 -->
+              <template v-else>
+                <div class="aav">瀚</div>
+                <div class="body">
+                  <!-- 状态行：生成中「正在处理 · N 秒」；完成后「已完成 · N 秒 · K 步」（有步骤才可展开）；被停止的也带秒数与悬停明细（D141） -->
+                  <div v-if="m._err || m.status === 'cancelled' || isLive(m, i) || m.tools?.length || (m._ms || 0) >= 5000" class="stat" :title="m.status === 'cancelled' && m.stats ? statTip(m) : undefined">
+                    <template v-if="m._err"><i class="dot bad" />未完成</template>
+                    <template v-else-if="m.status === 'cancelled'"><i class="dot bad" />已停止 · 回答不完整<template v-if="m._ms"> · {{ secs(m._ms) }} 秒</template></template>
+                    <template v-else-if="isLive(m, i)"><i class="dot run" />正在处理 · {{ liveSecs(m) }} 秒<template v-if="m.artifact && m.artifact.queue"> · 文件在沙箱排队（第 {{ m.artifact.queue }} 位）</template></template>
+                    <button v-else type="button" class="statbtn" :disabled="!m.tools?.length && !m.stats" :title="statTip(m)" @click="m.tools?.length && (m._tsOpen = !m._tsOpen)">
+                      <i class="dot" />已完成<template v-if="m._ms"> · {{ secs(m._ms) }} 秒</template>
+                      <template v-if="m.tools?.length">&nbsp;· {{ m.tools.length }} 步<el-icon class="car" :size="12" :class="{ open: m._tsOpen }"><CaretRight /></el-icon></template>
+                    </button>
+                  </div>
+                  <div v-if="m.tools?.length && m._tsOpen" class="steps">
+                    <div v-for="(t, j) in m.tools" :key="j"><i />{{ j + 1 }}. {{ t.label || t }}</div>
+                  </div>
+                  <!-- 阶段行（D140 phase）：工具名 / 进度 / 正在停止 / 等待心跳，正文一开始就收起
+                       （整理早期对话的进度走 prog，服务端只在一帧上标 compacting、随即被覆盖，不单列） -->
+                  <div v-if="isLive(m, i) && (m.tool || m.phase === 'cancelling' || ((m.prog || m.wait) && !m.text && !m.think))" class="toolrun"><i class="dot run" />{{ m.phase === 'cancelling' ? '正在停止…' : (m.tool || m.prog || waitText(m.wait)) }}</div>
+
+                  <!-- 思考过程（推理模型）：生成中实时展开跟随，完成后自动收起、可手动开合（D49 三态） -->
+                  <div v-if="m.think" class="think"
+                       :class="{ open: m._thinkOpen === true || (isLive(m, i) && m._thinkOpen !== false) }">
+                    <button class="think-h" type="button" @click="toggleThink(m, i)">
+                      <i class="tdot" />{{ isLive(m, i) ? '思考中 · 实时' : '思考过程' }}
+                      <span class="tn">{{ isLive(m, i) ? m.think.length + ' 字' : (m._thinkOpen === true ? '收起' : '展开') }}</span>
+                    </button>
+                    <div v-if="m._thinkOpen === true || (isLive(m, i) && m._thinkOpen !== false)" class="think-b">{{ m.think.slice(-600) }}</div>
+                  </div>
+                  <div v-if="isLive(m, i) && !m.text && !m.think && !m.tool && !m.prog && !m.wait" class="waitdots"><span></span><span></span><span></span></div>
+
+                  <div class="md" :class="{ typing: isLive(m, i) }" v-html="md(m.text) || (isLive(m, i) ? '' : '…')"></div>
+
+                  <!-- 正文没写完（D137）：被单次输出上限截断——如实告知，并给「继续输出」 -->
+                  <div v-if="m.trunc && !m._err" class="truncbox" role="status">
+                    <el-icon :size="15"><WarningFilled /></el-icon><span>{{ typeof m.trunc === 'string' && m.trunc ? m.trunc : '回答达到单次输出上限，后面的内容没有生成' }}</span>
+                    <button v-if="i === shownMsgs.length - 1" type="button" class="op" :disabled="busy" @click="continueOut()">继续输出</button>
+                  </div>
+
+                  <!-- 出错：独立提示 + 重试（此前把原始错误文字拼进回答正文） -->
+                  <div v-if="m._err" class="errbox" role="alert">
+                    <el-icon :size="15"><WarningFilled /></el-icon><span>{{ m._err }}</span>
+                    <button type="button" class="op" @click="retry(m)">重试</button>
+                  </div>
+
+                  <div v-for="(sv, ci) in m.charts" :key="ci" class="chartsvg" v-html="sv"></div>
+
+                  <!-- 引用出处 -->
+                  <div v-if="m.citations?.length || m.filtered_out" class="cites">
+                    <div v-for="(c, j) in m.citations" :key="j" class="cite" :class="{ open: openCite === c.id }"
+                         @click="openCite = openCite === c.id ? null : c.id">
+                      <div class="cline">
+                        <b>[{{ j + 1 }}]</b> {{ c.doc_title }} · 第{{ c.page_no }}段
+                        <span class="exp">{{ openCite === c.id ? '收起' : '查看原文' }}</span>
+                      </div>
+                      <div v-if="openCite === c.id" class="raw">{{ c.content }}</div>
+                    </div>
+                    <div v-if="m.filtered_out" class="cite fgate">已滤除 {{ m.filtered_out }} 条与问题无关的内容</div>
+                  </div>
+
+                  <!-- 产物卡：点卡片在右侧产物区打开；右侧图标钮直接下载；卡下一行写版式 / 水印（D139） -->
+                  <template v-if="m.artifact">
+                    <div class="artcard">
+                      <button type="button" class="art" :title="canPreview(m.artifact) ? '预览' : '在产物区打开'" @click="openArt(m.artifact)">
+                        <span class="fi" :class="fiKind(m.artifact.ext)"><el-icon :size="17"><component :is="fiIcon(m.artifact.ext)" /></el-icon></span>
+                        <span class="ainfo"><b>{{ artLabel(m.artifact) }}</b><small>{{ fiLabel(m.artifact.ext) }}<template v-if="m.artifact.label"> · {{ m.artifact.label }}</template></small></span>
+                      </button>
+                      <button class="hh-iconbtn" type="button" title="下载" :disabled="dlBusy" @click="dlArt(m.artifact)">
+                        <el-icon :class="{ 'is-loading': dlBusy }"><Download /></el-icon>
+                      </button>
+                    </div>
+                    <div v-if="artNote(m.artifact)" class="artnote">{{ artNote(m.artifact) }}</div>
+                  </template>
+
+                  <!-- 操作行（图标）：复制 / 重新生成 / 导出 ▾ / 更多 ▾（版式、存为技能） -->
+                  <div class="ops">
+                    <button class="hh-iconbtn" type="button" :title="copied === m ? '已复制' : '复制'" @click="copyMsg(m)">
+                      <el-icon><Check v-if="copied === m" /><CopyDocument v-else /></el-icon>
+                    </button>
+                    <button v-if="i >= shownMsgs.length - 2" class="hh-iconbtn" type="button" title="重新生成" @click="regen">
+                      <el-icon><Refresh /></el-icon>
+                    </button>
+                    <!-- 文件型产物（D151：转换 / 修改 / 脚本的输出）没有「导出正文 / 换版式」——它是用户的文件，不是这条回答的正文 -->
+                    <el-dropdown v-if="m.id && m.artifact?.src !== 'file'" trigger="click" placement="bottom-end" @command="fmt => toDocMsg(m, fmt)">
+                      <button class="hh-iconbtn" type="button" title="导出 Word / PDF / Excel / PPT" :disabled="m._doc">
+                        <el-icon :class="{ 'is-loading': m._doc }"><Download /></el-icon>
+                      </button>
+                      <template #dropdown>
+                        <el-dropdown-menu>
+                          <el-dropdown-item command="docx">Word 文档</el-dropdown-item>
+                          <el-dropdown-item command="pdf">PDF</el-dropdown-item>
+                          <el-dropdown-item command="xlsx">Excel 表格</el-dropdown-item>
+                          <el-dropdown-item v-if="caps.ppt" command="ppt">PPT 演示</el-dropdown-item>
+                        </el-dropdown-menu>
+                      </template>
+                    </el-dropdown>
+                    <!-- D141：版式入口前置（原来藏在「更多」里、选了也不重出稿）——选中即按当前格式重新出稿并在右侧打开 -->
+                    <el-dropdown v-if="m.id && m.artifact?.src !== 'file'" trigger="click" placement="bottom-end" popper-class="hh-navpop"
+                                 @command="id => pickStyle(m, id)">
+                      <button class="hh-iconbtn" type="button" :class="{ 'is-set': (m._style || convStyle) && (m._style || convStyle) !== 'gov-red' }"
+                              title="版式：选了立刻按当前格式重新出稿，本任务后续产物沿用" :disabled="m._doc">
+                        <el-icon><Brush /></el-icon>
+                      </button>
+                      <template #dropdown>
+                        <el-dropdown-menu>
+                          <li class="np-h">导出版式</li>
+                          <el-dropdown-item v-for="s in stylePackOpts" :key="s.id || '_d'" :command="s.id"
+                                            class="np-i" :class="{ on: (m._style || convStyle) === s.id }">
+                            <el-icon><Check v-if="(m._style || convStyle) === s.id" /><Document v-else /></el-icon>{{ s.name }}
+                          </el-dropdown-item>
+                        </el-dropdown-menu>
+                      </template>
+                    </el-dropdown>
+                    <button class="hh-iconbtn" type="button" title="存为技能" @click="openSkillify(m)"><el-icon><MagicStick /></el-icon></button>
+                  </div>
+
+                  <!-- 追问建议：点一下直接提问 -->
+                  <div v-if="i === shownMsgs.length - 1 && m.suggest?.length" class="suggest">
+                    <button v-for="(s, j) in m.suggest" :key="j" type="button" class="hh-entry" @click="q = s; send()">{{ s }}</button>
+                  </div>
+                </div>
+              </template>
+            </div>
           </div>
-        </div>
 
-        <div class="composer">
-          <PromptBox ref="inlineBox" v-model="q" variant="inline" placeholder="继续补充或提修改意见，@ 选知识库，/ 调用技能"
-                     :disabled="ctxBusy" :busy="busy"
-                     :kbs="kbOptions" :kb-sels="kbSels" :skills="skills" :skill-sel="skillSel" :assistant-name="assistantName"
-                     :attach-names="attachNames" :models="models" :model-sel="modelSel" :fast-model="models[0] || ''"
-                     :think-on="thinkOn" :models-live="modelsLive"
-                     @send="send" @stop="stopGen" @attach="attachInput?.click()" @toggle-kb="toggleKb" @set-kbs="setKbs"
-                     @pick-skill="v => skillSel = v" @clear-skill="skillSel = ''" @clear-assistant="clearAssistant"
-                     @remove-attach="clearAttach(false)" @pick-mode="pickMode" @pick-model="pickModel" />
+          <!-- D151 工作文件：本任务最近一份文件型产物（转换 / 修改 / 脚本的输出）——不用重新上传，直接说「把 X 改成 Y」
+               「转成 PDF」就在它上面继续；输入框挂了别的附件时让位（那一轮以附件为准） -->
+          <div v-if="workFile && !attachFiles.length" class="wfile">
+            <el-icon :size="13"><Paperclip /></el-icon>
+            <span>工作文件</span>
+            <button type="button" class="wf" title="在产物区打开" @click="openArt(workFile)">{{ workFile.name }}</button>
+            <span class="whint">直接说「把 X 改成 Y」「转成 PDF」就在它上面继续</span>
+          </div>
+          <div class="composer">
+            <PromptBox ref="inlineBox" v-model="q" variant="inline" placeholder="继续补充或提修改意见，@ 选知识库，/ 调用技能"
+                       :disabled="ctxBusy" :busy="busy"
+                       :kbs="kbOptions" :kb-sels="kbSels" :skills="skills" :skill-sel="skillSel" :assistant-name="assistantName"
+                       :attach-names="attachNames" :models="models" :model-sel="modelSel" :fast-model="models[0] || ''"
+                       :think-on="thinkOn" :models-live="modelsLive" :wm-on="wmOn" :wm-optional="wmOptional" :sandbox="sandbox"
+                       @send="send" @stop="stopGen" @attach="attachInput?.click()" @toggle-kb="toggleKb" @set-kbs="setKbs"
+                       @pick-skill="v => skillSel = v" @clear-skill="skillSel = ''" @clear-assistant="clearAssistant"
+                       @remove-attach="clearAttach(false)" @open-attach="openAttach" @pick-mode="pickMode" @pick-model="pickModel" @toggle-wm="toggleWm" />
+          </div>
+          <div class="note">回答仅供参考，请以正式文件为准</div>
         </div>
-        <div class="note">回答仅供参考，请以正式文件为准</div>
-      </div>
+      </section>
 
-      <!-- 产物区：页签 + 内联预览（第一版支持 PDF；其余格式给下载） -->
+      <!-- 产物区：页签 + 内联预览。PDF / 图片 / 文本浏览器直接看；Word / PPT / Excel / 老格式后端转 PDF
+           （LibreOffice，没装时退到文本概览并标注）；对话附件与生成产物同一套页签（D141） -->
       <aside v-if="panelOpen" class="res">
         <div class="rtabs">
           <button v-for="a in openArts" :key="a.id" type="button" class="rtab" :class="{ on: a.id === activeId }" :title="a.name" @click="activeId = a.id">
             <el-icon :size="15"><component :is="fiIcon(a.ext)" /></el-icon><span>{{ a.name }}</span>
             <i class="x" role="button" tabindex="0" aria-label="关闭" @click.stop="closeTab(a.id)" @keyup.enter.stop="closeTab(a.id)"><el-icon :size="11"><Close /></el-icon></i>
           </button>
+          <!-- 列的是任务产物 + 对话附件（与页签同一份清单，D141）；标签写法同页签：附件名自带扩展名 -->
           <el-popover v-model:visible="pickOpen" placement="bottom-start" :width="300" trigger="click" popper-class="hh-pbpop">
             <template #reference>
-              <button class="hh-iconbtn" type="button" title="打开其它产物" :disabled="arts.length <= 1"><el-icon><Plus /></el-icon></button>
+              <button class="hh-iconbtn" type="button" title="打开其它产物" :disabled="allArts.length <= 1"><el-icon><Plus /></el-icon></button>
             </template>
             <div class="pop">
-              <button v-for="a in arts" :key="a.id" type="button" class="pop-i" @click="openArt(a); pickOpen = false">
-                <el-icon :size="14"><component :is="fiIcon(a.ext)" /></el-icon><span class="nm">{{ a.name }}.{{ a.ext || 'docx' }}</span>
+              <button v-for="a in allArts" :key="a.id" type="button" class="pop-i" @click="openArt(a); pickOpen = false">
+                <el-icon :size="14"><component :is="fiIcon(a.ext)" /></el-icon><span class="nm">{{ artLabel(a) }}</span>
               </button>
             </div>
           </el-popover>
@@ -232,23 +267,26 @@
           <button class="hh-iconbtn" type="button" title="收起产物区" @click="panelOpen = false"><el-icon><Close /></el-icon></button>
         </div>
         <div class="rbody">
+          <div v-if="preview.note" class="rnote">{{ preview.note }}</div>
           <div v-if="!activeArt" class="rnone">
             <el-icon :size="36"><Document /></el-icon>
             <b>这次任务还没有产物</b>
             <span>让我把回答导出成 Word、PDF 或表格，文件会出现在这里。</span>
           </div>
-          <iframe v-else-if="preview.kind === 'pdf'" :src="preview.url" class="pdf" title="产物预览"></iframe>
-          <div v-else-if="preview.kind === 'loading'" class="rnone"><span>正在加载预览…</span></div>
+          <iframe v-else-if="preview.kind === 'pdf'" :src="preview.url" class="pdf" title="文件预览"></iframe>
+          <img v-else-if="preview.kind === 'img'" :src="preview.url" class="pimg" alt="">
+          <pre v-else-if="preview.kind === 'text'" class="ptext">{{ preview.text }}</pre>
+          <div v-else-if="preview.kind === 'loading'" class="rnone"><span>{{ preview.slow ? '首次打开 Word / PPT / Excel 要转成预览，大文件可能要十几秒…' : '正在加载预览…' }}</span></div>
           <div v-else class="rnone">
             <el-icon :size="36"><component :is="fiIcon(activeArt.ext)" /></el-icon>
-            <b>{{ activeArt.name }}.{{ activeArt.ext || 'docx' }}</b>
+            <b>{{ artLabel(activeArt) }}</b>
             <span v-if="preview.err">{{ preview.err }}</span>
             <span v-else>这类文件暂不支持在线预览，下载后用相应软件打开。</span>
             <el-button type="primary" size="small" @click="dlArt(activeArt)">下载</el-button>
           </div>
         </div>
       </aside>
-    </section>
+    </div>
 
     <!-- 附件上传（hero / 任务页共用入口；焦点归还逻辑在 onAttach） -->
     <input ref="attachInput" type="file" multiple :accept="acceptOf(ATTACH_EXTS)" hidden @change="onAttach" />
@@ -273,17 +311,20 @@
  *  开始后＝「任务页」（顶栏 / 状态行与过程 / 回答与产物卡 / 右侧产物区）。
  *  能力不变：SSE 流式问答、引用附出处、附件、导出 Word/PDF/Excel/PPT、存为技能、编辑重发（D68）、
  *  手动精简早期对话（D127）、草稿保留（D125）、流轮次号（D128）、读附件进度与图片预识别（D134）、
- *  一个任务带多份附件（D135）。
+ *  一个任务带多份附件（D135）、出错态与重试（D137）、地址栏跟随任务 id 刷新可回显（D138）。
+ *  离开页面不打断生成：服务端照常跑完落库，回来打开该任务时按 phase 续显「正在处理」并轮询到回答落库
+ *  （applyHistory / startResume）；本页卸载后在途流只更新自己的消息，不再动界面。
  *  会话列表已迁到应用侧栏（Layout.vue / store.convs），本页只管当前任务。 */
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { Briefcase, Grid, MoreFilled, Expand, EditPen, Files, Plus, CaretRight, CopyDocument, Check, Close, Download,
-         Refresh, WarningFilled, Document, Histogram, DataBoard, Picture, Tickets, MagicStick,
+         Refresh, WarningFilled, Document, Histogram, DataBoard, Picture, Tickets, MagicStick, Brush,
          Paperclip, Reading, Monitor, VideoCamera } from '@element-plus/icons-vue'
 import { marked } from 'marked'
 import DOMPurify from 'dompurify'
-import { api, chatStream, uploadFile, downloadArtifact, artifactBlob, toDoc, toPpt } from '../api'
+import { api, chatStream, chatCancel, uploadFile, downloadArtifact, toDoc, toPpt,
+  previewBlob, previewUrl, downloadFile, getSandboxUsage } from '../api'
 import { ATTACH_EXTS, acceptOf, splitFiles, rejectText } from '../upload'
 import store from '../store'
 import { useCaps } from '../caps'
@@ -382,22 +423,51 @@ function removeAttach(i) {
   const f = attachFiles.value[i]
   if (!f) return
   attachFiles.value.splice(i, 1)
+  if (f.id) closeTab('f' + f.id)   // 预览页签一并关掉，免得面板留着已移除文件的旧预览
   ElMessage.info(`已移除附件《${f.name}》`)
 }
 
 // ---------- 模型：自动（快速档）/ 深度思考 / 高级指定 ----------
-const models = ref([]), modelSel = ref(''), modelsLive = ref(false)
-// 深度思考默认关（D125：问 1+1 直出，要深答再开）
+const models = ref([]), modelSel = ref(''), modelsLive = ref(false), modelsAgent = ref([])
+/** 深度档（D141）＝服务端强档名单里对当前账号开放、且不是快速档（ms[0]）的第一个——管理员标注的
+ *  30B/旗舰都在内（快速档 4B 也可能被标 strong，要跳过）；名单为空时退注册表第二项。
+ *  服务端深度模式还有兜底升档，这里只管胶囊显示与联动 */
+const deepModel = computed(() => {
+  const ms = models.value
+  return modelsAgent.value.find(n => ms.includes(n) && n !== ms[0]) || ms[1] || ''
+})
+// 深度模式（原「深度思考」）默认关（D125：问 1+1 直出，要深答再开）；开启＝强档模型 + 思考段 + 知识库/工具编排
 const thinkOn = ref(localStorage.getItem('hh_think') === '1')
+// 文档水印（D139）：系统策略 optional 时输入框出现「水印」胶囊；开关按账号记在本地，默认开（涉密基线）
+const wmOn = ref(true)
+const wmOptional = computed(() => store.user?.doc_wm === 'optional')
+const wmKey = () => 'hh_wm_' + (store.user?.username || '')
+watch(() => store.user?.username, u => { if (u) wmOn.value = localStorage.getItem(wmKey()) !== '0' }, { immediate: true })
+function toggleWm() {
+  wmOn.value = !wmOn.value
+  localStorage.setItem(wmKey(), wmOn.value ? '1' : '0')
+}
+/** 产物卡下的一行说明（D139）：样式切换告知 / 版式 / 无水印；D150：进沙箱队列时带排队位置（下载成功后清掉） */
+function artNote(a) {
+  const parts = []
+  if (a?.queue) parts.unshift(`沙箱排队第 ${a.queue} 位，生成完成后可下载`)
+  if (a?.note) parts.push(a.note)
+  const sn = stylePackOpts.value.find(s => s.id && s.id === a?.style)?.name
+  if (sn) parts.push(`版式：${sn}`)
+  if (a?.wm === false) parts.push('无水印')
+  return parts.join(' · ')
+}
 /** 手选记忆（D125）：切过就记住，下次进对话页直接用 */
 watch(modelSel, v => { if (v && modelsLive.value) localStorage.setItem('hh_model', v) })
 function pickMode(mo) {
   const ms = models.value, on = mo === 'deep'
   thinkOn.value = on
   localStorage.setItem('hh_think', on ? '1' : '0')
-  // 深度思考联动模型：开→快速档升深度档，关→深度档回快速档；只动「联动位」，手选的其它模型不打扰
-  if (on && modelSel.value === ms[0] && ms[1]) modelSel.value = ms[1]
-  else if (!on && modelSel.value === ms[1] && ms[0]) modelSel.value = ms[0]
+  // 深度模式联动模型：开→快速档升深度档（deepModel＝强档名单首个），关→深度档回快速档；只动「联动位」，手选的其它模型不打扰
+  // （D141 服务端兜底：深度模式下链首不在强档会自动升到强档链，stats.deep_from 回显「自动升档」）
+  const dm = deepModel.value
+  if (on && modelSel.value === ms[0] && dm) modelSel.value = dm
+  else if (!on && modelSel.value === dm && ms[0]) modelSel.value = ms[0]
 }
 function pickModel(m) { modelSel.value = m }
 
@@ -440,6 +510,34 @@ function md(s) {
   return html.replace(/<\/code><\/pre>/g, '</code></pre></div>')
 }
 
+/** 等待期文案（D137 wait 事件）：前面有人在排就说清楚排几个 */
+function waitText(w) {
+  if (!w) return ''
+  return w.ahead > 0 ? `模型繁忙：前面还有 ${w.ahead} 个请求 · 已等待 ${w.secs} 秒` : `模型正在处理 · 已等待 ${w.secs} 秒`
+}
+const secOf = ms => ms == null ? null : ms < 100 ? Math.round(ms) + ' 毫秒' : (ms / 1000).toFixed(1) + ' 秒'
+/** 「已完成」的悬停提示：这一轮的时间花在哪（D137 stats 事件；D141 起随消息落库，刷新后也在）。
+ *  没有 stats 的：历史载入的是升级前的回答；刚答完的是明细还没到（answered 先发解锁，stats 随后一帧） */
+function statTip(m) {
+  const t = m.stats?.timing
+  if (!t) return m._hist ? '耗时明细：这条回答产生于升级前，没有计时' : '耗时明细：统计中…'
+  const parts = []
+  if (t.retrieval_ms > 0) parts.push('检索 ' + secOf(t.retrieval_ms))
+  if (t.attach_ms > 0) parts.push('读附件 ' + secOf(t.attach_ms))
+  if (t.queue_ms > 0) parts.push('排队 ' + secOf(t.queue_ms))
+  if (t.prefill_ms > 0) parts.push('读入 ' + secOf(t.prefill_ms))
+  if (t.ttft_ms != null) parts.push('首字 ' + secOf(t.ttft_ms))
+  if (t.decode_ms > 0) parts.push('生成 ' + secOf(t.decode_ms) + (m.stats?.completion_tokens ? '（' + m.stats.completion_tokens + ' token）' : ''))
+  if (m.stats?.model) parts.push('模型 ' + m.stats.model + (m.stats.deep_from ? '（深度模式自动升档）' : ''))   // D141
+  return parts.length ? '耗时明细：' + parts.join(' · ') : '耗时明细：这一轮没有记录到分段耗时'
+}
+/** 截断后的「继续输出」：作为下一轮提问发出去（上下文里有上一条回答，模型会接着写） */
+async function continueOut() {
+  if (busy.value) return
+  if (q.value.trim()) return ElMessage.warning('输入框里还有没发出去的内容，先发送或清空再点「继续输出」')
+  q.value = '请紧接上一条回答的末尾继续输出，不要重复已有的内容。'
+  await send()
+}
 /** 错误文案：把浏览器底层网络错误换成用户看得懂的话 */
 function errText(e) {
   const m = String(e?.message || e || '')
@@ -460,6 +558,7 @@ async function loadSelectors() {
   try {
     const m = await api('/api/llm/models', { silent: true })
     models.value = m.models
+    modelsAgent.value = Array.isArray(m.agent) ? m.agent : []   // D66/D96 强档名单（≥strong）；D141 深度模式联动用
     // 默认＝注册表第一项（快速档）；用户上次手选优先（hh_model 记忆）
     const saved = localStorage.getItem('hh_model')
     modelSel.value = (saved && m.models.includes(saved)) ? saved : (m.models[0] || m.default)
@@ -569,7 +668,7 @@ function renameCurrent() {
 
 // ---------- 产物区 ----------
 const panelOpen = ref(false), openIds = ref([]), activeId = ref(null), pickOpen = ref(false)
-const preview = reactive({ kind: 'none', url: '', err: '' })
+const preview = reactive({ kind: 'none', url: '', text: '', err: '', note: '', slow: false })
 /** 本次任务的全部产物（按消息顺序去重） */
 const arts = computed(() => {
   const seen = new Set(), out = []
@@ -579,11 +678,40 @@ const arts = computed(() => {
   }
   return out
 })
-const openArts = computed(() => openIds.value.map(id => arts.value.find(a => a.id === id)).filter(Boolean))
-const activeArt = computed(() => arts.value.find(a => a.id === activeId.value) || null)
-/** 第一版只内联预览 PDF（浏览器自带阅读器）；其余格式给下载 */
-const canPreview = a => (a?.ext || '').toLowerCase() === 'pdf'
-const FI = { docx: Document, pdf: Document, xlsx: Histogram, csv: Histogram, pptx: DataBoard, default: Files }
+/** 对话里上传过的附件（按消息顺序去重）：与产物共用产物区页签，id 加 'f' 前缀与任务 id 区分（D141）。
+ *  输入框里还没发送的附件也算——发送前就能点标签核对文件（D141 实测补） */
+const fileArt = (id, name) => ({ id: 'f' + id, src: 'file', name, ext: (name.split('.').pop() || '').toLowerCase() })
+const fileArts = computed(() => {
+  const seen = new Set(), out = []
+  for (const m of msgs.value) {
+    if (m.role !== 'user' || !m.file_ids?.length) continue
+    const names = m.files ?? (m.file ? [m.file] : [])
+    m.file_ids.forEach((id, k) => { if (id && names[k] && !seen.has(id)) { seen.add(id); out.push(fileArt(id, names[k])) } })
+  }
+  for (const f of attachFiles.value) {
+    if (f.id && !seen.has(f.id)) { seen.add(f.id); out.push(fileArt(f.id, f.name)) }
+  }
+  return out
+})
+const allArts = computed(() => [...arts.value, ...fileArts.value])
+/** 本任务的工作文件（D151）：最近一份文件型产物（转换 / 原地修改 / 脚本处理的输出，src=file）。服务端在用户没带附件、
+ *  话里却在说文件时自动把它当输入，这里在输入框上方提示是哪一份 */
+const workFile = computed(() => {
+  for (let i = msgs.value.length - 1; i >= 0; i--) {
+    const a = msgs.value[i].artifact
+    if (a?.src === 'file' && a.id) return a
+  }
+  return null
+})
+const openArts = computed(() => openIds.value.map(id => allArts.value.find(a => a.id === id)).filter(Boolean))
+const activeArt = computed(() => allArts.value.find(a => a.id === activeId.value) || null)
+/** 可在线预览的类型（与后端 preview.PREVIEW_EXTS 同口径）：PDF / 图片 / 文本浏览器直接看；
+ *  Word / PPT / Excel / 老办公格式后端转 PDF（没装转换组件时退到文本概览并标注） */
+const PREVIEW_EXTS = new Set(['pdf', 'doc', 'docx', 'ppt', 'pptx', 'xls', 'xlsx', 'xlsm', 'odt', 'ods', 'odp', 'rtf', 'htm', 'html',
+  'txt', 'md', 'csv', 'tsv', 'json', 'xml', 'log', 'png', 'jpg', 'jpeg', 'bmp', 'webp'])
+const canPreview = a => PREVIEW_EXTS.has((a?.ext || '').toLowerCase())
+const artLabel = a => (a.src === 'file' ? a.name : `${a.name}.${a.ext || 'docx'}`)
+const FI = { docx: Document, doc: Document, pdf: Document, xlsx: Histogram, xls: Histogram, csv: Histogram, pptx: DataBoard, ppt: DataBoard, default: Files }
 const fiIcon = ext => FI[(ext || 'docx').toLowerCase()] || FI.default
 const fiKind = ext => 'k-' + ({ docx: 'w', doc: 'w', pdf: 'p', xlsx: 's', csv: 's', pptx: 't' }[(ext || '').toLowerCase()] || 'o')
 const fiLabel = ext => ({ docx: 'Word 文档', pdf: 'PDF', xlsx: 'Excel 表格', csv: 'CSV 表格', pptx: 'PPT 演示' }[(ext || '').toLowerCase()] || (ext || '文件'))
@@ -599,23 +727,37 @@ function closeTab(id) {
 function dropPreview() {
   if (preview.url) { URL.revokeObjectURL(preview.url); preview.url = '' }
 }
-/** 取产物字节做预览：生成中的任务按 artifactBlob 的节奏重试 */
+function openFile(id, name) { if (id) openArt(fileArt(id, name)) }          // 历史消息里的附件标签
+function openAttach(i) { const f = attachFiles.value[i]; if (f?.id) openArt(fileArt(f.id, f.name)) }   // 输入框里的附件标签
+let pvSeq = 0   // 预览请求序号：快速切换页签时丢弃迟到的旧结果
+/** 取预览字节：PDF / 图片直接内联，文本读成文字；生成中的任务按 previewBlob 的节奏重试 */
 async function loadPreview() {
   dropPreview()
-  const a = activeArt.value
-  preview.err = ''
+  const a = activeArt.value, seq = ++pvSeq
+  preview.err = ''; preview.note = ''; preview.text = ''; preview.slow = false
   if (!a || !canPreview(a)) { preview.kind = 'none'; return }
   preview.kind = 'loading'
+  const slowT = setTimeout(() => { if (seq === pvSeq) preview.slow = true }, 2500)
   try {
-    preview.url = URL.createObjectURL(await artifactBlob(a.id))
-    preview.kind = 'pdf'
+    const r = await previewBlob(previewUrl(a.src, a.src === 'file' ? a.id.slice(1) : a.id))
+    if (seq !== pvSeq) return
+    if (r.kind === 'text') { preview.text = (await r.blob.text()).slice(0, 200000); preview.kind = 'text' }
+    else { preview.url = URL.createObjectURL(r.blob); preview.kind = r.kind === 'img' ? 'img' : 'pdf' }
+    if (a) a.queue = 0                        // D150：预览取到了＝已出队列（下载成功时也清），产物卡不再标排队位置
+    if (r.mode === 'text') preview.note = '文本概览 · 版式不保真（服务器未安装转换组件或转换失败），完整版式请下载后查看'
   } catch (e) {
+    if (seq !== pvSeq) return
     preview.err = errText(e)
     preview.kind = 'none'
-  }
+  } finally { clearTimeout(slowT) }
 }
 watch(activeId, loadPreview)
-watch(panelOpen, v => { if (!v) dropPreview() })
+// 收起时把预览态清空：否则重新展开会先按上一次的 kind 渲染出一个 src 为空的 iframe（白屏），
+// 而 activeId 没变、不会再触发加载；展开时没有在途加载才补一次（openArt 同一拍已触发的不重复请求）
+watch(panelOpen, v => {
+  if (v) { if (preview.kind === 'none') loadPreview(); return }
+  dropPreview(); pvSeq++; preview.kind = 'none'
+})
 onBeforeUnmount(dropPreview)
 const dlBusy = ref(false)   // 同一时刻只下载一个产物（按钮转圈 + 禁用，防连点）
 async function dlArt(a) {
@@ -624,14 +766,121 @@ async function dlArt(a) {
   try {
     // 文件名带时刻后缀（D84）：多次导出/同名产物在下载目录可区分
     const ts = new Date().toTimeString().slice(0, 8).replace(/:/g, '')
-    await downloadArtifact(a.id, `${a.name}-${ts}.${a.ext || 'docx'}`)
-    ElMessage.success('已开始下载')
+      if (a.src === 'file') await downloadFile(a.id.slice(1), a.name)
+      else await downloadArtifact(a.id, `${a.name}-${ts}.${a.ext || 'docx'}`)
+      a.queue = 0                                   // D150：下载成功＝已出队列，产物卡不再显示排队位置
+      ElMessage.success('已开始下载')
   } catch (e) { ElMessage.error(String(e.message || e)) } finally { dlBusy.value = false }
 }
 
 // ---------- 打开 / 新建任务 ----------
 let msgSeq = 0   // 消息稳定 key：折叠/展开已精简消息时列表头部长度会变，index key 会整列重渲染
-const NEW_MSG = () => ({ _style: '', _more: false, _tsOpen: false, _thinkOpen: null })
+const NEW_MSG = () => ({ _style: '', _tsOpen: false, _thinkOpen: null })
+// D141：任务内选定的版式（空=未选，服务端按点名/继承/文档类型自动判）。选了随每次提问带给后端，
+// 这样新产物沿用而不是下一条又回公文；切换任务时从该任务最近一份产物的版式恢复
+const convStyle = ref('')
+
+// ---------- 续显：离开页面不打断生成 ----------
+// 生成在后台继续、服务端落库（产品决定）。用户回来打开该任务时不能是一个静止的半截页面：
+// 按历史返回的 phase 判断是否仍在途，是就摆一条占位行（走现成的「正在处理 · N 秒」+ 等待动效），
+// 轮询到 phase 回 idle（回答已落库）再用真实消息换掉占位行
+const resuming = ref(false)      // 续显中：没有本地流（aborter 为空），「停止」只能置服务端取消位
+let disposed = false             // 本实例已卸载：在途的流不打断（服务端照常生成、落库），只是不再动这个已销毁实例的界面
+let resumeTimer = null, resumeSeq = 0, resumeKick = null
+const RESUME_POLL_MS = 2500, RESUME_MAX_MS = 600_000   // 轮询间隔 / 最长续显 10 分钟
+/** 停掉续显：清定时器、作废在途的那次轮询（序号对不上就丢弃）、撤掉占位行、停走秒 */
+function stopResume() {
+  clearTimeout(resumeTimer); resumeTimer = null
+  resumeSeq++; resumeKick = null
+  const was = resuming.value
+  resuming.value = false
+  if (was) { msgs.value = msgs.value.filter(m => !m._resuming); stopTick() }
+}
+/** 续显收尾（回答已落库 / 已停止 / 超时 / 连续取不到）：撤占位行、复位 busy；带了历史就套上去 */
+function endResume(d) {
+  stopResume()
+  if (d) applyHistory(d)
+  busy.value = false
+  if (!disposed) nextTick(() => logEl.value?.scrollTo({ top: 1e9 }))
+}
+function startResume(id) {
+  const seq = ++resumeSeq, t0 = Date.now()
+  let fail = 0
+  resuming.value = true
+  busy.value = true
+  startTick()                             // 「正在处理 · N 秒」靠这个计时器走秒
+  const ph = reactive({ role: 'assistant', id: null, text: '', _k: ++msgSeq, _t0: Date.now(), _ms: 0, ...NEW_MSG(), _resuming: true })
+  msgs.value.push(ph)
+  const poll = async force => {
+    let d = null
+    try { d = await api('/api/chat/history/' + id, { silent: true }) } catch (e) { /* 这一轮取不到：稍后再试 */ }
+    if (seq !== resumeSeq || disposed) return       // 已停（卸载 / 切走 / 已收尾）：迟到的响应丢弃
+    if (curId.value !== id) return stopResume()     // 用户已切到别的任务
+    if (d) { fail = 0; ph.phase = d.phase || '' }   // cancelling → 阶段行显示「正在停止…」
+    else if (++fail >= 4) return endResume(null)    // 连续取不到（如任务已被删除）：不干等到超时
+    // force=「停止」时服务端回 active=false（这一轮其实已不在途）：立刻收尾，不等下一次轮询
+    if (d && (force || !d.phase || d.phase === 'idle') || Date.now() - t0 >= RESUME_MAX_MS) return endResume(d)
+    resumeTimer = setTimeout(() => poll(false), RESUME_POLL_MS)
+  }
+  resumeKick = () => poll(true)
+  resumeTimer = setTimeout(() => poll(false), RESUME_POLL_MS)
+}
+onBeforeUnmount(() => { disposed = true; stopResume() })
+
+/** 把 /api/chat/history/{id} 的返回套到界面上：精简状态、消息映射、任务版式、末条未完成标记、产物页签。
+ *  打开任务与续显收尾共用——续显时服务端已落库的回答原样换掉占位行（后台那一轮若自动精简过，分界卡也随之到位）。
+ *  live=任务仍在生成（占位行随后顶上）：末条是提问属于正常在途，不补「未完成」行 */
+function applyHistory(d, live = false) {
+  const statsOf = m => (m.blocks || []).find(b => b?.type === 'stats') || null   // D141：随回答落库的分段计时
+  ctxUpto.value = d.ctx?.upto || 0       // 精简状态恢复：分界卡位置 + 摘要预览（折叠态）
+  ctxSummary.value = d.ctx?.summary || ''
+  msgs.value = d.messages.map(m => ({
+    id: m.id, role: m.role, text: m.content, _k: ++msgSeq, ...NEW_MSG(),
+    _style: m.meta?.artifact_style || '',           // D141：版式下拉回显这条产物实际用的版式
+    // 工具步骤留档：历史任务里也能回溯当时做了什么
+    tools: (m.meta?.tools || []).map(x => ({ label: x })), tool: '',
+    // 引用出处与追问建议持久化：历史重载恢复引用卡
+    citations: (m.meta?.hits?.length ? m.meta.hits : null),
+    // 这轮提问带的附件名（可以有多份，D135）；旧消息只有 meta.file 一个
+    files: m.meta?.files || (m.meta?.file ? [m.meta.file] : []),
+    file_ids: Array.isArray(m.meta?.file_ids) ? m.meta.file_ids : [],   // 与 files 对齐的附件 id（D141）：此前映射漏了它，历史里的附件标签点不开
+    filtered_out: m.meta?.filtered_out || 0,
+    suggest: m.meta?.suggest || [],
+    trunc: !!m.meta?.truncated || m.status === 'truncated',   // 这条回答被单次输出上限截断过（D137；字段名与流式事件一致，否则刷新后提示不显示）
+    // D151：产物两种来源——文件型（转换 / 修改 / 脚本的输出，artifact_file_id，走 /api/files 预览下载，名字自带扩展名）
+    // 与出稿任务（artifact_job_id）。label = 处理方式（保真转换 / 原地修改 / 脚本处理…）随卡回显
+    artifact: m.meta?.artifact_file_id
+      ? { ...fileArt(m.meta.artifact_file_id, m.meta.artifact_name || '文件'), ext: (m.meta.artifact_ext || '').toLowerCase(),
+          label: m.meta.artifact_label || '', note: m.meta.artifact_note || '' }
+      : m.meta?.artifact_job_id
+      ? { id: m.meta.artifact_job_id, name: m.meta.artifact_name || '产物', ext: m.meta.artifact_ext || 'docx',
+          style: m.meta.artifact_style || '', wm: m.meta.artifact_wm, label: m.meta.artifact_label || '',
+          note: m.meta.artifact_note || '' } : null,   // D139：版式/水印随卡回显
+    charts: m.meta?.charts || [],
+    // D140：序号与结束状态（升级前的消息 status=done）
+    seq: m.seq || 0, status: m.status || 'done',
+    // D141：分段计时从 blocks 恢复——刷新后「已完成 · N 秒」与悬停明细照常显示；_hist 标记历史载入（没 stats 的是升级前的回答）
+    stats: statsOf(m), _ms: statsOf(m)?.timing?.total_ms || 0, _hist: true
+  }))
+  // D141：恢复这个任务的版式选择 = 最近一份产物实际用的版式（没产物就回未选）
+  const lastSty = [...d.messages].reverse().find(m => m.meta?.artifact_style)?.meta.artifact_style
+  convStyle.value = lastSty || ''
+  // D140：末条回答出错——刷新后仍如实标「未完成」并给重试（非末条不给：重试只会重答最后一问）；
+  // 被停止的（cancelled）不设 _err，模板按 status 显示「已停止 · 回答不完整」
+  const lastM = msgs.value[msgs.value.length - 1]
+  if (lastM && lastM.role === 'assistant' && !['done', 'truncated', 'cancelled'].includes(lastM.status)) {
+    lastM._err = '这一轮没有完成，请重试'
+  }
+  // 末条是提问、没有回答落库（D137：空输出 / 出错前没出字不落占位消息）：补一条出错行，「重试」才有入口
+  else if (lastM && lastM.role === 'user' && !live) {
+    msgs.value.push({ role: 'assistant', id: null, text: '', _err: '这一轮没有完成，请重试', _k: ++msgSeq, ...NEW_MSG(), _hist: true })
+  }
+  // 这个任务已有的产物：备好页签（面板开着就直接看到最近一个）；没有产物则把面板收起
+  const list = arts.value
+  if (list.length) { const last = list[list.length - 1]; openIds.value = [last.id]; activeId.value = last.id }
+  else { openIds.value = []; activeId.value = null; panelOpen.value = false }
+}
+let openSeq = 0   // 打开任务的请求序号：侧栏快速连点两个任务时，较慢的旧响应不得覆盖后点的那个
 async function openConv(id) {
   if (busy.value) {
     ElMessage.warning('正在生成，先点停止再切换任务')
@@ -640,51 +889,47 @@ async function openConv(id) {
     if (Number(route.query.conv) === id) router.replace({ path: '/chat', query: curId.value ? { conv: curId.value } : {} })
     return
   }
+  const seq = ++openSeq
   let d
   try {
     d = await api('/api/chat/history/' + id)
   } catch (e) {
+    if (seq !== openSeq) return             // 已被后一次打开取代：这一次的失败不提示
     // 侧栏直达的任务已被删除/无权：给出明确提示，不变成未处理 rejection 干等
     return ElMessage.error('打不开这个任务：它可能已被删除，或不在你的名下')
   }
+  if (seq !== openSeq) return               // 后发先至：以最后一次点击为准（否则界面是 A、地址栏是 B）
+  // 拉取期间可能已在新任务页发出提问：这时不能套历史（会把在途回答冲掉，续显还会和在途流抢 busy），按「正在生成」处理
+  if (busy.value) return openConv(id)
+  stopResume()
   curId.value = id
   started.value = true
-  ctxUpto.value = d.ctx?.upto || 0       // 精简状态恢复：分界卡位置 + 摘要预览（折叠态）
-  ctxSummary.value = d.ctx?.summary || ''
-  ctxOpen.value = ctxExpand.value = false
+  ctxOpen.value = ctxExpand.value = false   // 精简分界卡默认折叠（位置与摘要随 applyHistory 恢复）
   // 切换任务＝干净的上下文：附件、技能、专家、知识范围都不从别处带入
   // （否则在首页选的东西会悄悄影响这个旧任务的下一轮提问）
   clearAttach(true)
   skillSel.value = ''; kbSels.value = []; scene.value = 'qa'
-  msgs.value = d.messages.map(m => ({
-    id: m.id, role: m.role, text: m.content, _k: ++msgSeq, ...NEW_MSG(),
-    // 工具步骤留档：历史任务里也能回溯当时做了什么
-    tools: (m.meta?.tools || []).map(x => ({ label: x })), tool: '',
-    // 引用出处与追问建议持久化：历史重载恢复引用卡
-    citations: (m.meta?.hits?.length ? m.meta.hits : null),
-    // 这轮提问带的附件名（可以有多份，D135）；旧消息只有 meta.file 一个
-    files: m.meta?.files || (m.meta?.file ? [m.meta.file] : []),
-    filtered_out: m.meta?.filtered_out || 0,
-    suggest: m.meta?.suggest || [],
-    artifact: m.meta?.artifact_job_id
-      ? { id: m.meta.artifact_job_id, name: m.meta.artifact_name || '产物', ext: m.meta.artifact_ext || 'docx' } : null,
-    charts: m.meta?.charts || []
-  }))
-  // 这个任务已有的产物：备好页签（面板开着就直接看到最近一个）；没有产物则把面板收起
-  const list = arts.value
-  if (list.length) { const last = list[list.length - 1]; openIds.value = [last.id]; activeId.value = last.id }
-  else { openIds.value = []; activeId.value = null; panelOpen.value = false }
+  const live = !!d.phase && d.phase !== 'idle'   // 还在生成（离开页面后后台继续）：套完历史接续显
+  applyHistory(d, live)
+  if (live) startResume(id)
   await nextTick()
   logEl.value?.scrollTo({ top: 1e9 })
 }
 function newChat() {
   if (busy.value) return ElMessage.warning('正在生成，先点停止再新建任务')
+  stopResume()
   started.value = false; msgs.value = []; curId.value = null; q.value = ''; openCite.value = null
   editing.value = null
+  convStyle.value = ''   // D141：新任务不继承别处选的版式
   ctxUpto.value = 0; ctxSummary.value = ''    // 精简状态随任务走，新任务清零
   openIds.value = []; activeId.value = null
   clearAttach(true)   // 新任务静默清空挂载附件（没附件就不提示）
   skillSel.value = ''; kbSels.value = []; scene.value = 'qa'   // 新任务＝干净的上下文（要依据的入口会自动再带上知识库）
+  // 地址栏的任务 id 也要清（侧栏的「新建任务」在 Layout 里已清，页内「⋯ → 新建任务」此前漏了）：
+  // D138 之后每个任务都带 ?conv=N，地址停在旧任务上时再点侧栏里这个任务是同地址重复跳转、
+  // 路由不变，界面停在新建页——表现为「点了没反应」。放在最后：started 已为 false，
+  // 上面 route.query.conv 的监听不会再回调本函数
+  if (Number(route.query.conv) > 0) router.replace({ path: '/chat', query: {} })
 }
 
 // ---------- 附件 ----------
@@ -739,6 +984,8 @@ function dropAttach(files) { return attachMany(files) }
 const inlineBox = ref(null)
 
 // ---------- 发送与流式 ----------
+/** D140 幂等键：随请求上送，同会话同键的重发不重跑、后端回放既有回答。非安全上下文（内网 http）没有 randomUUID，退到时间戳 + 随机 */
+const newPendingId = () => (crypto.randomUUID ? crypto.randomUUID().replace(/-/g, '') : Date.now().toString(36) + Math.random().toString(36).slice(2, 10))
 async function send() {
   if (!q.value.trim() || busy.value) return
   if (attachFiles.value.some(f => !f.id)) return ElMessage.warning('附件还在上传，稍等一下再发送')
@@ -756,8 +1003,11 @@ async function send() {
   hint.value = ''
   started.value = true
   await nextTick()
-  msgs.value.push({ role: 'user', text: question, files: [...attachNames.value], file: attachNames.value[0] || null, _k: ++msgSeq })
-  await stream(question)
+  // 幂等键记在提问消息上：首轮就失败、服务端没回任务 id 时，「重试」要带同一个键重发（见 retry）
+  const pid = newPendingId()
+  msgs.value.push({ role: 'user', text: question, files: [...attachNames.value], file: attachNames.value[0] || null,
+    file_ids: attachFiles.value.filter(f => f.id).map(f => f.id), pendingId: pid, _k: ++msgSeq })
+  await stream(question, { pendingId: pid })
 }
 
 async function stream(question, opts = {}) {
@@ -766,19 +1016,40 @@ async function stream(question, opts = {}) {
   // reactive：SSE 回调持续写 a.text，必须是响应式代理才能驱动打字机渲染
   const a = reactive({ role: 'assistant', id: null, text: '', citations: null, filtered_out: 0, artifact: null,
     think: '', tool: '', prog: '', tools: [], suggest: [], charts: [], _err: '', _t0: Date.now(), _ms: 0, ...NEW_MSG(),
+    // D140 协议字段：帧序号 / 轮次 id / 阶段（preparing→streaming_text→awaiting_tools→…→terminal）/ 结束状态
+    seq: 0, turn_id: '', phase: 'preparing', status: '',
     answered: false, _k: ++msgSeq })
   msgs.value.push(a)
   busy.value = true
-  aborter.value = new AbortController()
+  const ac = aborter.value = new AbortController()   // 本轮的中止器：兜底硬断与收尾判断都只认它
   startTick()
   // 回答落库后服务端先发 answered，界面随即解锁（操作行/输入框恢复）；产物直出与追问建议在流尾
   // 继续、晚到照常渲染。期间用户可能已开新一轮——轮次号只让「当前这轮流」收尾时复位 busy
   const mySeq = ++streamSeq
+  // 这轮流所属的任务：meta 到达后以服务端给的为准。answered 之后用户可以切走，流尾迟到的帧据此
+  // 判断「用户还在看这个任务吗」，不在就不许动它的版式 / 产物区
+  let myConv = curId.value
   const usedFiles = attachFiles.value.filter(f => f.id)   // 本任务挂载的附件（D135 可多份）
+  // D140 幂等键：由 send() 生成、记在提问消息上再传进来（首轮失败重试复用同一个）；regen 不新插提问，不带
+  const pendingId = opts.regen ? '' : (opts.pendingId || '')
   try {
     await chatStream(question, ev => {
+      // D140：每帧都带 seq / turn_id / phase（旧后端没有这三个字段，照常工作）
+      if (ev.seq != null) a.seq = ev.seq
+      if (ev.turn_id) a.turn_id = ev.turn_id
+      if (ev.phase) a.phase = ev.phase
+      if (ev.sandbox) applySandboxBrief(ev.sandbox)      // D150：沙箱占用随 meta 帧带一份最新值
       if (ev.type === 'meta') {
-        curId.value = ev.conv_id
+        myConv = curId.value = ev.conv_id
+        if (ev.replay && !disposed) ElMessage.info('这条提问已经有了回答，显示的是原来的结果')
+        // 草稿使命完成（meta 之前会话与首问已提交落库）：在这里清，不等流结束——流一长就是几分钟，期间用户
+        // 可能早已离开：本页卸载后迟到的 clearDraft 会清掉他回来后新打的草稿；可要是留着，中途回到新任务页
+        // 又会把已经发出去的提问当成没发的草稿恢复。regen 不涉及草稿，不动它
+        if (!opts.regen) clearDraft()
+        // D138：地址栏跟上服务端分配的任务 id——此前只记在内存里，整轮对话期间地址一直是 /chat，
+        // 刷新后回到「新建任务」页，刚问的任务得去侧栏找回。curId 已先赋值，route.query.conv 的
+        // watcher 看到 id 相同不会再去拉一遍历史；用户中途切到别的页面时不把人拽回来
+        if (route.name === 'chat' && Number(route.query.conv) !== ev.conv_id) router.replace({ path: '/chat', query: { conv: ev.conv_id } })
         // 用户消息 id 回填（编辑按钮挂在最后一条用户消息上）
         const lu = [...msgs.value].reverse().find(x => x.role === 'user')
         if (lu && !lu.id && ev.user_msg_id) lu.id = ev.user_msg_id
@@ -789,35 +1060,59 @@ async function stream(question, opts = {}) {
       // progress = 读附件 / 识别图片文字的进度（D134）：只在不调模型的前置阶段出现，同时是流的心跳；
       // 正文或思考一开始就收起，不计入「步骤」
       else if (ev.type === 'progress') { a.prog = ev.text }
+      // wait = 模型迟迟不出字时的心跳（D137）：显示已等待时长 / 前面排了几个；正文或思考一开始就收起
+      else if (ev.type === 'wait') { a.wait = ev; a.prog = '' }   // 模型阶段的等待接管进度行（读附件 / 自动整理那段已结束）
+      // stats = 这一轮的分段计时（D137）：挂在「已完成」状态行的悬停提示上
+      else if (ev.type === 'stats') a.stats = ev
+      // truncated = 被单次输出上限截断（D137）
+      else if (ev.type === 'truncated') a.trunc = ev.text || true
+      // error = 这一轮没答完（D137 结束状态机）：原因一句话 + 重试；已出的正文留着
+      else if (ev.type === 'error') { a._err = ev.message || '这一轮没有完成，请重试'; a.status = ev.status || 'error' }
       else if (ev.type === 'suggest') { a.suggest = ev.items || [] }
       else if (ev.type === 'answered') {
-        a.answered = true; a._ms = Date.now() - a._t0
+        a.answered = true; a._ms = Date.now() - a._t0; a.status = ev.status || 'done'   // D140：done / truncated / cancelled
         if (streamSeq === mySeq) { busy.value = false; stopTick() }
       }
       else if (ev.type === 'think') {
         a.think += ev.text
-        // 思考框跟随滚动：贴底显示最新内容
-        nextTick(() => { const el = document.querySelector('.think.open .think-b'); if (el) el.scrollTop = el.scrollHeight })
+        // 思考框跟随滚动：贴底显示最新内容。本页已卸载时不滚——querySelector 是全局的，会滚到别的任务页上
+        if (!disposed) nextTick(() => { const el = document.querySelector('.think.open .think-b'); if (el) el.scrollTop = el.scrollHeight })
       }
-      // ctxnote = 上下文提示（本轮因预算未带早期消息 / 长附件将切换备用模型），停留久一点
-      else if (ev.type === 'ctxnote') ElMessage({ type: 'info', message: ev.text, duration: 9000, showClose: true })
+      // ctxnote = 上下文提示（本轮因预算未带早期消息 / 长附件将切换备用模型），停留久一点；到这儿自动整理已结束，进度行收起
+      else if (ev.type === 'ctxnote') { a.prog = ''; if (!disposed) ElMessage({ type: 'info', message: ev.text, duration: 9000, showClose: true }) }
       // ctx = 早期对话被自动整理成要点（D136）：分界卡即时出现；原文保持展开——用户正聊着，不把消息收起来
-      else if (ev.type === 'ctx') { ctxUpto.value = ev.upto; ctxSummary.value = ev.summary || ''; ctxExpand.value = true }
-      else if (ev.type === 'saved') a.id = ev.msg_id
+      else if (ev.type === 'ctx') { a.prog = ''; ctxUpto.value = ev.upto; ctxSummary.value = ev.summary || ''; ctxExpand.value = true }
+      else if (ev.type === 'saved') { a.id = ev.msg_id; if (ev.status) a.status = ev.status }
       else if (ev.type === 'chart') (a.charts = a.charts || []).push(ev.svg)
-      else if (ev.type === 'artifact') { a.artifact = { id: ev.job_id, name: ev.name, ext: ev.ext || 'docx' }; openArt(a.artifact) }
+      else if (ev.type === 'artifact') {
+        // queue_pos（D150）：产物任务进了沙箱队列时的位置；下载 / 预览遇到 409 会按服务端给的重试间隔等
+        // D151：file_id = 文件型产物（转换 / 原地修改 / 脚本的输出，名字自带扩展名，预览 / 下载走 /api/files）；
+        // job_id = 出稿任务。label = 处理方式（保真转换 / 原地修改 / 脚本处理…）
+        a.artifact = ev.file_id
+          ? { ...fileArt(ev.file_id, ev.name || '文件'), ext: (ev.ext || '').toLowerCase(), label: ev.label || '',
+              note: ev.note || '', queue: Number(ev.queue_pos) || 0 }
+          : { id: ev.job_id, name: ev.name, ext: ev.ext || 'docx', style: ev.style || '', wm: ev.wm, label: ev.label || '',
+              note: ev.note || '', queue: Number(ev.queue_pos) || 0 }
+        a._style = ev.style || ''
+        // 版式与产物区只跟着「用户正在看的任务」走：产物帧在 answered 之后才到，那时界面已解锁、用户可能已切到
+        // 别的任务（或本页已卸载）——迟到的帧不许改掉别的任务的版式、把产物区弹开
+        if (!disposed && myConv === curId.value) {
+          if (ev.style !== undefined) convStyle.value = ev.style || ''   // D141：服务端实际用的版式（含自动判定）成为本任务后续默认
+          openArt(a.artifact)
+        }
+      }
       // 自动吸底：本轮仍在生成、或视口本就贴底时才跟随——answered 之后晚到的追问建议/产物卡
-      // 不把正在往上翻看的用户拽回底部
-      nextTick(() => {
+      // 不把正在往上翻看的用户拽回底部；本页已卸载则没有可滚的元素
+      if (!disposed) nextTick(() => {
         const el = logEl.value
         if (el && (busy.value || el.scrollHeight - el.scrollTop - el.clientHeight < 160)) el.scrollTo({ top: 1e9 })
       })
     }, {
-      convId: curId.value, signal: aborter.value.signal,
+      convId: curId.value, signal: ac.signal,
       // 知识范围语义：未选库 = 不检索（[]，直接回答）；选了 = 限定这些库。null（检索全部可见库）保留给 API 调用方
       kbIds: kbSels.value.length ? [...kbSels.value] : [],
       skill: skillSel.value || '', scene: scene.value,
-      // 重新生成复用原提问：不携带当前挂起的附件，附件仍留给下一次新提问；
+      // 重新生成复用原提问：不携带当前挂起的附件（原提问带的附件由服务端按原消息恢复），挂着的附件仍留给下一次新提问；
       // 编辑重发：regenQuery 替换最后一条提问内容（服务端删旧答案）
       // file_id 是旧字段：回退到旧后端时至少还带得上第一份；file_ids 是全部
       fileId: opts.regen ? null : (usedFiles[0]?.id ?? null),
@@ -826,19 +1121,35 @@ async function stream(question, opts = {}) {
       docTitle: question.slice(0, 16),
       regen: !!opts.regen,
       regenQuery: opts.regenQuery || '',
+      pendingId,   // D140 幂等键
       think: thinkOn.value,
+      style: convStyle.value || null,   // D141：任务内选定的版式（null=未选，服务端自动判）
+      // 文档水印（D139）：只有系统策略 optional 时用户才有话语权；否则 null 交给策略
+      wm: wmOptional.value ? wmOn.value : null,
       // 深度思考关＝不挂智能体工具（10 个工具 schema 占提示词 87%，冷预填 64s→2s 全在这）；
       // 开＝深度档全能力（工具+思考）。走 D82 现成 caps.agent 开关，think 本身只管思考段
       caps: { ...caps.value, agent: thinkOn.value }
     })
+    // 用户点了停止、读循环被 cancel 后正常收尾（reader.cancel 不抛错，走不到下面的 catch）：服务端把这一轮
+    // 按 cancelled 落盘，界面如实标「已停止 · 回答不完整」——此前被当成「连接提前结束」报错
+    if (ac.signal.aborted && !a.answered) a.status = 'cancelled'
+    // 流正常结束却没等到 answered、也没有 error：按未完成处理，不留一条没有说明的半截回答
+    else if (!a.answered && !a._err) a._err = '连接提前结束，回答可能不完整，请重试'
     store.loadConvs()
-    clearDraft()   // 首问已落库成任务，草稿使命完成
     // 附件不再「一次性」：保持挂载直到用户点 ✕ 或开新任务——多轮追问同一文件（D41）
   } catch (e) {
     // answered 之后的流尾（产物/追问建议）出错不往已出完的回答上贴错误
     if (e.name !== 'AbortError') { if (!a.answered) a._err = errText(e) }
-    else { store.loadConvs(); clearDraft() }   // 停止生成：任务与半截回答服务端已落库，侧栏及时可见
+    else {
+      // 连接阶段就被停止（首包没到，fetch 自己抛 AbortError）：没有 answered 帧，不标的话这条落成「已完成」；
+      // 任务与半截回答服务端已落库，侧栏及时可见
+      if (!a.answered) a.status = 'cancelled'
+      store.loadConvs()
+    }
   } finally {
+    // 兜底定时器只属于它为之武装的那一轮：上一轮的流尾收尾时不能把新一轮的兜底清掉
+    // （否则新一轮卡在工具里时再也硬断不了）
+    if (stopFallbackOwner === mySeq) { clearTimeout(stopFallback); stopFallback = null; stopFallbackOwner = 0 }
     if (streamSeq === mySeq) {
       if (!a._ms) a._ms = Date.now() - a._t0
       busy.value = false; aborter.value = null   // 只让当前轮流复位
@@ -847,13 +1158,34 @@ async function stream(question, opts = {}) {
   }
 }
 let streamSeq = 0   // 对话流轮次号（D128）
-function stopGen() { aborter.value?.abort() }
-/** 出错后重试：去掉出错的那条，按「重新生成」重来（服务端删旧答案） */
+let stopFallback = null, stopFallbackOwner = 0   // 4 秒兜底硬断的定时器 + 它属于第几轮
+/** 停止生成（D49 / D140）：先服务端停——置取消位后流在下一个 token / 工具边界停下，半截正文落盘
+ *  status=cancelled、回 answered(cancelled)+done 才收流，引擎槽随即释放；界面继续读到收流帧，
+ *  回答标「已停止」而不是「出错」。4 秒内没收到收流帧（卡在工具执行里）再硬断读取兜底。 */
+function stopGen() {
+  // 续显中没有本地流可断：置服务端取消位，等轮询收回（phase cancelling → idle）。
+  // 服务端回 active=false＝这一轮其实已不在途（如服务重启后留下的陈旧 phase）：立刻收尾，不再干等
+  if (resuming.value) {
+    chatCancel(curId.value).then(r => { if (r && r.active === false && resumeKick) resumeKick() }).catch(() => {})
+    return
+  }
+  if (curId.value && aborter.value) {
+    chatCancel(curId.value).catch(() => {})   // 旧后端 / 不在途：忽略，走兜底硬断
+    clearTimeout(stopFallback)
+    const ac = aborter.value                  // 只断这一轮的流：4 秒内若已开新一轮，aborter 已换成新一轮的
+    stopFallback = setTimeout(() => ac.abort(), 4000)
+    stopFallbackOwner = streamSeq
+  } else aborter.value?.abort()
+}
+/** 出错后重试：去掉出错的那条，按「重新生成」重来（服务端删旧答案、恢复原提问的附件）。
+ *  首轮就失败且服务端没回任务 id（curId 仍空）——没有会话可供重新生成：带上原来的幂等键当新请求重发，
+ *  后端按会话 + 键回放 / 重跑这一轮 */
 async function retry(m) {
   const lastUser = [...msgs.value].reverse().find(x => x.role === 'user')
   if (!lastUser || busy.value) return
   const i = msgs.value.indexOf(m)
   if (i >= 0) msgs.value.splice(i, 1)
+  if (!curId.value && lastUser.pendingId && !lastUser.id) return stream(lastUser.text, { pendingId: lastUser.pendingId })
   await stream(lastUser.text, { regen: true })
 }
 
@@ -865,6 +1197,22 @@ function startTick() {
 }
 function stopTick() { if (ticker) { clearInterval(ticker); ticker = null } }
 onBeforeUnmount(stopTick)
+
+// ---------- 沙箱占用（D150）：出文件 / 格式转换 / 代码运行共用的执行池 ----------
+// 输入条上的胶囊：有人在用时显示「在跑/上限 · 排队」，自己的任务排队时带位置。每轮的 meta 帧带一份最新值，
+// 另外进页与每 15 秒拉一次（别人的任务结束也要能反映）；接口失败（旧后端 / 未登录）就不显示
+const sandbox = ref(null)
+let sbTimer = null
+async function loadSandbox() {
+  try { applySandboxBrief(await getSandboxUsage()) } catch { /* 不显示 */ }
+}
+// 两个来源字段名不同：meta 帧的摘要是 cap，占用接口是 total_cap（走查时轮询一跑上限就显示成 undefined）
+function applySandboxBrief(b) {
+  if (!b || typeof b.running !== "number") return
+  sandbox.value = { ...(sandbox.value || {}), running: b.running, cap: b.cap ?? b.total_cap, queued: b.queued, my: b.my }
+}
+onMounted(() => { loadSandbox(); sbTimer = setInterval(loadSandbox, 15000) })
+onBeforeUnmount(() => { if (sbTimer) { clearInterval(sbTimer); sbTimer = null } })
 const isLive = (m, i) => busy.value && i === shownMsgs.value.length - 1
 const liveSecs = m => Math.max(1, Math.round((now.value - (m._t0 || now.value)) / 1000))
 const secs = ms => Math.max(1, Math.round(ms / 1000))
@@ -883,17 +1231,33 @@ async function copyMsg(m) {
 }
 
 // ---------- 导出（Word / PDF / Excel / PPT）：生成后在产物区打开，不再自动下载 ----------
-/** 样式包目录（/api/styles）：导出版式的数据源；拉不到时只有默认版式 */
+/** 样式包目录（/api/styles）：导出版式的数据源；拉不到时只有默认版式。
+ *  D141：目录本身已含默认包 gov-red「公文红头」，不再额外塞一个同参数的「默认版式」 */
 const stylePacks = ref([])
-const stylePackOpts = computed(() => [{ id: '', name: '默认版式' }, ...stylePacks.value.map(s => ({ id: s.id, name: s.name }))])
+const stylePackOpts = computed(() => stylePacks.value.length
+  ? stylePacks.value.map(s => ({ id: s.id, name: s.name }))
+  : [{ id: '', name: '默认版式' }])
 async function toDocMsg(m, fmt = 'docx') {
   if (!m.id) return ElMessage.warning('这条回答还在生成，稍后再导出')
   m._doc = true
   try {
-    const r = fmt === 'ppt' ? await toPpt(m.id, m._style || '') : await toDoc(m.id, fmt, m._style || '')
-    m.artifact = { id: r.id, name: r.name, ext: r.ext || fmt }
+    const wm = wmOptional.value ? wmOn.value : null   // 导出与自动出稿共用同一个水印开关
+    const r = fmt === 'ppt' ? await toPpt(m.id, m._style || '', wm) : await toDoc(m.id, fmt, m._style || '', wm)
+    // queue（D150）：任务进了沙箱队列时的位置，产物卡据此标「排队第 n 位」（下载成功后清掉）；走查时漏了手动导出这条路径
+    m.artifact = { id: r.id, name: r.name, ext: r.ext || fmt, style: r.style ?? (m._style || ''), wm: r.wm ?? wm,
+                   queue: Number(r.queue_pos) || 0 }
     openArt(m.artifact)
   } catch (err) { ElMessage.error(String(err.message || err)) } finally { m._doc = false }
+}
+// D141：选版式 = 立刻按这条产物当前的格式重新出稿（右侧面板打开新稿），并在本任务内记住——
+// 此前版式藏在「更多」里、选了没任何反应，要再去导出下拉点一次格式，用户自然觉得「样式一直没变」
+async function pickStyle(m, id) {
+  m._style = id
+  convStyle.value = id
+  const ext = m.artifact?.ext
+  const fmt = ext === 'pptx' || ext === 'ppt' ? (caps.ppt ? 'ppt' : 'docx')
+    : (['docx', 'pdf', 'xlsx'].includes(ext) ? ext : 'docx')
+  await toDocMsg(m, fmt)
 }
 
 // ---------- 存为技能（D26）：总结本次对话 → 自建技能 ----------
@@ -959,8 +1323,12 @@ onMounted(async () => {
 })
 </script>
 <style scoped>
-/* 容器查询锚点：产物区按对话区可用宽度决定「并排 / 压窄 / 浮层」三档 */
+/* 容器查询锚点：产物区按对话区可用宽度决定「并排 / 压窄 / 浮层」三档。
+   .wgrid 才是网格容器（D141）：容器查询选不中容器自身，所以 .work 只做 container-type，
+   由内层 .wgrid 分列——新任务页 / 任务页共用根级的同一个产物区 <aside>，面板打开才分列 */
 .work { height: 100%; container-type: inline-size; }
+.wgrid { height: 100%; display: grid; grid-template-columns: minmax(0, 1fr) 0; }
+.wgrid.panel { grid-template-columns: minmax(0, 1fr) minmax(380px, 44%); }
 
 /* ---------- 新任务页 ---------- */
 .home { height: 100%; overflow-y: auto; display: flex; flex-direction: column; align-items: center; padding: 9vh 24px 28px; }
@@ -974,9 +1342,8 @@ onMounted(async () => {
 .home-foot { margin-top: 10px; font-size: 12px; color: var(--hh-text3); }
 
 /* ---------- 任务页 ---------- */
-.task { height: 100%; display: grid; grid-template-columns: minmax(0, 1fr) minmax(380px, 44%); }
-.task.nopanel { grid-template-columns: minmax(0, 1fr) 0; }
-.conv { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
+.task { height: 100%; min-width: 0; min-height: 0; }
+.conv { display: flex; flex-direction: column; min-width: 0; min-height: 0; height: 100%; }
 .thead { flex: none; display: flex; align-items: center; gap: 4px; height: 58px; padding: 0 14px 0 26px; }
 .thead b { margin-right: 4px; font-size: 15px; font-weight: 650; color: var(--hh-ink); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .thead .sp { flex: 1; }
@@ -1000,6 +1367,8 @@ onMounted(async () => {
 .msg.user .bubble { max-width: 76%; padding: 10px 15px; border-radius: 16px 16px 4px 16px; background: var(--hh-raised); font-size: 14px; }
 .ufile { display: inline-flex; align-items: center; gap: 4px; max-width: 240px; margin-bottom: 6px; padding: 2px 8px; border-radius: 6px;
   background: var(--hh-surface); font-size: 11px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ufile.link { cursor: pointer; }
+.ufile.link:hover, .ufile.link:focus-visible { background: rgba(var(--hh-primary-rgb), .12); color: var(--hh-primary); outline: none; }
 .uwrap { display: flex; flex-direction: column; align-items: flex-end; gap: 4px; }
 .uedit { padding: 2px 8px; border: 0; border-radius: 5px; background: none; color: var(--hh-text3);
   font-family: inherit; font-size: 11px; cursor: pointer; }
@@ -1034,6 +1403,9 @@ onMounted(async () => {
 .errbox { display: flex; align-items: center; gap: 8px; margin-top: 10px; padding: 8px 12px; border: 1px solid var(--el-color-danger-light-5);
   border-radius: 10px; background: var(--el-color-danger-light-9); color: var(--el-color-danger); font-size: 13px; }
 .errbox span { flex: 1; min-width: 0; }
+.truncbox { display: flex; align-items: center; gap: 8px; margin-top: 10px; padding: 8px 12px; border: 1px solid var(--el-color-warning-light-5);
+  border-radius: 10px; background: var(--el-color-warning-light-9); color: var(--el-color-warning-dark-2); font-size: 13px; }
+.truncbox span { flex: 1; min-width: 0; }
 .op { flex: none; padding: 2px 10px; border: 1px solid currentColor; border-radius: 999px; background: none; color: inherit;
   font-family: inherit; font-size: 12px; cursor: pointer; }
 .op:hover { background: var(--el-color-danger-light-7); }
@@ -1060,12 +1432,21 @@ onMounted(async () => {
 .ainfo { min-width: 0; }
 .ainfo b { display: block; max-width: 240px; font-size: 13px; font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ainfo small { font-size: 11.5px; color: var(--hh-text3); }
+.artnote { margin-top: 6px; font-size: 12px; line-height: 1.5; color: var(--hh-text2); }
 /* 操作行 */
 .ops { display: flex; align-items: center; gap: 2px; margin-top: 6px; margin-left: -6px; }
+.hh-iconbtn.is-set { color: var(--hh-primary); }   /* D141：已选非默认版式时画笔高亮 */
 .suggest { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
 .suggest .hh-entry { font-size: 12.5px; }
 /* 输入条 */
 .composer { flex: none; padding: 4px 18px 0; }
+/* D151 工作文件提示行：输入框上方一行小字，文件名可点开 */
+.wfile { flex: none; display: flex; align-items: center; gap: 6px; padding: 6px 20px 0; font-size: 12px; color: var(--hh-text3);
+  min-width: 0; }
+.wfile .wf { flex: none; max-width: 40%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 0; border: 0; background: none;
+  cursor: pointer; font: inherit; color: var(--hh-primary); }
+.wfile .wf:hover, .wfile .wf:focus-visible { text-decoration: underline; }
+.wfile .whint { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .note { flex: none; padding: 7px 0 9px; text-align: center; font-size: 12px; color: var(--hh-text3); }
 
 /* 产物区 */
@@ -1085,6 +1466,11 @@ onMounted(async () => {
 .rtabs .sp { flex: 1; }
 .rbody { flex: 1; min-height: 0; display: flex; flex-direction: column; }
 .pdf { flex: 1; width: 100%; border: 0; background: var(--hh-raised); }
+/* 图片 / 文本类附件内联看；文本概览提示条（转换组件缺失时后端退到抽文本） */
+.pimg { flex: 1; min-height: 0; max-width: 100%; object-fit: contain; margin: 12px auto; background: var(--hh-raised); }
+.ptext { flex: 1; margin: 0; padding: 14px 18px; overflow: auto; white-space: pre-wrap; word-break: break-all;
+  font: 12px/1.7 var(--hh-mono, Consolas, monospace); color: var(--hh-ink); background: var(--hh-raised); }
+.rnote { padding: 6px 12px; font-size: 12px; line-height: 1.5; color: var(--hh-warning, #b7791f); background: rgba(183, 121, 31, .08); border-bottom: 1px solid var(--hh-border); }
 .rnone { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px; padding: 24px;
   text-align: center; color: var(--hh-text3); font-size: 13px; }
 .rnone b { font-size: 14px; font-weight: 600; color: var(--hh-ink); word-break: break-all; }
@@ -1136,12 +1522,11 @@ onMounted(async () => {
 
 /* ---------- 响应式（按对话区可用宽度）：并排 → 压窄 → 产物区浮层 ---------- */
 @container (max-width: 980px) {
-  .task { grid-template-columns: minmax(0, 1fr) minmax(320px, 46%); }
+  .wgrid.panel { grid-template-columns: minmax(0, 1fr) minmax(320px, 46%); }
   .log { padding: 6px 28px 12px; }
 }
 @container (max-width: 780px) {
-  .task { display: block; position: relative; }
-  .conv { height: 100%; }   /* 脱离 grid 后不再自动撑满，显式给高度，否则输入条被内容顶出视口 */
+  .wgrid { display: block; position: relative; }   /* 脱离 grid：产物区改为浮层（新任务页 / 任务页同一套） */
   .res { position: absolute; top: 0; right: 0; bottom: 0; z-index: 5; width: min(520px, calc(100% - 56px));
     border-left: 1px solid var(--hh-border-strong); box-shadow: var(--hh-shadow-md); }
   .log { padding: 6px 18px 12px; }

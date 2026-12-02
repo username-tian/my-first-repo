@@ -2,31 +2,43 @@
 
 模型不直接操控文件：转文档 = 回答文本交给沙箱子进程渲染 docx（chatdoc 任务），
 上传的原文档也只在沙箱临时目录内被追加批注，产物经白名单校验入库。
+
+D146：所有对话 system 最前面带内置提示词（builtin_prompt，系统管理员可配）——平台身份与口径；
+问「你是谁 / 什么模型」按它答，不自报底层模型。D147：重新生成沿用原提问的附件；标准档的罐头拒答
+对身份类问题放行（否则选了知识库再问「你是谁」直接落进「知识库中没有检索到」，模型根本不被调用）。
 """
 import asyncio
 import json
 import logging
+import os
 import re
 import time
 import types as _types
+import uuid
 
 import httpx
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy import func, or_, select, text
 from fastapi.responses import StreamingResponse
-from pydantic import BaseModel
+from pydantic import BaseModel, field_validator
 
 from ..auth import current_user, require_menu
 from .. import config as cfg
-from ..db import Agent, Conversation, Message, User, async_session, engine
-from ..llm_client import DEFAULT_MAX_TOKENS, build_chain, stream_chat, complete
+from ..db import Agent, Conversation, DocJob, Message, User, async_session, engine
+from .. import llm_client as _llm
+from ..llm_client import DEFAULT_MAX_TOKENS, build_chain, strong_chain, stream_chat, complete
+from .. import turnstats
 from ..skills import skill_prompt
 from ..tools import ensure_ready, openai_schemas, run_tool
 from .agents import agent_visible
-from .kb import RetrQuery, retrieval, visible_kbs
+from ..retrieval import RetrQuery, retrieve, visible_kbs, _rewrite_may_apply   # A7：检索统一入口
+from ..builtin_prompt import get_builtin_prompt
+from ..chat_policy import kb_scope_mode
 from ..textproc import extract_text_detail as _extract_text_detail
 from .. import imgtext
 from ..docclean import document_body
+from ..sandbox import doc_wm_mode, resolve_wm
+from ..styles import STYLE_PACKS, auto_pick
 from ..usage import est_tokens as _est_tokens
 
 log = logging.getLogger(__name__)
@@ -41,6 +53,157 @@ _ATTACH_TOTAL = 24000
 _PROGRESS_FIRST = 1.5
 _PROGRESS_EVERY = 5.0
 
+# D137 等待期心跳：模型调用发出后迟迟不出字（单槽引擎排队 / 长预填）时，隔 _WAIT_FIRST 秒发第一条
+# wait 事件，之后每 _WAIT_EVERY 秒一条。此前这段时间流上一个字节都没有——前端空闲看门狗 120 秒
+# 就断开报「连接空闲超时」；评测里 6 路并发撞单槽 30B，排队的人全被这样掐断。
+_WAIT_FIRST = 4.0
+_WAIT_EVERY = 5.0
+# 同一本地引擎里排队（在途调用数超过并发槽数的那部分）达到这个数就不再接新对话，直接 429 + Retry-After（0＝不限）。
+# 默认 3：单槽 30B 一轮 1–3 分钟，连上正在答的最多 4 个人同时在线等；第 5 个马上被告知换模型或稍后再来，
+# 不必排 5–15 分钟。八槽的 4B 要 8 + 3 = 11 个同时在途才会触发
+_QUEUE_MAX = int(os.environ.get("HANHAI_CHAT_QUEUE_MAX", "3"))
+# 追问建议的第二次推理（D128）：压测 / 引擎吃紧时可用环境变量整体关掉
+_SUGGEST_ON = os.environ.get("HANHAI_CHAT_SUGGEST", "1") != "0"
+_WEEK = "一二三四五六日"
+
+# ---- D140 对话协议（借 Octop 轮次状态机；路线 B 第 2 步）----
+# 在途轮次登记：conv_id → {cancel, turn_id, since, user}。/chat/cancel 置 cancel 位，流在每个 token / 工具边界
+# 检查后停下；单进程 uvicorn 口径（多 worker 时取消只对所在进程有效，与 turnstats 同口径）。
+_ACTIVE: dict[int, dict] = {}
+# D150：按人对话准入——同一账号同时最多这么多轮在途（路线图 P4：保护引擎槽位，也防一个账号把队列占满）。
+# 超出的请求当场 429 + Retry-After；幂等回放（同一条提问重发）与「重新生成」不走这道门
+_PER_USER_TURNS = 2
+# SSE 帧的 phase 按事件类型推导（不改既有 type / 字段，只追加 seq / turn_id / phase）
+_TERMINAL_TYPES = frozenset(("answered", "error", "done", "saved", "stats", "suggest",
+                             "artifact", "truncated", "chart"))
+_PHASE_OF_TYPE = {"meta": "preparing", "citations": "preparing", "progress": "preparing",
+                  "tool": "awaiting_tools", "ctx": "compacting"}
+
+
+async def _tagged(lines, turn_id: str, cancel: asyncio.Event | None = None):
+    """协议封装：每帧补 seq（流内从 1 单调）/ turn_id / phase。meta/citations/progress=preparing，
+    delta/think/wait/ctxnote=streaming_text，tool=awaiting_tools，ctx=compacting，取消位置位后
+    一律 cancelling，收尾帧=terminal。非 JSON 帧原样透传。"""
+    seq = 0
+    async for line in lines:
+        if line.startswith("data: {") and line.endswith("}\n\n"):
+            try:
+                ev = json.loads(line[6:-2])
+            except ValueError:
+                ev = None
+            if isinstance(ev, dict):
+                seq += 1
+                _t = ev.get("type")
+                ev["seq"], ev["turn_id"] = seq, turn_id
+                if "phase" not in ev:
+                    ev["phase"] = ("terminal" if _t in _TERMINAL_TYPES
+                                   else "cancelling" if cancel is not None and cancel.is_set()
+                                   else _PHASE_OF_TYPE.get(_t, "streaming_text"))
+                line = f"data: {json.dumps(ev, ensure_ascii=False)}\n\n"
+        yield line
+
+
+async def _mark_cancelled(pt, ref: dict):
+    """客户端断开的半截回答：等落库任务完成再把 status 改成 cancelled（落库那一刻还不知道人已走）。"""
+    try:
+        await pt
+    except Exception:
+        pass
+    _mid = ref.get("id")
+    if not _mid:
+        return
+    try:
+        async with async_session() as s:
+            m = await s.get(Message, _mid)
+            if m and m.status == "done":
+                m.status = "cancelled"
+                await s.commit()
+    except Exception as e:
+        log.warning("chat 标记 cancelled 失败 msg=%s: %s", _mid, type(e).__name__)
+
+
+async def _set_phase(conv_id: int, phase: str):
+    """conversations.phase 落库（尽力而为：失败只记日志，不打断对话）。"""
+    try:
+        async with async_session() as s:
+            conv = await s.get(Conversation, conv_id)
+            if conv:
+                conv.phase = phase
+                await s.commit()
+    except Exception as e:
+        log.warning("chat phase 落库失败 conv=%s phase=%s: %s", conv_id, phase, type(e).__name__)
+
+
+async def _next_seq(s, conv_id: int) -> int:
+    """会话内下一个消息序号 = MAX(seq)+1（同一会话前端串行发送，同时只有一轮在写；暂不加唯一索引）。"""
+    return (await s.execute(
+        select(func.coalesce(func.max(Message.seq), 0)).where(Message.conv_id == conv_id))).scalar() + 1
+
+
+async def _replay_or_409(s, username: str, conv_id: int | None, pid: str, _turn):
+    """D140 client_pending_id 幂等：本人（conv_id 给定时只看该任务）最近 30 条提问里 meta.client_pending_id
+    相同的那一轮——已有回答 → 返回回放流的 StreamingResponse（不重跑模型、不重复落库）；提问在、回答未出
+    且仍在途 → 409；上一次没出任何字（空输出不落消息）→ 返回 None 放行重跑，不会把人永久卡在 409。"""
+    _q = select(Message).join(Conversation, Conversation.id == Message.conv_id).where(
+        Conversation.username == username, Message.role == "user")
+    if conv_id:
+        _q = _q.where(Message.conv_id == conv_id)
+    _hit_u = next((m for m in (await s.execute(_q.order_by(Message.id.desc()).limit(30))).scalars()
+                   if (m.meta or {}).get("client_pending_id") == pid), None)
+    if _hit_u is None:
+        return None
+    _hit_a = (await s.execute(
+        select(Message).where(Message.conv_id == _hit_u.conv_id, Message.role == "assistant",
+                              Message.id > _hit_u.id).order_by(Message.id).limit(1))).scalars().first()
+    if _hit_a is not None:
+        turnstats.end(_turn, keep=False)
+        return StreamingResponse(
+            _tagged(_replay_lines(_hit_u.conv_id, _hit_u.id, _hit_a), uuid.uuid4().hex[:16]),
+            media_type="text/event-stream", headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
+    if _hit_u.conv_id in _ACTIVE:
+        raise HTTPException(409, "这条提问正在生成中，请等它结束")
+    return None
+
+
+async def _replay_lines(conv_id: int, user_msg_id: int, m: Message):
+    """client_pending_id 命中：把已落库的那条回答按既有事件类型回放（不重跑模型、不重复落库）。
+    顺序与真实流一致：meta(replay) → citations → chart* → artifact → delta（整段）→ saved → answered
+    → suggest → done。"""
+    _meta = dict(m.meta or {})
+
+    def _f(ev):
+        return f"data: {json.dumps(ev, ensure_ascii=False)}\n\n"
+    yield _f({"type": "meta", "conv_id": conv_id, "user_msg_id": user_msg_id, "replay": True})
+    if _meta.get("hits"):
+        yield _f({"type": "citations", "records": _meta["hits"],
+                  "filtered_out": _meta.get("filtered_out") or 0})
+    for _svg in _meta.get("charts") or []:
+        yield _f({"type": "chart", "svg": _svg})
+    if _meta.get("artifact_job_id") or _meta.get("artifact_file_id"):
+        _fid = _meta.get("artifact_src") == "file" and _meta.get("artifact_file_id")
+        yield _f({"type": "artifact", **({"file_id": _fid} if _fid else {"job_id": _meta.get("artifact_job_id")}),
+                  "name": _meta.get("artifact_name") or "", "ext": _meta.get("artifact_ext") or "docx",
+                  "style": _meta.get("artifact_style") or "", "wm": _meta.get("artifact_wm"),
+                  "label": _meta.get("artifact_label") or "", "note": _meta.get("artifact_note") or ""})
+    yield _f({"type": "delta", "text": m.content or ""})
+    _st = m.status or "done"
+    yield _f({"type": "saved", "msg_id": m.id, "status": _st})
+    if _st == "error":
+        # D147：出错落库的半截回答，回放时也要给出错事件——真实流出错不发 answered、界面出「未完成 + 重试」。
+        # 此前回放无条件发 answered：按幂等键重试会把半截回答显示成「已完成」，没有重试入口
+        _why = _meta.get("interrupted") if isinstance(_meta.get("interrupted"), dict) else {}
+        yield _f({"type": "error", "code": (_why or {}).get("code") or "ERROR",
+                  "message": "这一轮没有完成，请重试", "partial": bool((m.content or "").strip()),
+                  "msg_id": m.id, "status": "error"})
+    else:
+        yield _f({"type": "answered", "msg_id": m.id, "status": _st})
+    _sb = next((b for b in (m.blocks or []) if isinstance(b, dict) and b.get("type") == "stats"), None)
+    if _sb:     # D141：计时随回答落库——回放也补 stats 帧，悬停明细与真实流一致
+        yield _f(dict(_sb))
+    if _meta.get("suggest"):
+        yield _f({"type": "suggest", "items": _meta["suggest"]})
+    yield "data: {\"type\": \"done\"}\n\n"
+
 # 上下文预算基线（token，4B 每槽 8192 的口径）：本地 4B 引擎 -np 8 后每槽仅 8192 token，超限端点直接
 # 400（实测 8896 token → exceeds_context_size）。估算口径与用量计量一致（中文为主 ≈0.75
 # token/字）；7000 给模板开销与估算误差留 ~1200 余量。注册表 context_len（两档本地
@@ -48,7 +211,11 @@ _PROGRESS_EVERY = 5.0
 # D136 起这个数只管两处：工具轮里工具结果的预算基线（_ctx_budget_for 按槽位放大）与「长附件」
 # 提示的门槛。对话历史的预算另按本轮主模型的实际窗口算（_hist_budget_for）——此前历史也按它
 # 一刀切，选多大窗口的模型都只带 5～6 轮。
+# D149：这个基线只适用于本地引擎。外联模型（glm-5.3-flash 等）拿不到槽位大小，此前也按 7000 管——
+# 16 个工具的工具表就占约 2840，留给工具结果的只有 4000 出头，强档模型做两三步检索就触发截短 /「已满」，
+# 模型照着提示对用户说「文件生成通道容量已满，请复制使用」（d42 F13 实测，文件其实已生成）。
 _CTX_BUDGET_TOKENS = 7000
+_CTX_BUDGET_EXT = 32000      # 外联模型的工具结果预算封顶（按注册表 context_len 放大到这个数为止）
 
 # D133 写材料「留空不编造」约定（自由对话·强档）。对照实验（4B，现状 / 加约定各 3 次）：不加时
 # 模型把要用户填的信息直接编出来——邀请函里的会议日期、邮箱、联系人姓名、落款日期 3/3 都是编的；
@@ -57,14 +224,157 @@ _CTX_BUDGET_TOKENS = 7000
 _BLANK_RULE = ("必须由用户填写的具体信息（人名、单位名称、日期、时间、地点、电话、邮箱、账号、编号等）"
                "用户没有给出的，在原位留「____」，并在文末用一句话列出需要补填的项；"
                "不要替用户编造这些信息。")
+# C1（D144）：每轮变化的指令不进 system，追加在最后一条 user 消息末尾；固定分隔标记让模型分得清
+# 「用户问了什么」与「平台对本轮的要求」。system 一变引擎前缀缓存从 system 起整段作废，续轮全量重算预填。
+_TAIL_MARK = "\n\n————\n【本轮要求】\n"
+_CTX_SUM_HEAD = "此前对话摘要（早期轮次已压缩，理解追问以要点为准）：\n"
 
 
-def _tool_ctx(u: User, files=None):
+def _tool_ctx(u: User, files=None, doc=None, history=None, kb_ids=None):
     """工具插件的执行上下文：当前用户（可见性过滤/审计主体）+ 本轮附件
     （D118：attach_* 工具的源；无附件轮次为 None，工具自查并回提示）。
-    D135 多附件：files 是本轮全部附件，file 是第一份（只认单个的旧用法照旧）。"""
+    D135 多附件：files 是本轮全部附件，file 是第一份（只认单个的旧用法照旧）。
+    D139：doc 是对话流对本轮产物的决策（wm / style / fmt / title），gen_doc 优先于模型参数。
+    A1：history 是历史片段（_hist_snippet），kb_search 经 prepare 做追问改写时用。"""
     files = list(files or [])
-    return _types.SimpleNamespace(user=u, file=files[0] if files else None, files=files)
+    # D151：kb_ids 是用户本轮选定的知识库（[] = 未选库；None = 调用方没限定）。kb_search / doc_read 默认只在
+    # 这些库里找——此前工具检索不受所选库约束，选了「量子物理库」问无关问题照样从别的库命中并据此起草（d42 F13）
+    return _types.SimpleNamespace(user=u, file=files[0] if files else None, files=files, doc=doc,
+                                  history=list(history or []), kb_ids=list(kb_ids) if kb_ids else None)
+
+
+_FILE_INTENT_KW = ("改成", "改为", "改一下", "修改", "替换", "换成", "删掉", "删除", "插入", "填入", "填上", "这个文件",
+                   "这份文件", "刚才的文件", "上一份", "文档里", "表格里", "附件里", "文件里", "转成", "转换", "导出", "另存")
+_REPLACE_RE = re.compile(
+    r"^(?:帮我|请|麻烦|帮忙)?\s*[把将]?\s*[「“\"'『]?(.+?)[」”\"'』]?\s*"
+    r"(?:改成|改为|替换为|替换成|换成|更改为|修改为|换为)\s*[「“\"'『]?(.+?)[」”\"'』]?\s*[。！!？?]?$")
+_FIND_PREFIX_RE = re.compile(   # 「把附件里的北京改成上海」→ find 只留「北京」
+    r"^(?:这个|这份|刚才的|上一份|本|该)?(?:文档|文件|附件|表格|幻灯片|PPT|ppt|正文|全文)(?:里|中|内|上面)?的?")
+_QUOTES = "「」“”\"'『』"
+_CONVERT_KW = (("csv", ("csv",)), ("html", ("html", "htm", "网页")), ("txt", ("txt", "文本")), ("md", ("markdown", " md")))
+_POLITE_RE = re.compile(r"[，,。！!\s]*(?:谢谢|多谢|麻烦了|辛苦了|thanks|thank you)[！!。.\s]*$", re.I)
+# 一句话里还有第二件事 → 不是「明确的单一意图」，交给模型
+_MULTI_TASK_KW = ("然后", "并且", "同时", "顺便", "另外", "再把", "并把", "再帮", "并帮", "之后", "随后", "；", ";")
+# 「把 X 改成 Y」里 X 是在描述位置而不是要替换的原字（「把表格里的金额改为 12000」）→ 不接，交给模型按结构改
+_VAGUE_FIND = ("金额", "数量", "日期", "名称", "标题", "内容", "格式", "颜色", "字体", "字号", "大小", "单位", "价格",
+               "编号", "数字", "数值", "时间", "地址", "电话", "邮箱", "部门", "姓名", "公司", "单位名称", "这段话",
+               "这一段", "这句话", "这里", "上面", "下面", "全文", "正文", "开头", "结尾", "落款", "签名", "这个",
+               "那个", "它", "一下", "部分", "相关", "对应", "合适", "适当", "正式", "规范")
+
+
+def _file_intent(query: str) -> bool:
+    """话里明显在说文件（改 / 转 / 指代上一份）：决定要不要把本任务的工作文件当输入。"""
+    q = query or ""
+    return bool(_explicit_fmt(q)) or any(k in q for k in _FILE_INTENT_KW)
+
+
+async def _last_work_file(conv_id: int | None, username: str, before_id: int | None):
+    """本任务最近一份文件型产物（D151）：上一轮转换 / 修改 / 脚本处理的输出，登记为本人附件。
+    只看 before_id（本轮提问）之前的回答——重新生成时不会把自己上一版的产物当成输入。"""
+    if not conv_id:
+        return None
+    try:
+        async with async_session() as s:
+            rows = (await s.execute(
+                select(Message.meta).where(Message.conv_id == conv_id, Message.role == "assistant",
+                                           *([Message.id < before_id] if before_id else []))
+                .order_by(Message.id.desc()).limit(20))).scalars().all()
+            fid = next((int(m.get("artifact_file_id")) for m in rows
+                        if isinstance(m, dict) and m.get("artifact_src") == "file" and m.get("artifact_file_id")), None)
+            if not fid:
+                return None
+            from ..db import FileUpload
+            row = await s.get(FileUpload, fid)
+        if row and row.owner == username and row.path and os.path.isfile(row.path):
+            return row
+    except Exception as e:      # noqa: BLE001 —— 找不到就当没有，不影响对话
+        log.info("工作文件回查失败 conv=%s：%s", conv_id, type(e).__name__)
+    return None
+
+
+def _file_direct_route(u: User, files, query: str):
+    """明确的文件意图（D151）：「把这个转成 PDF」「把 X 改成 Y」——平台直接做，不靠模型、不用开深度思考。
+    只认整句就是这件事的提问，宁可不接也不误接；其余（复杂的改写、多步操作）照旧走模型 / 工具链。
+    返回 None 或 {"tool", "label", "run": coroutine fn, "say": fn(result) -> str}。"""
+    if not files or not query or len(query) > 200:
+        return None
+    q = _POLITE_RE.sub("", query.strip())
+    if any(k in q for k in _MULTI_TASK_KW):
+        return None
+    from .. import fileops
+    f = files[0]
+    ext = fileops.ext_of(f.filename)
+    fmt = _explicit_fmt(q)
+    if not fmt:
+        # _explicit_fmt 只认出稿的四种格式；转换还认 csv / 网页 / 文本 / markdown
+        low = q.lower()
+        fmt = next((k for k, kws in _CONVERT_KW if any(w in low for w in kws)), "")
+    if fmt and any(k in q for k in ("转成", "转换", "导出", "另存", "存为", "输出为", "变成")):
+        target = "pptx" if fmt in ("pptx", "ppt") else fmt
+        if fileops.can_convert(ext, target) and ext != target:
+            return {"tool": "attach_convert", "label": f"转换《{f.filename}》→ {fileops.TARGET_LABEL.get(target, target)}",
+                    "run": lambda: fileops.convert(f.path, f.filename, u.username, target),
+                    "say": lambda r: (f"已把《{f.filename}》转成 {fileops.TARGET_LABEL.get(target, target)}"
+                                      f"（{r['label']}）" + (f"：{r['note']}" if r.get('note') else "")
+                                      + "，右侧可预览、下载。")}
+    m = _REPLACE_RE.match(q)
+    if m and (ext in fileops.EDITABLE or ext in fileops.TO_MODERN):
+        raw_find = m.group(1).strip()
+        # 「附件里的「北京瀚海公司」」→ 去掉位置前缀（正则已吃掉收尾引号），再去掉一层引号 → find 只留原字。
+        # 只有「开头是引号、里面再没有别的引号」才算引号括着原字：`「预算」工作表的 B2` 是在描述位置
+        after_prefix = _FIND_PREFIX_RE.sub("", raw_find).strip()
+        quoted = bool(after_prefix) and after_prefix[0] in _QUOTES \
+            and not any(ch in after_prefix[1:] for ch in _QUOTES)
+        find = after_prefix.strip(_QUOTES).strip()
+        repl = m.group(2).strip()
+        # 替换成的文字里又有一个「改成 / 换成」= 一句话说了好几处修改 → 不是单一意图，交给模型按清单改
+        multi = bool(re.search(r"改成|改为|换成|替换为|替换成|更改为|修改为", repl)) \
+            or any(k in repl for k in ("，然后", "；", "并"))
+        # X 是「金额」「表格里的金额」「签约日期」这类在描述位置而不是原字 → 不接（「上海明微公司」这种具体名不算）
+        vague = (not quoted) and (len(find) > 40 or "的" in find
+                                  or any(find == v or (find.endswith(v) and len(find) <= len(v) + 2)
+                                         for v in _VAGUE_FIND))
+        if find and repl and not vague and not multi and len(find) <= 500 and len(repl) <= 2000:
+
+            def _say(r):
+                out = f"已在《{f.filename}》的副本上完成修改：应用 {r['applied']} 处"
+                if r.get("skipped"):
+                    out += "，跳过 " + "；".join(f"第 {x['n'] + 1} 条（{x['reason']}）" for x in r["skipped"][:3])
+                if r.get("note"):
+                    out += "。" + r["note"]
+                return out + "。原版式、图片与表格样式保留，原件未动；右侧可预览、下载。"
+            return {"tool": "apply_edits", "label": f"原地修改《{f.filename}》",
+                    "run": lambda: fileops.edit(f, u.username, [{"op": "replace", "find": find, "replace": repl}],
+                                                title=f.filename),
+                    "say": _say}
+    return None
+
+
+async def _hist_snippet(conv_id: int | None, username: str, limit: int = 6,
+                        chars: int = 300) -> list[dict]:
+    """A1 追问改写用的历史片段（只读）：截止位之后最近 limit 条、时间正序、每条截 chars 字。
+    倒序最先遇到的用户消息是本轮问题本身（重生成时已落库 / 上次失败未答），不入历史。
+    任何失败返回 []（不改写，照常检索）。"""
+    if not conv_id:
+        return []
+    try:
+        async with async_session() as s:
+            conv = await s.get(Conversation, conv_id)
+            if not conv or conv.username != username:
+                return []
+            qq = select(Message.role, Message.content).where(Message.conv_id == conv_id)
+            if conv.ctx_upto:
+                qq = qq.where(Message.id > conv.ctx_upto)
+            rows = (await s.execute(
+                qq.order_by(Message.id.desc()).limit(limit + 1))).all()
+    except Exception:
+        return []
+    out: list[dict] = []
+    for role, content in rows:          # 倒序：先遇到的是最新
+        if not out and role == "user":
+            continue
+        out.append({"role": role, "content": (content or "")[:chars]})
+    return list(reversed(out[:limit]))
 
 
 async def _resolve_files(ids: list, username: str) -> list:
@@ -83,12 +393,18 @@ async def _resolve_files(ids: list, username: str) -> list:
     return rows
 
 
-async def _text_round(msgs: list, chain: list, think: bool, temp: float, stats: dict, seen: dict):
+async def _text_round(msgs: list, chain: list, think: bool, temp: float, stats: dict, seen: dict,
+                     out_room: int | None = None, cancel: asyncio.Event | None = None,
+                     conv_id: int | None = None):
     """免工具的收尾轮：只向外产正文 / 思考 / 降级提示。模型不带工具表也可能再回一个工具调用
     （4B 实测：检索结果送达后 3/3 如此）——那不是文字，记进 seen['tools'] 由调用方处理，
-    不转发、不落库（D133：此前被当成正文事件发给前端，落库只剩「生成中断，无内容」）。"""
-    async for kind, txt in stream_chat(msgs, chain, think=think, temperature=temp,
-                                       stats=stats, tools=None):
+    不转发、不落库（D133：此前被当成正文事件发给前端，落库只剩「生成中断，无内容」）。
+    D137：流包了 _beating——上游迟迟不出字时额外产 ('wait', 已等待秒数)；out_room 见 _out_room。
+    D140：cancel 置位则 _beating 停产（用户点了停止）。conv_id（D145）透传钉回会话自己的槽。"""
+    async for kind, txt in _beating(stream_chat(msgs, chain, think=think, temperature=temp,
+                                                stats=stats, tools=None, max_tokens=out_room,
+                                                conv_id=conv_id),
+                                     cancel=cancel):
         if kind == "tool":
             seen["tools"] = txt
             continue
@@ -112,6 +428,10 @@ async def _read_one(file_row, use_vl: bool, username: str) -> dict:
 
 _ATTACH_TAIL = ("（附件全文已如上提供：涉及附件的问题——内容、数字、表格——"
                 "直接依据上述文本回答，不要检索知识库、不要调用其他工具。")
+_ATTACH_NO_TOOL = "不要检索知识库、不要调用其他工具。"
+_ATTACH_FILE_TOOLS = ("不要检索知识库。用户要在这份文件上改动并拿到文件时——改几处字、填单元格、转格式、整篇改写——"
+                     "用 apply_edits / attach_convert / attach_edit 在文件上做并把产物交给用户，不要把改好的全文"
+                     "贴在对话里；只改几处字又要保留原版式时优先 apply_edits（先 doc_outline 拿编号，再按编号改）。")
 _TWO_ROUTE_NOTE = ("图片经视觉理解与文字识别两路独立读取，个别字符可能不一致；"
                    "金额、型号、账号等关键信息两路不一致时，请在回答中注明并提示以原图为准。")
 
@@ -189,6 +509,91 @@ async def _read_with_progress(coro, label: str, out: list, who: str = ""):
         log.warning("chat 附件读取失败 %s: %s", who, f"{type(_err).__name__}: {str(_err).strip()}"[:120])
 
 
+async def _beating(source, cancel: asyncio.Event | None = None):
+    """把模型流包一层（D137）：上游迟迟不出字——单槽引擎排队、长预填——时，先等 _WAIT_FIRST 秒、
+    之后每 _WAIT_EVERY 秒产出一个 ('wait', 已等待秒数)，调用方转成 wait 事件发出去。既是界面上的
+    「模型繁忙 / 正在生成」，也是流的心跳（前端空闲看门狗 120 秒收不到字节就断开）。
+    外层被取消（客户端断开）时把正在等的那一步一并取消：上游连接随之关闭，引擎不再为没人看的
+    回答白白生成；那一步里的收尾（关连接、回填计时）在它自己的任务里完成。
+    D140：cancel 置位（用户点停止）就停产——finally 关掉上游，引擎随之停生成。
+    D141：cancel.wait() 一起进 asyncio.wait——此前只在每次 wait 超时（4s / 5s）回到循环顶部才看到
+    置位，排队 / 预填中点停止最长要等 4–5 秒才收流；现在置位即返回。"""
+    it = source.__aiter__()
+    step, t0, waited = None, time.monotonic(), False
+    cw = asyncio.ensure_future(cancel.wait()) if cancel is not None else None
+    try:
+        while True:
+            if cancel is not None and cancel.is_set():
+                return
+            if step is None:
+                step = asyncio.ensure_future(it.__anext__())
+            # 必须 FIRST_COMPLETED：默认 ALL_COMPLETED 下 cw（永不完成的 cancel.wait）会把每个 token 拖到超时才取出
+            done, _ = await asyncio.wait({step} if cw is None else {step, cw},
+                                         timeout=_WAIT_EVERY if waited else _WAIT_FIRST,
+                                         return_when=asyncio.FIRST_COMPLETED)
+            if cw is not None and cw in done:     # 用户停止：首字没出 / 心跳间隙也立刻收
+                return
+            if not done:
+                waited = True
+                yield ("wait", int(time.monotonic() - t0))
+                continue
+            try:
+                item = step.result()
+            except StopAsyncIteration:
+                return
+            step = None
+            yield item
+    finally:
+        if cw is not None:
+            cw.cancel()
+            cw.add_done_callback(lambda t: t.cancelled() or t.exception())
+        if step is not None:
+            step.cancel()
+            step.add_done_callback(lambda t: t.cancelled() or t.exception())   # 取走结果，不刷「异常未取回」
+        else:
+            from ..bgtask import spawn as _spawn
+            _spawn(it.aclose())     # 上游停在产出处：确定性地关掉它（连同到引擎的连接），不等它
+
+
+def _is_overflow(e) -> bool:
+    """端点因上下文超限拒绝（400 + 错误正文提到 context / token 超限）。"""
+    if not isinstance(e, httpx.HTTPStatusError) or e.response.status_code != 400:
+        return False
+    hint = (getattr(e, "hint", "") or "").lower()
+    return "context" in hint or "token" in hint or "exceeds" in hint
+
+
+def _classify_err(e: Exception) -> tuple[str, str]:
+    """流中途异常的原因码与给用户看的一句话（D137 结束状态机）。技术细节（异常类名、端点状态码）
+    进日志与审计，不进界面。"""
+    # 逐个候选的失败都看：首选端点因「上下文超限」被拒、备用端点又连不上时，真正的原因是内容太长
+    if any(_is_overflow(x) for x in [e, *getattr(e, "errors", [])]):
+        return ("CONTEXT_OVERFLOW",
+                "本轮内容超出模型单次可读上限（上下文已满），请缩短问题、少带附件，或换窗口更大的模型")
+    if isinstance(e, httpx.HTTPStatusError):
+        sc = e.response.status_code
+        if sc == 429:
+            return "BUSY", "模型端点繁忙（请求被限流），请稍后重试或换一个模型"
+        if sc >= 500:
+            return "UPSTREAM_ERROR", "模型端点出错（已自动重试仍未成功），请稍后重试或换一个模型"
+        return "UPSTREAM_ERROR", "模型端点拒绝了请求，请换一个模型；仍不行请联系管理员检查模型配置"
+    if isinstance(e, httpx.TimeoutException):
+        return "UPSTREAM_TIMEOUT", "模型响应超时（引擎繁忙或本轮内容太长），请稍后重试、缩短问题，或换一个模型"
+    if isinstance(e, (httpx.ConnectError, httpx.RemoteProtocolError, httpx.HTTPError)):
+        return "UPSTREAM_ERROR", "连接模型失败（引擎可能正在重启），请稍后重试或换一个模型"
+    return "ERROR", "生成过程中出错，请重试；反复出现请联系管理员"
+
+
+def _today_line() -> str:
+    """系统时间与能力边界（评测报告 4.2）：模型不知道今天几号——评测里把 2026-11-26 说成
+    「尚未到来」；也不知道自己不能联网。约 90 token，每轮都带。"""
+    import datetime as _dt
+    _now = _dt.datetime.now()
+    return (f"今天是 {_now:%Y年%m月%d日}（星期{_WEEK[_now.weekday()]}）。你没有联网能力，拿不到实时信息；"
+            "你的知识有截止时间，晚于它的事你不了解——涉及「今天 / 本月 / 近期」一律以上面的日期为准，"
+            "不要把已经发生的近期事件说成尚未发生。")
+
+
 def _unreadable_text(filename: str, is_img: bool, tried_vl: bool) -> str:
     """附件一个字都读不出时的平台回复。图片与文档分开说：图片没有「文字版」可换，
     给的是针对图片的照做办法（D134；原话术只提扫描件 / 文字版 PDF）。"""
@@ -245,20 +650,26 @@ _TOOL_KEEP_MIN = 300      # 单条工具结果截短后的下限（字）
 _FIT_FINAL_MARGIN = 2000  # 免工具收尾轮再让出的 token：给正文生成留空间（4B 每槽 8192）
 _CUT_NOTE = "\n…（较早的检索结果过长，已截断）"
 _ADMIT_MIN = 250          # 剩余空间（token）低于这个数就不再放检索结果，直接提示「已满」
-_ADMIT_NOTE = "\n…（检索结果过长，受本地模型单槽上下文上限所限，只放入了前一部分）"
-_FULL_NOTICE = ("本轮上下文已满（本地模型单槽容量有限），放不下这次的工具结果；"
-                "请直接根据已获得的检索结果用文字回答，不要再调用工具。")
+_ADMIT_NOTE = "\n…（检索结果过长，受本轮上下文预算所限，只放入了前一部分）"
+# D149：提示里不写「本地模型单槽容量有限」（外联模型也会走到这里），并明确要求模型不要把容量限制转述给用户——
+# 此前模型照着旧文案对用户说「文件生成通道容量已满，请复制使用」，而文件其实已经生成
+_FULL_NOTICE = ("本轮上下文预算已满，放不下这次的工具结果；请直接根据已获得的检索结果用文字回答，"
+                "不要再调用工具。不要向用户提及容量或上下文限制。")
 _CTX_MARGIN_TOKENS = 8192 - 7000          # 每槽里给模板开销、估算误差与输出留的余量（4B 实测口径）
 _CTX_BUDGET_CAP = 24000   # 大槽位引擎的预算封顶（30B 每槽 32768 → 24000，余下给长回答）
 _SLOT_CTX_TTL = 3600.0    # 引擎每槽大小按地址缓存多久（引擎重启才会变）
 _slot_ctx_cache: dict[str, tuple[float, int]] = {}
 
 
-def _ctx_budget_for(slot_ctx: int) -> int:
+def _ctx_budget_for(slot_ctx: int, local: bool = True, ctx_tokens: int = 0) -> int:
     """上下文预算按引擎每槽实际大小定：槽位不大于 8192（或拿不到）就是原来的固定值 7000
     （本地 4B 的实测口径，数值与以前完全一致）；更大的槽位按同一余量放大，封顶 24000。
     线上默认档是单槽 30B（每槽 32768）——统一按 4B 的 7000 管，多步检索时第二、三个结果
-    会被不必要地截短（2026-11-26 上线后发现，隔离实例只有 4B、事先没测到）。"""
+    会被不必要地截短（2026-11-26 上线后发现，隔离实例只有 4B、事先没测到）。
+    D149：外联模型（local=False）按注册表 context_len（ctx_tokens，调用方经 _model_ctx 取，未填按 32768）
+    减去同一余量，封顶 _CTX_BUDGET_EXT。"""
+    if not local:
+        return max(_CTX_BUDGET_TOKENS, min(ctx_tokens - _CTX_MARGIN_TOKENS, _CTX_BUDGET_EXT))
     if slot_ctx > 8192:
         return min(slot_ctx - _CTX_MARGIN_TOKENS, _CTX_BUDGET_CAP)
     return _CTX_BUDGET_TOKENS
@@ -291,7 +702,8 @@ async def _slot_ctx(base: str) -> int:
         return hit[1]
     val = 0
     try:
-        async with httpx.AsyncClient(timeout=3.0) as cli:
+        # D141：verify 传共享上下文——默认 verify=True 每次构造都重新解析 certifi 整包（~1 s 卡循环）
+        async with httpx.AsyncClient(timeout=3.0, verify=await _llm._verify_ctx()) as cli:
             r = await cli.get(_slots_url(base))
             if r.status_code == 200:
                 val = max((int(s.get("n_ctx") or 0) for s in r.json() if isinstance(s, dict)), default=0)
@@ -374,6 +786,83 @@ _GEN_KW = ("起草", "生成", "填写", "填好", "填入", "输出一份", "�
            "制作一份", "拟一份", "套用", "套填", "模板")
 
 
+_WRITE_KW = ("写一", "写份", "写个", "写篇", "起草", "撰写", "拟一", "拟个", "拟写", "帮我写", "给我写", "替我写",
+             "填写", "填好", "生成一", "制作一", "做一", "列一", "输出一", "编排一", "套用", "套填")
+_WRITE_EXPLAIN = ("怎么写", "如何写", "怎样写", "的写法", "怎么拟", "如何拟", "是什么", "为什么", "要点是什么")
+
+
+def _wants_writing(query: str) -> bool:
+    """用户是要平台替他写 / 起草 / 填一份东西——只有这类任务才需要 D133「留空不编造」约定
+    （必须由用户填的信息留空、文末列出待补项）。问答、总结、解释、闲聊不带：4B 实测带着它，
+    连「用两句话概括材料」都在结尾拖一行「需要补填的项：（单位名称）、（档案管理人员姓名）…」
+    （2026-11-30 隔离实例走查，同一会话 3 条回答 3 条中）。写材料任务上的约定措辞与行为不变。"""
+    q = query or ""
+    if any(k in q for k in _WRITE_EXPLAIN):
+        return False
+    return _kb_task(q) == "gen" or any(k in q for k in _WRITE_KW)
+
+
+# D146：身份类问题。答案来自内置提示词（builtin_prompt）而不是模型自报底层模型；标准档下选了知识库又
+# 检索为空时，这类问题也不该落进「知识库中没有检索到」的罐头拒答。词表故意收窄——「身份 / 谁做的」
+# 这类泛词会把正常的知识库提问也带出拒答闸门
+_IDENTITY_KW = ("你是谁", "你叫什么", "你的名字", "什么模型", "你自己", "谁开发")
+
+
+def _identity_q(query: str) -> bool:
+    return any(k in (query or "") for k in _IDENTITY_KW)
+
+
+# D149：选了知识库、库内却无依据时强档怎么答（标准档走平台罐头拒答，不经模型）。口径可配
+# （chat_policy.kb_scope_mode）：answer=先说明库内无依据，常识问题可按库外知识简答并标注（默认，D66 的口径：
+# 「不要限制模型能力」）；strict=只说明库内没有、不按常识作答（与标准档一致，防幻觉要求更严的单位用）。
+# 此前这一情形与「未选库的自由对话」共用同一条指令（「直接回答问题，充分运用你的知识」），模型不会说明
+# 库内无依据；有命中时则允许「用自己的知识补充并标注库外补充」且不要求先声明引用是否相关。
+# 说明句固定是为了口径确定：回归用例认的就是「没有检索到」这类表述
+_KB_NO_BASIS_SAY = "在所选知识库里没有检索到与这个问题相关的内容"
+_KB_NO_BASIS_INSTR = {
+    "strict": ("本轮用户选定了知识库，但其中没有检索到与这个问题相关的内容。不要凭常识或库外知识作答，"
+               "也不要给出任何数值、条款或结论。回答的第一句固定为："
+               f"「{_KB_NO_BASIS_SAY}。」随后只用一句话建议：换个问法，或清空知识库范围选择后再问一般性问题。"
+               "不要给出任何替代方案或通用建议。"),
+    "answer": ("本轮用户选定了知识库，但其中没有检索到与这个问题相关的内容。回答必须先用一句话如实说明这一点"
+               f"（「{_KB_NO_BASIS_SAY}。」），不要把任何内容说成是知识库里的规定。"
+               "如果问的是稳定的一般性常识（定义、原理、通用做法），可以接着用库外知识简要回答，并标明"
+               "「以下是库外的一般性说明，不是本单位制度依据」。以下两类不要凭库外知识作答，也不要编造："
+               "①实时或无法核实的信息（天气、新闻、行情、赛事结果、未来预测等）——说明无法获取实时信息；"
+               "②本单位的具体制度、标准、数字、条款——说明库内没有相关规定。最后可建议补充资料或换个问法。"),
+}
+_KB_QA_INSTR = {
+    "strict": ("本轮知识问答：只依据上方引用内容回答，逐条标注出处（格式如 [1]《文档名》）。"
+               "引用只覆盖问题的一部分时，就覆盖的部分作答，并明确指出其余部分知识库内没有规定；"
+               "引用与问题无关、或不足以回答时，不要凭常识或库外知识作答，也不要给出任何数值、条款或结论，"
+               f"回答的第一句固定为「{_KB_NO_BASIS_SAY}。」"),
+    "answer": ("本轮知识问答：优先依据上方引用内容回答，逐条标注出处（格式如 [1]《文档名》）。"
+               "引用没有覆盖的部分，只有稳定的一般性常识（定义、原理、通用做法）可以简要补充，并明确标注"
+               "「库外参考」；实时或无法核实的信息（天气、新闻、行情、未来预测等）不得编造，说明无法获取；"
+               "涉及本单位的具体制度、标准、数字、条款，不得凭库外知识作答，要说明知识库内没有相关规定，"
+               "禁止编造数字、条款、名称。引用与问题无关时，"
+               f"先说明「{_KB_NO_BASIS_SAY}」，再按上述规则处理"),
+}
+
+
+def _best_basis(cites: dict) -> float:
+    """起草的依据分（D147）：有重排分的记录只看重排分。重排按预算只精排融合序前段，预算外的尾段带的是
+    向量分——两套分不可比（同一条记录向量分 0.1 很常见，而重排分的分界是 0.05），混在一起取最高分，
+    乱码主题也能从尾段漏过出稿闸门（d42 F14 实测 0.0792）。全部记录都没有重排分（重排端点不可用）时
+    才按原口径取最高分。"""
+    rr = [r.get("score") or 0 for r in cites.values() if r.get("scorer") == "rerank"]
+    return max(rr) if rr else max((r.get("score") or 0 for r in cites.values()), default=0)
+
+
+def _sandbox_busy_note(e: BaseException) -> str | None:
+    """出稿被沙箱拒绝（D150：排队已满 / 这个人提交太多 / 排队超时）时给前端的一帧说明：没有产物卡，
+    但用户要能看到「为什么没有文件」。其它异常返回 None（照旧静默：转文档失败不影响对话本身）。"""
+    from .. import sbox
+    if isinstance(e, sbox.SandboxBusy):
+        return f"data: {json.dumps({'type': 'tool', 'label': f'文件未生成：{e}'}, ensure_ascii=False)}\n\n"
+    return None
+
+
 def _kb_task(query: str) -> str:
     """识别知识库任务类型：summary=库级归纳（宽检索），gen=依库起草/填写，qa=点问（默认）。"""
     q = query or ""
@@ -384,6 +873,78 @@ def _kb_task(query: str) -> str:
             "摘要", "说明", "函", "word", "Word")):
         return "gen"
     return "qa"
+
+
+# ---- D139 产物意图：显式格式词 > 会话上一份产物（conv 3046 实锤） ----
+# 同一对话里已在迭代一份 PDF，追问「美化一下」「换个样式」「给每页配上图表」没有格式词 →
+# 既不出稿、也不带文件直出提示，模型答「无法直接生成 PDF」并丢 HTML 让用户 Ctrl+P。
+# 口径：修改类追问沿用上一份产物的格式 / 文件名 / 样式重新出稿；点名别的格式以点名为准；
+# 「只要文字 / 不用出文件」明示退出；点名的样式包随查询解析，只说「换个样式」则轮换到下一套。
+_FMT_KW = {"pdf": ("pdf",), "pptx": ("ppt", "幻灯", "演示文稿"),
+           "xlsx": ("excel", "xlsx", "电子表格"), "docx": ("word", "docx")}
+_REVISE_KW = ("美化", "润色", "排版", "版式", "样式", "风格", "模板", "精简", "压缩", "缩短", "扩写",
+              "扩充", "补充", "加上", "加个", "加一", "配图", "配上", "图表", "换", "重新", "调整",
+              "改成", "改为", "修改", "重做", "再出", "再写", "再生成", "优化", "再排", "每页", "每份",
+              "字体", "颜色", "配色", "转成", "转为", "导出", "输出成", "做成")
+_NO_DOC_KW = ("不用出文件", "不要文件", "不用生成文件", "不用导出", "不用出稿", "不要出稿", "别出文件",
+              "只要文字", "只发文字", "直接回答", "不需要文件", "不用做文件", "不用再出", "不用转成")
+_STYLE_ALIAS = (
+    ("gov-red", ("公文红头", "红头", "公文", "gov")),
+    ("tech-blue", ("科技蓝", "科技", "蓝色", "tech")),
+    ("minimal-bw", ("极简黑白", "极简", "黑白", "简约", "minimal")),
+    ("business-navy", ("商务深蓝", "商务", "深蓝", "navy")),
+)
+_STYLE_CHANGE_KW = ("换个样式", "换个版式", "换样式", "换版式", "换个风格", "换个模板", "样式不好看",
+                    "版式不好看", "排版不好看", "不好看", "换个好看", "样式换", "风格换", "换个排版",
+                    "重新排版", "换个配色", "配色不好看", "太素", "太花")
+# 明确另起一份新稿：即使会话里已有产物、句中带样式 / 格式词，也不当作对上一份的修改
+_NEW_DOC_KW = ("写一份", "写个", "写篇", "起草", "生成一份", "做个", "做一份", "来一份", "帮我写", "帮我生成")
+
+
+def _explicit_fmt(query: str) -> str:
+    """查询里点名的产物格式（pdf > pptx > xlsx > docx），没点名返回空串。"""
+    ql = (query or "").lower()
+    for fmt in ("pdf", "pptx", "xlsx", "docx"):
+        if any(k in ql for k in _FMT_KW[fmt]):
+            return fmt
+    return ""
+
+
+def _wants_revise(query: str) -> bool:
+    """是对上一份产物的修改意见（而非新任务 / 纯问答）。
+    样式名（商务 / 科技 / 蓝色…是常用词）只用于选包，不单独触发继承：「商务差旅标准是多少」是问答，
+    「用科技蓝重新出一版」靠「重新」命中。"""
+    q = query or ""
+    return any(k in q for k in _REVISE_KW) or _wants_style_change(q)
+
+
+def _wants_no_doc(query: str) -> bool:
+    return any(k in (query or "") for k in _NO_DOC_KW)
+
+
+def _wants_new_doc(query: str) -> bool:
+    """句中是另起一份新稿（写一份 / 起草 / 帮我生成…），不是对上一份产物的修改。"""
+    return any(k in (query or "") for k in _NEW_DOC_KW)
+
+
+def _style_from_query(query: str) -> str:
+    """自然语言点名的样式包 id（科技蓝 / 红头 / 极简 / 商务…），没点名返回空串。"""
+    q = query or ""
+    for sid, aliases in _STYLE_ALIAS:
+        if any(a in q for a in aliases):
+            return sid
+    return ""
+
+
+def _wants_style_change(query: str) -> bool:
+    return any(k in (query or "") for k in _STYLE_CHANGE_KW)
+
+
+def _next_style(prev: str) -> str:
+    """「换个样式」没点名时轮换到下一套：默认(空/gov-red) → 科技蓝 → 极简黑白 → 商务深蓝 → 默认。"""
+    ids = list(STYLE_PACKS)
+    i = ids.index(prev) if prev in ids and prev != ids[0] else 0
+    return ids[(i + 1) % len(ids)]
 
 
 # D66 强模型托管工具 → D67 升级为插件内核（hanhai_server/tools/）：
@@ -413,9 +974,21 @@ class ChatIn(BaseModel):
     model: str = ""                 # 本次回答使用的模型（空=默认模型）
     regen: bool = False             # 重新生成：复用会话内最后一条提问，删除其后旧答案
     regen_query: str = ""           # 编辑重发（D68 网页版内核模式）：regen 时替换最后一条提问内容
-    think: bool = True              # 深度思考（推理模型）：False=请求上游关闭思考段，直出答案
+    think: bool = False             # 深度思考（推理模型）：True=请求上游输出思考段。D137 起默认关——
+                                    # 网页端默认本来就是关的（D126 快路径）；API 不传 think 也按关算
+                                    # （评测报告 2.4：默认档 + 思考是最慢的一档，170 秒对 15 秒）
     caps: dict = {}                 # 能力开关（D81 接真）：{t2i,i2t,vid,nav,ctx,ppt,agent: bool}
                                     # 前端面板状态随流上送；后端消费 ctx/i2t/agent，其余决定入口显隐
+    wm: bool | None = None          # 产物水印（D139）：仅策略 optional 时生效，None=带
+    style: str | None = ""         # 产物版式（D141）：前端会话内选定的样式包 id，空=未选（走点名/继承/自动）
+                                    # D141 回归：前端未选版式时上送 style=null（api.js），这里原为 `str = ""`，
+                                    # Pydantic v2 拒收 None → 网页端所有普通对话 422；现在收 None 并归一为空串
+    client_pending_id: str = ""     # D140 幂等键：前端每次发送生成；同会话同键的提问已答 → 回放既有结果不重跑
+
+    @field_validator("style", mode="before")
+    @classmethod
+    def _style_none_to_empty(cls, v):
+        return v or ""
 
     @property
     def valid(self) -> bool:
@@ -424,6 +997,17 @@ class ChatIn(BaseModel):
 
 @router.post("/chat/stream")
 async def chat_stream(body: ChatIn, u: User = Depends(require_menu("chat"))):
+    """对话流入口（D137 观测包装）：登记一轮（在途数、分段计时、结束原因）。流开始前的失败
+    （校验 / 排队已满 / 检索异常）只减在途数、不落记录。"""
+    _turn = turnstats.begin(u.username, body.conv_id, body.think)
+    try:
+        return await _chat_stream_impl(body, u, _turn)
+    except BaseException:
+        turnstats.end(_turn, keep=False)
+        raise
+
+
+async def _chat_stream_impl(body: ChatIn, u: User, _turn) -> StreamingResponse:
     if not body.valid:
         raise HTTPException(400, "问题长度须在 1-2000 字之间")
 
@@ -463,9 +1047,12 @@ async def chat_stream(body: ChatIn, u: User = Depends(require_menu("chat"))):
         retr = {"records": []}  # 查数不做文档检索
     else:
         # D40 任务感知检索：归纳=按文档平衡宽取样；依库生成=加宽 top_k；点问=原 top_k
-        retr = await retrieval(RetrQuery(query=body.query, kb_ids=body.kb_ids,
-                                         wide=kb_task == "summary",
-                                         top_k=8 if kb_task == "gen" else 4), u)
+        # A1 追问改写：续聊且问题命中触发规则（短 / 带指代词）时才取历史片段，交给检索管线 prepare
+        _rw_hist = (await _hist_snippet(body.conv_id, u.username)
+                    if body.conv_id and _rewrite_may_apply(body.query) else [])
+        retr = await retrieve(RetrQuery(query=body.query, kb_ids=body.kb_ids, history=_rw_hist,
+                                        wide=kb_task == "summary",
+                                        top_k=8 if kb_task == "gen" else 4), u)
         if kb_task in ("qa", "gen") and retr["records"]:
             # D40 相关性闸门（点问与依库起草；归纳豁免——等距取样分数不代表相关性）。
             # 11-14 两次校准：晨改「仅点问」后无关起草（量子物理×制度库）漏到模型层，
@@ -477,16 +1064,24 @@ async def chat_stream(body: ChatIn, u: User = Depends(require_menu("chat"))):
             # D67 混检后 scorer=rerank 的记录按重排分**任务分档**（交叉编码器判的是
             # 「问句×切片」相关度，起草类问句是题目级意图、分带整体下移）：
             #   qa=0.35（点问需切片级精度：相关≥0.83 / 半相关 0.09 / 无关≤0.001）
-            #   gen=0.01（起草需题目级相关：真相关 0.019-0.78 / 无关≤0.0007，双向 14x 余量）
+            #   gen=0.015（起草需题目级相关；原 0.01）
+            # D152 用线上库 14 篇文档按新切片重切抽样 78 片、glm-5.3-flash 生成问句重标定（78 点问 / 78 起草 /
+            # 78 同域异条 / 227 同库邻片 / 45 无关，bge-reranker-v2-m3 sigmoid 分）：
+            #   无关 max=0.011（「怎么办护照」× 差旅审批条款）；点问相关 p05=0.45 / p50=0.96；起草相关 p05=0.10；
+            #   点问 0.35 两侧都是空带（无关 0.011 与相关 0.45 之间调阈值结果不变），维持不动；
+            #   起草原 0.01 已被无关 max 0.011 越过——无关起草漏到模型层会被出成 docx（d42 F13/F14），提到 0.015：
+            #   落在无关 max 0.011 与起草相关次低 0.023 之间，误拒不变（78 中仍 1 例 0.006）。
             # 重排端点不可用时记录回落 vec 分档，口径不变。
             _gate = {2048: 0.075, 1024: 0.35}
-            _rr_gate = 0.35 if kb_task == "qa" else 0.01
+            _rr_gate = 0.35 if kb_task == "qa" else 0.015
             # E3 澄清（D96）：0.30 仅「未知维度」防御兜底——现网 embed 只有 2048/1024
             # 两档，该分支实际不可达；留作未来新维度从严口径，勿当有效阈值读
             _kept = [r for r in retr["records"]
                      if (r.get("score", 0) >= _rr_gate if r.get("scorer") == "rerank"
                          else r.get("score", 0) >= _gate.get(r.get("dim", 2048), 0.30))]
-            retr = {"records": _kept, "filtered_out": len(retr["records"]) - len(_kept)}
+            retr = {"records": _kept, "filtered_out": len(retr["records"]) - len(_kept),
+                    **({"rewrite": retr["rewrite"]} if retr.get("rewrite") else {})}   # A1 改写串要带到 citations
+    _turn.t_retr = time.monotonic()      # D137：检索段耗时（含相关性闸门）
 
     # 解析自建技能（db:{id}）与自建助手人格（agent:{id}）：仅对本人可见者生效
     async def _custom_prompt(key: str, kind: str) -> tuple[str, str]:
@@ -521,6 +1116,16 @@ async def chat_stream(body: ChatIn, u: User = Depends(require_menu("chat"))):
         raise HTTPException(403, "当前账号没有可用的对话模型（模型使用名单未包含你），请联系系统管理员")
     if body.model and body.model not in _my_models:
         body.model = ""
+    # D137 有界排队：所选本地引擎前已经有 _QUEUE_MAX 个调用在排队就不再接——排到了也要等好几分钟，
+    # 不如当场告知（429 + Retry-After），前端照常出「重试」。排在后面的定时任务 / 智能体调用也计入。
+    # 只管本地引擎：单槽 30B 前排起队来一等等好几分钟；外联端点各有各的并发能力，不在这里拦
+    _pre = build_chain(body.model, u.username)
+    _ahead = await _llm.queued(_pre[0][1]) if _pre and cfg._base_is_local(_pre[0][1]) else 0
+    if _QUEUE_MAX > 0 and _ahead >= _QUEUE_MAX:
+        raise HTTPException(
+            429, f"当前使用这个模型的人较多（已有 {_ahead} 个请求在排队），请稍后重试，"
+                 "或在输入框下方换一个模型",
+            headers={"Retry-After": str(min(120, 15 * _ahead))})
 
     # D135 多附件：file_ids（新）与 file_id（旧，单份）合并去重；全部须为本人上传
     file_rows = (await _resolve_files([body.file_id] + list(body.file_ids or []), u.username)
@@ -535,6 +1140,11 @@ async def chat_stream(body: ChatIn, u: User = Depends(require_menu("chat"))):
             if not conv or conv.username != u.username:
                 raise HTTPException(404, "会话不存在")
             conv_id = conv.id
+            # D140 client_pending_id 幂等（见 _replay_or_409）
+            if body.client_pending_id and not body.regen:
+                _rp = await _replay_or_409(s, u.username, conv_id, body.client_pending_id, _turn)
+                if _rp is not None:
+                    return _rp
             # D136：取截止位之后的最近 _HIST_LOAD_MAX 条（200 轮对话），能带多少由下面的预算决定，
             # 带不下的自动并进摘要。此前未压缩只取 10 条（=5 轮）、压缩后 60 条——「只能聊 5 轮」
             # 的第一道限制；D127 的顾虑（截止位与窗口之间的消息既不在摘要也不在窗内）由
@@ -568,34 +1178,154 @@ async def chat_stream(body: ChatIn, u: User = Depends(require_menu("chat"))):
                     if m.id > last_user.id:
                         await s.delete(m)
                 rows = [m for m in rows if m.id <= last_user.id]
+                # D147：请求没带附件时沿用原提问的附件。网页端重试 / 重新生成发的是 regen（不带
+                # file_ids），此前带附件的一轮出错后点重试，模型是在没有文件的情况下重答、气泡上却
+                # 还挂着附件标签。只认本人的、仍在上传表里的；缺了的降级为不带（不 404——重试为的是拿到回答）
+                _lf = [i for i in ((last_user.meta or {}).get("file_ids") or []) if isinstance(i, int) and i]
+                if not file_rows and _lf:
+                    from ..db import FileUpload
+                    _by = {f.id: f for f in (await s.execute(
+                        select(FileUpload).where(FileUpload.id.in_(_lf),
+                                                 FileUpload.owner == u.username))).scalars()}
+                    file_rows = [_by[i] for i in _lf if i in _by]
             hist = list(reversed(rows))  # 时间正序，供多轮上下文
         else:
+            # 新任务也查幂等：上次连接没撑到 meta 帧就断了的话，前端不知道任务 id、会按「新任务」重发——
+            # 本人最近提问里同键的那一轮若已答，回到那个任务回放，不再多出一个重复任务
+            if body.client_pending_id:
+                _rp = await _replay_or_409(s, u.username, None, body.client_pending_id, _turn)
+                if _rp is not None:
+                    return _rp
             conv = Conversation(username=u.username, title=body.query[:32],
                                 created_at=dt.datetime.now().strftime("%m-%d %H:%M"))
             s.add(conv)
             await s.flush()
             conv_id = conv.id
+            if body.regen:
+                # 前端「重试 / 重新生成」在首问没撑到 meta 帧时也会带 regen 发来（conv_id 为空）：
+                # 新会话里没有可复用的旧提问，按新提问落库——否则下面按 regen 去读 rows
+                # （此分支未赋值）直接 UnboundLocalError 500，用户点重试永远失败
+                body.regen = False
+        # D150：按人对话准入——这个账号同时已有 _PER_USER_TURNS 轮在途就当场拒绝（在幂等回放判断之后：
+        # 同一条提问的重发已经在上面回放 / 409 了，走不到这里）。会话行还没提交，拒绝不留空任务。
+        # 计数在 turnstats.begin 里同步加（请求一进门就算上自己），并发的几个请求读到的是逐个递增的数——
+        # 此前数的是 _ACTIVE，登记在 80 行之后，三个请求同时到会一起通过（12-02 隔离实例实测 inflight=3）
+        if turnstats.user_inflight(u.username) > _PER_USER_TURNS:
+            raise HTTPException(429, f"你已有 {_PER_USER_TURNS} 个任务正在生成，请等其中一个结束再发",
+                                headers={"Retry-After": "20"})
         if not body.regen:
             umeta = {}
             if body.skill:
                 umeta["skill"] = body.skill
             if body.kb_ids:
                 umeta["kb_ids"] = body.kb_ids
+            if body.client_pending_id:
+                umeta["client_pending_id"] = body.client_pending_id[:64]   # D140 幂等键随提问落库
             if file_rows:
                 umeta["files"] = [f.filename for f in file_rows]      # D135：历史重载按份显示
+                umeta["file_ids"] = [f.id for f in file_rows]         # D141：历史重载后附件可点开预览/取回
                 if len(file_rows) == 1:
                     umeta["file"] = file_rows[0].filename             # 旧字段：单份时保留，老页面照常显示
             _um = Message(conv_id=conv_id, role="user", content=body.query,
-                          meta=umeta)
+                          meta=umeta, seq=await _next_seq(s, conv_id))
             s.add(_um)
+        conv.phase = "streaming"     # D140：轮次在途（结束在 _gen_outer 的 finally 回 idle）
         await s.commit()
         # D68 编辑重发需要前端拿到用户消息 id（编辑按钮挂在最后一条用户消息上）
         _user_msg_id = (_um.id if not body.regen
                         else next((m.id for m in rows if m.role == "user"), None))
+        _parent_id = _user_msg_id    # D140：本轮回答所属的提问（regen 时即被重答的那条）
+
+    # D151 工作文件：本轮没带附件、话里却在说文件（改 / 转 / 指代上一份）→ 把本任务最近一份文件型产物当作输入，
+    # 「改完再改」不用重新上传。只是输入、不是用户这轮的附件：提问消息上不挂它（上面已落库）
+    if not file_rows and _file_intent(query):
+        _wf = await _last_work_file(conv_id, u.username, _user_msg_id)
+        if _wf is not None:
+            file_rows = [_wf]
+    # D151 平台直通：整句就是「转格式」或「把 X 改成 Y」时由平台直接做（见 _file_direct_route），不调模型、
+    # 也不用先读附件全文
+    _direct = _file_direct_route(u, file_rows, query)
+    # D139 产物意图继承：找会话上一份产物（格式 / 文件名 / 样式）。hist 带不下的（已滚动摘要）
+    # 回退查库最近 40 条回答；重新生成时 hist 已截到最后一条提问之前，旧产物不会被当成「上一份」
+    prev_ext = prev_title = prev_style = ""
+    _pa = next(((m.meta or {}) for m in reversed(hist) if m.role == "assistant"
+                and (m.meta or {}).get("artifact_ext")), None)
+    if _pa is None and conv_id:
+        async with async_session() as s:
+            _recent = (await s.execute(
+                select(Message.meta).where(Message.conv_id == conv_id, Message.role == "assistant")
+                .order_by(Message.id.desc()).limit(40))).scalars().all()
+        _pa = next((m for m in _recent if (m or {}).get("artifact_ext")), None)
+    if _pa:
+        prev_ext = _pa.get("artifact_ext") or ""
+        prev_title = _pa.get("artifact_name") or ""
+        prev_style = _pa.get("artifact_style") or ""
+    _fmt = _explicit_fmt(query)
+    _new_doc = _wants_new_doc(query)
+    # 继承：像修改意见、没点名别的格式（或点名的就是上一份的格式，如「pdf的样式不好看」）→ 沿用上一份
+    _inherit = (bool(prev_ext) and _wants_revise(query) and (not _fmt or _fmt == prev_ext)
+                and not _wants_no_doc(query) and not _new_doc and body.scene != "data")
+    if _inherit and prev_ext == "pdf":
+        pdf_out = True
+    # 水印（D139）：策略 always / optional / off + 请求值
+    _wm = resolve_wm(await doc_wm_mode(), body.wm)
+    # 内置提示词（D146）：每会话固定，放 system 最前面（续轮前缀缓存接得上）；在 gen() 外读一次
+    _builtin = await get_builtin_prompt()
+    # 选库口径（D149）：按轮读一次——系统管理员改了设置下一轮即生效
+    _scope = await kb_scope_mode()
+    # 样式（D139）：点名 > 「换个样式」轮换到下一套 > 继承上一份 > 默认
+    # D141：点名 > 前端会话内选定(body.style) > 轮换 > 继承上一份 > 按文档类型自动兜底（不再千篇一律公文）；
+    # 继承上一份时不再自动换（修改意见不该顺手换版式），轮换起点取上一份、没有则取自动判定的那套
+    _auto = auto_pick(query)
+    _style = _style_from_query(query) or (body.style if body.style in STYLE_PACKS else "")
+    _style_note = ""
+    if not _style and _wants_style_change(query) and (prev_ext or _fmt):
+        _style = _next_style(prev_style or _auto)
+        _style_note = (f"已换成《{STYLE_PACKS[_style]['name']}》版式；可选："
+                       + " / ".join(p["name"] for p in STYLE_PACKS.values())
+                       + "，对话里直接说样式名即可")
+    elif not _style and _inherit:
+        _style = prev_style
+    if not _style and not _inherit:
+        _style = _auto
+    # 修改类 / 换格式的短追问沿用上一份文件名（新起一份内容的长提问 / 明说写新稿仍取问题前缀）
+    _keep_title = (bool(prev_title) and len(query) <= 30 and (_inherit or bool(_fmt))
+                   and not _wants_no_doc(query) and not _new_doc)
+    # 强档工具链（gen_doc）同样沿用本轮决策：水印 / 样式 / 继承的格式与文件名。否则模型自选，
+    # 「美化一下」会把 PDF 变回 docx，且 meta 没有产物字段、下一轮找不到「上一份」
+    _doc_hint = {"wm": _wm, "style": _style, "fmt": _fmt or (prev_ext if _inherit else ""),
+                 "title": prev_title if _keep_title else ""}
+
+    _rec = {"stats": {}, "used_model": "", "tools": 0}   # gen() 回填本轮模型回执，收尾时汇总分段计时
+    # D140：登记在途轮次（取消位 + 轮次 id，/chat/cancel 置位）；流结束在 _gen_outer 的 finally 注销
+    turn_id = uuid.uuid4().hex[:16]
+    _cancel_ev = asyncio.Event()
+    _ACTIVE[conv_id] = {"cancel": _cancel_ev, "turn_id": turn_id, "since": time.time(), "user": u.username}
+
+    def _fill_turn():
+        """把 llm_client 回填的逐次调用计时 / 引擎自报耗时汇总进本轮记录（审计明细与 stats 事件用）。"""
+        _st = _rec["stats"]
+        _calls = _st.get("calls") or []
+        _tm = _st.get("timings") or {}
+        _turn.model = _rec.get("used_model") or _st.get("model") or ""
+        _turn.tools = _rec.get("tools") or 0
+        _q = [c["queue_ms"] for c in _calls if c.get("queue_ms") is not None]
+        _p = [c["prefill_ms"] for c in _calls if c.get("prefill_ms") is not None]
+        _turn.queue_ms = sum(_q) if _q else None          # 合计为 0 也是数（没有排队），不能被 or None 吞成「未知」
+        _turn.prefill_ms = sum(_p) if _p else None
+        _turn.decode_ms = _st.get("decode_ms") or None
+        _turn.prompt_n = _tm.get("prompt_n") if isinstance(_tm.get("prompt_n"), int) else None
+        _turn.predicted_n = _st.get("decoded_n") or None
 
     async def gen():
-        yield f"data: {json.dumps({'type': 'meta', 'conv_id': conv_id, 'user_msg_id': _user_msg_id}, ensure_ascii=False)}\n\n"
-        yield f"data: {json.dumps({'type': 'citations', 'records': retr['records'], 'filtered_out': retr.get('filtered_out', 0)}, ensure_ascii=False)}\n\n"
+        _stats: dict = {}       # 本轮模型调用的回执（实际服务模型 / usage / 逐次调用计时 / 结束原因）
+        _rec["stats"] = _stats
+        _deep_from = ""         # D141：深度模式自动升档记录（"原链首→强档"）；必须在此赋初值——finally 里的 _stats_payload 读它
+        _err_code, _err_msg = "", ""
+        _load = _llm.engine_load()
+        from .. import sbox as _sbox
+        yield f"data: {json.dumps({'type': 'meta', 'conv_id': conv_id, 'user_msg_id': _user_msg_id, 'inflight': turnstats.inflight_now(), 'queue_depth': _load['waiting'], 'sandbox': _sbox.brief(u.username)}, ensure_ascii=False)}\n\n"
+        yield f"data: {json.dumps({'type': 'citations', 'records': retr['records'], 'filtered_out': retr.get('filtered_out', 0), 'rewrite': retr.get('rewrite', '')}, ensure_ascii=False)}\n\n"
         ctx = "\n".join(f"[{i+1}] {r['doc_title']} 段{r['page_no']}：{r['content']}"
                         for i, r in enumerate(retr["records"]))
         file_ctx = ""
@@ -603,7 +1333,7 @@ async def chat_stream(body: ChatIn, u: User = Depends(require_menu("chat"))):
         _attach_notes: list[str] = []     # D135：读不出的附件 / 只放入了前一部分的附件（界面提示）
         _attach_chars = 0
         items: list = []       # 各附件的读取结果（_read_one）；全部读不出时平台直接作答要用
-        if file_rows:
+        if file_rows and _direct is None:
             # D134 / D135：图片附件走 imgtext（文字识别与视觉理解并行、按文件缓存），其他类型提取
             # 文本，各份并行读。此前只走视觉模型（D81），它偶发只回一句「无法识别」也算图片全文，
             # 对话模型于是说「没收到图片」。读取可能较慢（整页文字识别约 10 秒 / 页、视觉理解
@@ -638,6 +1368,7 @@ async def chat_stream(body: ChatIn, u: User = Depends(require_menu("chat"))):
                                      + "、".join(f"《{n}》" for n in _cut)
                                      + "只放入了前一部分；需要完整内容请分开提问")
             _attach_chars = sum(len(it.get("text") or "") for it in items)
+            _turn.t_attach = time.monotonic()     # D137：读附件段耗时
         # D66 能力分档：强档（外联旗舰，如 glm-5.3）与标准档（本地 4B/30B）分流编排。
         # 用户反馈「用了框架模型更傻」根因即在此：为 1.5B/4B 设计的防幻觉枷锁
         # （自由对话「必须答无法核实」紧箍咒、平台罐头拒答、仅依据引用、12 字缓冲
@@ -645,6 +1376,16 @@ async def chat_stream(body: ChatIn, u: User = Depends(require_menu("chat"))):
         # 托管工具（模型自己决定何时查库/出稿）。
         _chain = build_chain(body.model, u.username)
         _strong = bool(_chain) and cfg.tier_at_least(_chain[0][0])   # D96：档位跟注册表 tier，flagship ≥ strong
+        # D141 深度模式升档：网页端「深度模式」承诺「会自己查知识库、调用工具」，那是强档待遇
+        # （_tools_on 要 _strong）。链首不在强档（快速档 4B / 未标注档位的本地 30B）时自动切到
+        # 强档链（strong_chain：注册表第一个 ≥strong 且可达的条目）；没有强档（离线机全本地且
+        # 管理员未标注）就按原链走，只记事实，不替用户挡路。deep_from 落 stats/meta 供界面回显。
+        if body.think and not _strong:
+            _sc, _sn, _sd = strong_chain(u.username)
+            if _sc and not _sd and _sn in cfg.user_model_names(u.username, "chat"):   # D20 按人开放：强档不对该账号开放就不升
+                _deep_from = (_chain[0][0] if _chain else "") + "→" + _sn
+                _chain, _strong = _sc, True
+                log.info("deep-mode upgrade user=%s %s", u.username, _deep_from)
         # D82 智能体开关（能力面板 caps.agent）：强档托管工具改为用户可控——关＝纯
         # 问答（不挂 tools、指令撤下工具指引，D66 松绑待遇保留）；缺省 True 维持 D66
         # API 语义（不传 caps 的调用方与 d66/d67 套件不受影响）。本地档恒关不看此
@@ -654,6 +1395,10 @@ async def chat_stream(body: ChatIn, u: User = Depends(require_menu("chat"))):
         # 的差距全在这）；think 只管思考段，API 语义不动（d66/d82 用 think:false
         # 测工具链，重载会撞翻 D66 行为——第一版实锤后回退）。
         _tools_on = _strong and (body.caps or {}).get("agent", True)
+        # D151：挂了工具时，附件说明里「不要调用其他工具」只该拦住知识库检索（D118b 防的是放着全文去查库）——
+        # 用户要在这份文件上改动时得用文件工具出文件，否则模型把改好的全文贴在对话里、用户拿不到 Word
+        if _tools_on and file_ctx:
+            file_ctx = file_ctx.replace(_ATTACH_NO_TOOL, _ATTACH_FILE_TOOLS)
         # D136：历史原文的 token 预算按本轮主模型的实际窗口定（本地引擎查每槽大小，外联看注册表
         # 窗口），不再固定 7000 token——那是给本地 4B 的 8K 窗口写的，选 100 万窗口的模型也只送 5～6 轮
         _ctx_tokens, _ctx_local = await _model_ctx(_chain)
@@ -667,10 +1412,28 @@ async def chat_stream(body: ChatIn, u: User = Depends(require_menu("chat"))):
         _hist_budget = _hist_budget_for(
             _ctx_tokens, int((_chain[0][3].get("max_tokens") if _chain else 0) or DEFAULT_MAX_TOKENS),
             _tools_tok, _ctx_local)
+        def _out_room(msgs: list) -> int | None:
+            """本地引擎的输出上限按窗口剩余空间收紧（D137）：提示词 + 输出不超窗口。收紧后被截断的
+            回答引擎会回 finish_reason=length（可识别、可「继续输出」），而不是生成到窗口尽头被悄悄掐掉。
+            外联端点不收紧（窗口大，按注册表的 max_tokens）。"""
+            if not _ctx_local or not _ctx_tokens or not _chain:
+                return None
+            cap = int((_chain[0][3].get("max_tokens") if _chain else 0) or DEFAULT_MAX_TOKENS)
+            # 余量取窗口的 1/12：提示词 token 是估的（汉字按 0.6/字，实测 0.6–0.7），估少了引擎会在窗口尽头
+            # 把生成掐断、且不一定报「达到上限」——留足余量，宁可少生成一点也别让它悄悄断掉
+            return max(128, min(cap, _ctx_tokens - _msgs_tokens(msgs) - _tools_tok - max(256, _ctx_tokens // 12)))
+
+        async def _wait_event(secs: int) -> str:
+            """等待期事件：同端点排在前面的是几个（自己不算）。前端据此显示「模型繁忙 / 正在生成」，
+            同时它就是心跳。"""
+            _q = await _llm.queued(_chain[0][1]) if _chain else 0      # 自己若在队里也被算了一个：前面的是 queued − 1
+            return f"data: {json.dumps({'type': 'wait', 'secs': secs, 'ahead': max(0, _q - 1)}, ensure_ascii=False)}\n\n"
+
         _used_tools: list[str] = []     # 模型实际调用的工具（落审计）
         _tool_schemas = None            # 本轮实际挂载的工具表（D128 追问建议续写请求复用同一前缀）
         _charts: list[str] = []         # F-A⑦：gen_chart 服务端 SVG（对话内联 + meta 持久化）
         _doc_done = False               # 工具已出稿 → 末尾不再自动出产物
+        _tool_art: dict = {}            # 工具链出的产物（id/name/ext/style/wm）→ 落 meta，下一轮继承用
         _no_answer = False              # D133：模型无文字、由确定性说明收尾 → 不出产物
         _interruption = ""              # D133：流中途异常的类型与原因（落库与日志用）
         _cites_seen: dict[str, dict] = {}   # 引用去重合并（自动检索 + 工具检索）
@@ -701,67 +1464,80 @@ async def chat_stream(body: ChatIn, u: User = Depends(require_menu("chat"))):
                           "在原位留「____」并在文末用一句话说明，不要因为个别信息缺失而反问、只给提纲"
                           "或拒绝完成。")
         elif body.kb_ids == [] or not retr["records"]:
-            # D82：智能体关闭时不挂工具，指令里的工具指引同步撤下（否则模型被要求
-            # 调用一个本轮不存在的工具），改为如实告知需选库或开智能体。
-            _tool_hint = ("涉及本单位制度且需要依据时，先调用 kb_search 检索知识库再回答。"
-                          if _tools_on else
-                          "涉及本单位制度且需要依据时，如实说明本轮未启用知识库检索，"
-                          "请选定知识库或开启智能体能力后再问。")
-            base_instr = (
-                "本轮为自由对话（未限定知识库）：直接回答问题、完成写作/起草/总结等任务，"
-                "充分运用你的知识与推理能力；没有把握的内容明确说明，不要编造具体的编号、"
-                "金额或条款号。" + _tool_hint
-            ) if _strong else (
-                "本轮为自由对话（无知识库引用）：你是瀚海明微平台的 AI 助手，"
-                "直接回答问题、完成写作/起草/总结等任务；"
-                "涉及事实尽量准确，没有把握的明确说明，不要编造具体数字、条款或文件编号；"
-                "若问的是某单位/公司的具体制度数字或条款而上下文未提供，必须直接回答"
-                "「未提供相关制度依据，无法核实」，禁止给出任何具体金额、标准或条款号。")
-            _blank_rule = _strong
+            if body.kb_ids != [] and not _identity_q(query):
+                # D149：用户选定了知识库、其中没有检索到相关内容——此前与「未选库的自由对话」共用同一条
+                # 指令（「直接回答问题，充分运用你的知识」），强档模型不说明库内无依据：天气问题不声明
+                # （d48 F3）、年会节目单不拒答（d40 Q2）。口径按设置选（chat_policy）：默认先说明库内无依据、
+                # 常识问题可按库外知识简答并标注（D66）；strict 只说明库内没有。身份类问题（D146）不在此列
+                base_instr = _KB_NO_BASIS_INSTR[_scope]
+            else:
+                # D82：智能体关闭时不挂工具，指令里的工具指引同步撤下（否则模型被要求
+                # 调用一个本轮不存在的工具），改为如实告知需选库或开智能体。
+                _tool_hint = ("涉及本单位制度且需要依据时，先调用 kb_search 检索知识库再回答。"
+                              if _tools_on else
+                              "涉及本单位制度且需要依据时，如实说明本轮未启用知识库检索，"
+                              "请选定知识库或开启智能体能力后再问。")
+                base_instr = (
+                    "本轮为自由对话（未限定知识库）：直接回答问题、完成写作/起草/总结等任务，"
+                    "充分运用你的知识与推理能力；没有把握的内容明确说明，不要编造具体的编号、"
+                    "金额或条款号。" + _tool_hint
+                ) if _strong else (
+                    "本轮为自由对话（无知识库引用）：你是瀚海明微平台的 AI 助手，"
+                    "直接回答问题、完成写作/起草/总结等任务；"
+                    "涉及事实尽量准确，没有把握的明确说明，不要编造具体数字、条款或文件编号；"
+                    "若问的是某单位/公司的具体制度数字或条款而上下文未提供，必须直接回答"
+                    "「未提供相关制度依据，无法核实」，禁止给出任何具体金额、标准或条款号。")
+                _blank_rule = _strong and _wants_writing(query)
         elif kb_task == "summary" and retr["records"]:
             _ndocs = len({r["doc_title"] for r in retr["records"]})
-            base_instr = (f"本轮任务：综合归纳以下知识库摘录（覆盖 {_ndocs} 篇文档）。"
+            base_instr = (f"本轮任务：综合归纳上方知识库摘录（覆盖 {_ndocs} 篇文档）。"
                           "先一句话总览，再按主题分要点组织，每个要点标注来源文档；"
                           "摘录未覆盖的细节不要臆造。")
         elif kb_task == "gen" and retr["records"]:
-            base_instr = ("本轮任务：依据以下知识库内容完成用户的起草/填写请求，直接产出完整成品。"
+            base_instr = ("本轮任务：依据上方知识库内容完成用户的起草/填写请求，直接产出完整成品。"
                           "数字、条款、名称等事实必须取自摘录并标注出处；库内未涉及的细节用通用表述带过，"
                           "必须由用户填写的信息在原位留「____」，禁止编造数字、条款、名称；"
                           "不要因为个别信息缺失而只给提纲或反问用户。")
         else:
             if _strong:
-                base_instr = ("本轮知识问答：优先依据以下引用内容回答，逐条标注出处"
-                              "（格式如 [1]《文档名》）；引用未覆盖的部分可用你自己的"
-                              "知识谨慎补充，并明确标注为库外补充；全部引用确实与问题无关时，"
-                              "如实说明库内没有相关内容"
-                              + ("（可调用 kb_search 换关键词再查）。" if _tools_on else "。"))
+                # D149：先依据引用作答；引用没覆盖的一般性常识可标注「库外参考」补充，本单位的具体制度 /
+                # 数字 / 条款不得凭库外知识作答；引用与问题无关时先说明库内没有（此前不要求声明，
+                # d40 Q2：半相关引用下模型直接按常识给了年会节目单）。strict 口径只依据库内作答
+                base_instr = _KB_QA_INSTR[_scope] + ("可调用 kb_search 换关键词再查。" if _tools_on else "")
             else:
                 # 2026-11-14 过度拒答修复（巡检 P1，3/3 复现）：原「引用无关不得使用，直接
                 # 回答不知道」让 4B 对 0.5x 半相关引用（如「报销材料」×《财务报销管理细则》
                 # 明文含答案）也整题拒答；改为部分相关即用相关部分作答，全无关才拒答
-                base_instr = ("本轮知识问答：仅依据以下引用内容回答，逐条标注出处"
+                base_instr = ("本轮知识问答：仅依据上方引用内容回答，逐条标注出处"
                               "（格式如 [1]《文档名》）。"
                               "引用与问题部分相关时，用其中相关部分作答并注明出自哪一条；"
                               "仅当全部引用确实与问题无关时才回答不知道。")
         # 2026-11-14 结构化消息（对话模块优化）：此前 persona/指令/引用/历史/问题全部
         # 糊进一条 user 消息，模型抓不住指令边界（基线实测：不标出处、追问接不上文、
         # 归纳被降级）；改为 system + 多轮 turns + user，由服务端 --jinja 套对话模板。
-        sys_parts = [p for p in (persona, skill_sys) if p]
-        sys_parts.append(base_instr)
-        if _blank_rule:
-            sys_parts.append(_BLANK_RULE)
-        if _hist_use:
-            sys_parts.append("结合此前对话理解本轮追问所指（如「那高铁呢」指上一话题的交通标准）。")
+        # C1（D144）：system 只放每会话固定内容——persona / 技能 / 日期 / 压缩摘要；按轮变化的指令
+        # （base_instr、留空规则、追问提示、记忆、平台附录、文件直出提示、改稿说明）进 tail_parts，
+        # 追加在最后一条 user 消息末尾（_TAIL_MARK）。此前混在 system：有 / 无历史、点问 / 起草 /
+        # 自由对话一切换 system 字符串就变，引擎前缀缓存从 system 起整段作废，续轮全量重算预填。
+        # D146：内置提示词在最前——它是所有对话共用的固定前缀（身份 / 口径），标准档与强档都带
+        sys_parts = [p for p in (_builtin, persona, skill_sys) if p]
+        sys_parts.append(_today_line())
         if _ctx_sum:
-            sys_parts.append("此前对话摘要（早期轮次已压缩，理解追问以要点为准）：\n" + _ctx_sum)
-        # F-B 记忆注入（D98）：个人域+命中 scope 记忆进 system（字符预算封顶）；
+            sys_parts.append(_CTX_SUM_HEAD + _ctx_sum)
+        tail_parts = [base_instr]
+        if _blank_rule:
+            tail_parts.append(_BLANK_RULE)
+        if _hist_use:
+            tail_parts.append("结合此前对话理解本轮追问所指（如「那高铁呢」指上一话题的交通标准）。")
+        # F-B 记忆注入（D98）：个人域+命中 scope 记忆进本轮尾部指令（字符预算封顶；C1 起不进 system——
+        # 按 hits 排序取前 N 且注入即 hits+1，不是会话固定内容）；
         # 红线：记忆内容不进审计，命中数只作反馈信号；失败不阻断对话
         try:
             from .memory import memory_block
             _mem_blk = await memory_block(u.username, body.kb_ids or [],
                                           getattr(body, "scene", "") or "")
             if _mem_blk:
-                sys_parts.append(_mem_blk)
+                tail_parts.append(_mem_blk)
         except Exception:
             pass
         # D126 条件附录（冷预填瘦身）：平台功能附录与文件直出提示只在问题相关时注入
@@ -770,18 +1546,47 @@ async def chat_stream(body: ChatIn, u: User = Depends(require_menu("chat"))):
         _q_l = query.lower()
         if any(k in query for k in ("平台", "技能", "skill", "你能", "你会", "怎么用",
                                     "怎么创建", "水印", "模型", "功能", "能力")):
-            sys_parts.append(_PLATFORM.strip())
+            tail_parts.append(_PLATFORM.strip())
         # D86 文件直出提示：用户要文件形态（Word/PDF/PPT/Excel）时按目标结构组织正文，
         # 平台自动转文件——防「无法直接生成 .pptx」式自贬（conv 2254 实测：用户要 PPT，
         # 模型答「我这边无法直接生成」，产物卡因此从不出现）
         if any(k in _q_l for k in ("word", "pdf", "ppt", "excel")) or \
            any(k in query for k in ("文件", "文档", "表格", "幻灯", "导出", "转成",
-                                    "做成", "一份", "出稿")) or body.as_doc:
-            sys_parts.append(
+                                    "做成", "一份", "出稿")) or body.as_doc or _inherit:
+            tail_parts.append(
                 "用户要求产出文件（Word/PDF/PPT/Excel）时，不要回答无法生成文件："
                 "直接把内容按目标格式组织（PPT＝每页『## 页标题』＋3-5 条要点；"
                 "Excel＝Markdown 表格；Word/PDF＝分级标题正文），"
                 "平台会据此自动生成对应文件供下载。")
+        _prev_text = ""
+        if _inherit and _strong and _tools_on and (_pa or {}).get("artifact_job_id"):
+            # D139：工具链出稿时上一稿正文只在当时 gen_doc 的参数里、没进历史（assistant 落库的是「文件已生成」一句），
+            # 模型拿不到原文就去 doc_read / file_edit 打转（11-30 conv 34902 实测：三轮工具、4000+ token、finish=empty）。
+            # 从产物文件抽文本补进上下文（docx / pdf 都能抽；抽不到就退回原行为）。
+            try:
+                async with async_session() as s:
+                    _art = (await s.execute(select(DocJob.artifact).where(
+                        DocJob.id == _pa["artifact_job_id"]))).scalar_one_or_none()
+                if _art and os.path.isfile(_art):
+                    _prev_text, _why = await asyncio.to_thread(_extract_text_detail, _art, os.path.basename(_art))
+                    _prev_text = (_prev_text or "")[:8000]
+                    if not _prev_text:
+                        log.info("chat 上一稿正文抽取为空 job=%s: %s", _pa["artifact_job_id"], _why)
+            except Exception as e:
+                log.info("chat 取上一稿正文失败 job=%s: %s", _pa["artifact_job_id"], e)
+        if _inherit:
+            # D139：修改类追问——用户是在迭代同一份文稿，要的是改好的完整稿，不是修改说明
+            _fmt_cn = {"pdf": "PDF", "docx": "Word", "pptx": "PPT", "xlsx": "Excel"}.get(prev_ext, prev_ext)
+            _rev = (f"用户正在迭代同一份文稿《{(prev_title or '上一稿')[:30]}》（平台已生成 {_fmt_cn} 文件），"
+                    "本轮是对上一稿的修改意见。")
+            _rev += ("上一稿全文见用户消息中的「上一稿全文」段，以它为底稿修改，" if _prev_text
+                     else "请基于上文你的上一稿")
+            _rev += ("输出修改后的完整全文（Markdown，保留标题层级与表格），不要只给修改说明、建议或片段，"
+                     "不要输出 HTML 或让用户自行转换；文件由平台自动重新生成。")
+            if _strong and _tools_on:
+                _rev += ("本轮直接调用 gen_doc 出稿即可（格式 / 文件名 / 版式由平台按上一稿决定），"
+                         "不要调用 doc_read、file_edit 或 kb_search。")
+            tail_parts.append(_rev)
         if file_ctx and _est_tokens(file_ctx) > _CTX_BUDGET_TOKENS:
             # 实测：1.9 万字附件在 4B 上 400 → 自动切 30B 通读，等了 508s（且独占 30B 唯一槽）。
             # 行为不变（质量档通读全文，答案完整），但先说清楚要等多久、有什么更快的路
@@ -794,8 +1599,10 @@ async def chat_stream(body: ChatIn, u: User = Depends(require_menu("chat"))):
             user_parts.append("引用：\n" + ctx)
         if file_ctx:
             user_parts.append(file_ctx.rstrip())
+        if _prev_text:
+            user_parts.append("上一稿全文：\n" + _prev_text)
         user_parts.append("问题：" + query)
-        _ucontent = "\n\n".join(user_parts)
+        _ucontent = "\n\n".join(user_parts) + _TAIL_MARK + "\n\n".join(tail_parts)
         # D136：历史原文按本轮主模型的窗口「最新优先」装填（_fit_history）。带不下的早期对话自动
         # 并进摘要——滚动、只在溢出的这一轮调用一次、结果落库，界面上的分界卡与撤销照常可用；
         # 此前只是提示「未带入」（本地 4B 每槽 8192，超限端点直接 400 → 切 30B 通读）。
@@ -825,8 +1632,8 @@ async def chat_stream(body: ChatIn, u: User = Depends(require_menu("chat"))):
                 yield _line
             if _s_out:
                 _ctx_sum = _s_out[0][:1200]
-                messages[0]["content"] += ("\n\n此前对话摘要（早期轮次已压缩，理解追问以要点为准）：\n"
-                                          + _ctx_sum)
+                # C1：与装配处同一个 _CTX_SUM_HEAD——下一轮从库里的摘要重建 system 时字符串逐字一致，前缀缓存不断
+                messages[0]["content"] += ("\n\n" + _CTX_SUM_HEAD + _ctx_sum)
                 _upto_new = _new_ev[-1].id
                 if await _save_auto_summary(conv_id, u.username, _upto_new, _ctx_sum,
                                             len(_new_ev), _ev_chars):
@@ -852,7 +1659,36 @@ async def chat_stream(body: ChatIn, u: User = Depends(require_menu("chat"))):
         _api_usage = None      # D47a：流末尾 usage 帧（OpenAI 兼容；llama.cpp/GLM 均在最后回）
         _used_model = ""       # 实际服务的模型（备用链切换后与用户所选可能不同）
         try:
-            if file_rows and not file_ctx:
+            if _direct is not None:
+                # D151：明确的文件意图——平台直接转换 / 原地修改，不调模型（下面的落库 / 产物字段与工具链同一条路）
+                from ..fileops import FileOpsError
+                from .. import sbox
+                _used_tools.append(_direct["tool"])
+                yield f"data: {json.dumps({'type': 'tool', 'label': _direct['label']}, ensure_ascii=False)}\n\n"
+                try:
+                    _dr = await _direct["run"]()
+                except FileOpsError as e:
+                    ans = f"{_direct['label']}没能完成：{e}" + (
+                        f"\n\n沙箱正忙，约 {e.retry_after} 秒后再试一次即可。" if e.retry_after else "")
+                except sbox.SandboxBusy as e:
+                    ans = f"{_direct['label']}没能完成：{e}\n\n沙箱正忙，约 {e.retry_after} 秒后再试一次即可。"
+                else:
+                    _tool_art = ({**_dr["file"], "src": "file", "label": _dr["label"], "note": _dr.get("note") or ""}
+                                 if _dr.get("file") else
+                                 {"src": "job", "id": _dr["job"]["id"], "name": _dr["job"]["name"],
+                                  "ext": _dr["job"].get("ext", "docx"), "label": _dr["label"],
+                                  "note": _dr.get("note") or "", "queue_pos": _dr["job"].get("queue_pos") or 0})
+                    _doc_done = True
+                    _ev = {k: v for k, v in _tool_art.items() if k != "id" and v is not None}
+                    _ev["file_id" if _tool_art["src"] == "file" else "job_id"] = _tool_art["id"]
+                    yield f"data: {json.dumps({'type': 'artifact', **_ev}, ensure_ascii=False)}\n\n"
+                    ans = _direct["say"](_dr)
+                for k in range(0, len(ans), 6):
+                    chunk = ans[k:k + 6]
+                    full += chunk
+                    yield f"data: {json.dumps({'type': 'delta', 'text': chunk}, ensure_ascii=False)}\n\n"
+                    await asyncio.sleep(0.02)
+            elif file_rows and not file_ctx:
             # 附件在但都提取不到文字（扫描件/图片型 PDF/读不出的图片）：平台层直接说明，不调模型——
             # 小模型对"明说读不到"的指令遵循不可靠，实测会编造金额，故不给它机会。
             # D134：这段说明此前只赋值没往外发（其他分支各自有发事件的循环，这一支没有）——
@@ -888,7 +1724,8 @@ async def chat_stream(body: ChatIn, u: User = Depends(require_menu("chat"))):
                   and not retr["records"]
                   and not file_ctx and not (skill_sys or persona)
                   and not any(k in query for k in ("平台", "技能", "skill", "你能", "你会",
-                                                   "怎么用", "怎么创建", "水印", "模型"))):
+                                                   "怎么用", "怎么创建", "水印", "模型"))
+                  and not _identity_q(query)):   # D146：问「你是谁」这类身份问题交模型按内置提示词答
                 # D40 相关性闸门全滤空：检索范围内确无相关内容——平台层直答不调模型
                 # 11-14 基线勘误：原条件 body.kb_ids 把默认「全部库」(None) 排除在外，
                 # 用户默认状态反而绕过拒答（红烧肉被编出 374 字）；现 None/列表都走闸门。
@@ -908,7 +1745,6 @@ async def chat_stream(body: ChatIn, u: User = Depends(require_menu("chat"))):
             elif _chain:
                 # 统一走 llm_client（M8 收敛）：备用链降级/思考段透传/用量回执都在那里；
                 # 低温 0.2 保留（同题数字漂移的实测教训），max_tokens 由客户端兜底 4096
-                _stats: dict = {}
                 _buf, _flushed = "", False   # 首 12 字缓冲：整题短拒答可被兜底替换（标准档）
                 try:
                     if _strong:
@@ -923,6 +1759,9 @@ async def chat_stream(body: ChatIn, u: User = Depends(require_menu("chat"))):
                         if _tools_on:
                             await ensure_ready()      # MCP 白名单桥按需刷新（TTL 内零开销）
                             _tool_schemas = openai_schemas()
+                            if _inherit:   # D139：修改类追问只给 gen_doc——否则 30B 会拿 file_edit 去「编辑上一份 PDF」、doc_read 找原文
+                                _only = [s for s in _tool_schemas if s["function"]["name"] == "gen_doc"]
+                                _tool_schemas = _only or _tool_schemas
                         else:
                             _tool_schemas = None
                         _msgs = list(messages)
@@ -942,7 +1781,7 @@ async def chat_stream(body: ChatIn, u: User = Depends(require_menu("chat"))):
                             try:
                                 out = await run_tool(
                                     "kb_search", json.dumps({"query": body.query}),
-                                    _tool_ctx(u))
+                                    _tool_ctx(u, history=_rw_hist))
                                 async with async_session() as s:
                                     vis = [k.id for k in await visible_kbs(s, u)]
                                 _speccache.put(u.username, body.query, out, vis)
@@ -957,11 +1796,17 @@ async def chat_stream(body: ChatIn, u: User = Depends(require_menu("chat"))):
                         # D133：工具轮的上下文预算。工具表也会渲染进提示词，先从预算里扣掉
                         # （实测 16 个工具约 2840 token——4B 每槽 8192 的三分之一还多）。
                         # 预算按本轮主模型的每槽实际大小定（4B 仍是 7000；单槽 30B 放宽到 24000）。
+                        # D149：外联模型按注册表 context_len 放宽（封顶 32000）——此前也按 7000 管。
                         # 主路径靠「入院检查」（_admit_tool_result）不让总量超预算，不回头改旧消息。
-                        _ctx_budget = _ctx_budget_for(await _slot_ctx(_chain[0][1]) if _chain else 0)
+                        _ctx_cap, _ctx_local = await _model_ctx(_chain)
+                        _ctx_budget = _ctx_budget_for(
+                            await _slot_ctx(_chain[0][1]) if (_chain and _ctx_local) else 0,
+                            local=_ctx_local, ctx_tokens=_ctx_cap)
                         _toolctx_budget = _ctx_budget - _mixed_tokens(
                             json.dumps(_tool_schemas or [], ensure_ascii=False))
                         for _round in range(8):
+                            if _cancel_ev.is_set():     # D140 用户停止：不再发下一轮模型请求
+                                break
                             if _round == 5:
                                 _msgs.append({"role": "system", "content":
                                     "（系统提示：工具轮次预算将尽，请尽快基于已获得的信息"
@@ -969,10 +1814,13 @@ async def chat_stream(body: ChatIn, u: User = Depends(require_menu("chat"))):
                             _calls, _round_txt = None, ""
                             _round_fail: Exception | None = None
                             try:
-                                async for kind, txt in stream_chat(
+                                async for kind, txt in _beating(stream_chat(
                                         _msgs, _chain, think=body.think, temperature=_temp,
-                                        stats=_stats, tools=_tool_schemas):
-                                    if kind == "delta":
+                                        stats=_stats, tools=_tool_schemas,
+                                        max_tokens=_out_room(_msgs), conv_id=conv_id), cancel=_cancel_ev):
+                                    if kind == "wait":
+                                        yield await _wait_event(txt)
+                                    elif kind == "delta":
                                         full += txt
                                         _round_txt += txt
                                         yield f"data: {json.dumps({'type': 'delta', 'text': txt}, ensure_ascii=False)}\n\n"
@@ -1002,6 +1850,8 @@ async def chat_stream(body: ChatIn, u: User = Depends(require_menu("chat"))):
                                                                        "arguments": c["arguments"]}}
                                                          for c in _calls]})
                             for c in _calls:
+                                if _cancel_ev.is_set():     # D140 用户停止：工具边界不再执行新工具
+                                    break
                                 _used_tools.append(c.get("name", ""))
                                 # D107 失控保护①：同名同参重复调用不执行，回提示换思路
                                 _ck = f"{c.get('name')}:{c.get('arguments')}"
@@ -1018,12 +1868,10 @@ async def chat_stream(body: ChatIn, u: User = Depends(require_menu("chat"))):
                                     # D133：材料来自附件时不走这道门——用户已把材料传上来，这里判的
                                     # 却是知识库检索分，判低就回「知识库没有相关制度，建议补充资料」，
                                     # 模型只好反过来向用户要材料（材料明明已经给了）。归纳任务按
-                                    # 「取到了切片」判：宽取样按文档均衡选片、本就不带分（kb._rank_wide），
+                                    # 「取到了切片」判：宽取样按文档均衡选片、本就不带分（retrieval._rank_wide），
                                     # 按最高分判等于一律拦截（同下方自动出稿 F10 修法）。
                                     _kb_weak = ((kb_task == "summary" and not _cites_seen)
-                                                or (kb_task == "gen" and max(
-                                                    (r.get("score") or 0 for r in _cites_seen.values()),
-                                                    default=0) < 0.05))
+                                                or (kb_task == "gen" and _best_basis(_cites_seen) < 0.05))
                                     if (c.get("name") == "gen_doc" and not file_ctx
                                             and not (body.as_doc or pdf_out)
                                             and kb_task in ("summary", "gen") and _kb_weak):
@@ -1034,7 +1882,8 @@ async def chat_stream(body: ChatIn, u: User = Depends(require_menu("chat"))):
                                     else:
                                         _out = await run_tool(c.get("name", ""),
                                                               c.get("arguments") or "{}",
-                                                              _tool_ctx(u, file_rows))
+                                                              _tool_ctx(u, file_rows, _doc_hint,
+                                                                        history=_rw_hist, kb_ids=body.kb_ids))
                                 # D133 入院检查：放不下就只放开头、放不进就提示已满（不动已送出的旧消息）
                                 _res = _admit_tool_result(_out["result"],
                                                           _toolctx_budget - _msgs_tokens(_msgs))
@@ -1054,7 +1903,14 @@ async def chat_stream(body: ChatIn, u: User = Depends(require_menu("chat"))):
                                     yield f"data: {json.dumps({'type': 'citations', 'records': list(_cites_seen.values()), 'filtered_out': retr.get('filtered_out', 0)}, ensure_ascii=False)}\n\n"
                                 if _out.get("artifact"):
                                     _doc_done = True
-                                    yield f"data: {json.dumps({'type': 'artifact', 'job_id': _out['artifact']['id'], 'name': _out['artifact']['name'], 'ext': _out['artifact']['ext']}, ensure_ascii=False)}\n\n"
+                                    # D151：产物有两种来源——出稿任务（job，/api/jobs）与文件型产物（file，/api/files：
+                                    # 转换 / 修改 / 脚本处理的输出，登记为本人附件）。事件分别带 job_id / file_id
+                                    _tool_art = {**_out["artifact"]}
+                                    _tool_art["note"] = ((_tool_art.get("note") or None) if _tool_art.get("src") == "file"
+                                                         else (_style_note or _tool_art.get("note") or None))
+                                    _ev = {k: v for k, v in _tool_art.items() if k != "id" and v is not None}
+                                    _ev["file_id" if _tool_art.get("src") == "file" else "job_id"] = _tool_art["id"]
+                                    yield f"data: {json.dumps({'type': 'artifact', **_ev}, ensure_ascii=False)}\n\n"
                                 if _out.get("chart_svg") and len(_charts) < 2:
                                     # F-A⑦（D99）：对话内联图表（服务端 SVG，≤2 幅防刷屏）
                                     _charts.append(_out["chart_svg"])
@@ -1073,8 +1929,13 @@ async def chat_stream(body: ChatIn, u: User = Depends(require_menu("chat"))):
                             _fin: dict = {}
                             # 免工具收尾不渲染工具表，但要多给生成留空间：预算再往下压一档
                             _fit_tool_msgs(_msgs, _ctx_budget - _FIT_FINAL_MARGIN)
-                            async for kind, txt in _text_round(_msgs, _chain, body.think, _temp, _stats, _fin):
-                                if kind == "delta":
+                            async for kind, txt in _text_round(_msgs, _chain, body.think, _temp, _stats, _fin,
+                                                               out_room=_out_room(_msgs), cancel=_cancel_ev,
+                                                               conv_id=conv_id):
+                                if kind == "wait":
+                                    yield await _wait_event(txt)
+                                    continue                                    # 心跳不是正文：不得落到下面的 delta 外发
+                                elif kind == "delta":
                                     full += txt
                                 yield f"data: {json.dumps({'type': 'think' if kind == 'think' else 'delta', 'text': txt}, ensure_ascii=False)}\n\n"
                             if not full.strip() and _fin.get("tools"):
@@ -1087,8 +1948,13 @@ async def chat_stream(body: ChatIn, u: User = Depends(require_menu("chat"))):
                                     _msgs.append({"role": "tool", "tool_call_id": c["id"],
                                                   "content": '{"error": "已到收尾阶段，本轮不能再调用'
                                                              '工具；请直接用文字写出完整的最终回答"}'})
-                                async for kind, txt in _text_round(_msgs, _chain, body.think, _temp, _stats, {}):
-                                    if kind == "delta":
+                                async for kind, txt in _text_round(_msgs, _chain, body.think, _temp, _stats, {},
+                                                                   out_room=_out_room(_msgs), cancel=_cancel_ev,
+                                                                   conv_id=conv_id):
+                                    if kind == "wait":
+                                        yield await _wait_event(txt)
+                                        continue                                # 同上：心跳不外发成 delta
+                                    elif kind == "delta":
                                         full += txt
                                     yield f"data: {json.dumps({'type': 'think' if kind == 'think' else 'delta', 'text': txt}, ensure_ascii=False)}\n\n"
                         if _used_tools and not full.strip():
@@ -1099,10 +1965,12 @@ async def chat_stream(body: ChatIn, u: User = Depends(require_menu("chat"))):
                             full = _no_answer_text(_cites_seen, _used_tools)
                             yield f"data: {json.dumps({'type': 'delta', 'text': full}, ensure_ascii=False)}\n\n"
                     else:
-                        async for kind, txt in stream_chat(
-                                messages, _chain,
-                                think=body.think, stats=_stats):
-                            if kind == "delta":
+                        async for kind, txt in _beating(stream_chat(
+                                messages, _chain, think=body.think, stats=_stats,
+                                max_tokens=_out_room(messages), conv_id=conv_id), cancel=_cancel_ev):
+                            if kind == "wait":
+                                yield await _wait_event(txt)
+                            elif kind == "delta":
                                 full += txt
                                 if _flushed:
                                     yield f"data: {json.dumps({'type': 'delta', 'text': txt}, ensure_ascii=False)}\n\n"
@@ -1128,11 +1996,13 @@ async def chat_stream(body: ChatIn, u: User = Depends(require_menu("chat"))):
                                             "供参考并逐条标注出处；禁止编造。")
                             _rstats: dict = {}
                             _rtxt = ""
-                            async for kind, txt in stream_chat(
+                            async for kind, txt in _beating(stream_chat(
                                     [{"role": "system", "content": rescue_sys}] + messages[1:],
-                                    _chain,
-                                    think=False, stats=_rstats):
-                                if kind == "delta":
+                                    _chain, think=False, stats=_rstats,
+                                    max_tokens=_out_room(messages), conv_id=conv_id), cancel=_cancel_ev):
+                                if kind == "wait":
+                                    yield await _wait_event(txt)
+                                elif kind == "delta":
                                     _rtxt += txt
                                     yield f"data: {json.dumps({'type': 'delta', 'text': txt}, ensure_ascii=False)}\n\n"
                             if len(_rtxt.strip()) > len(_buf.strip()):
@@ -1142,7 +2012,27 @@ async def chat_stream(body: ChatIn, u: User = Depends(require_menu("chat"))):
                             yield f"data: {json.dumps({'type': 'delta', 'text': _buf}, ensure_ascii=False)}\n\n"
                 finally:
                     _used_model = _stats.get("model", "")
+                    _rec["used_model"] = _used_model
                     _api_usage = _stats.get("usage")
+                _turn.truncated = _stats.get("finish_reason") == "length"
+                # 用户已停止时的空输出不算「模型没出字」（D141：首字前停止现在几毫秒内就收流，别白跑一次重试）
+                if not full.strip() and not _no_answer and not _cancel_ev.is_set():
+                    # D137 空输出重试：模型一个字没出，同一个模型再要一次——不带工具、关思考
+                    # （思考段吞光输出预算是最常见的空答）。仍为空由下面的结束状态机如实报错
+                    log.warning("chat 模型空输出，重试一次 conv=%s user=%s model=%s finish=%s",
+                                conv_id, u.username, _used_model, _stats.get("finish_reason"))
+                    _r2: dict = {}
+                    async for kind, txt in _text_round(messages, _chain, False, 0.2, _stats, _r2,
+                                                       out_room=_out_room(messages), cancel=_cancel_ev,
+                                                       conv_id=conv_id):
+                        if kind == "wait":
+                            yield await _wait_event(txt)
+                        elif kind == "delta":
+                            full += txt
+                            yield f"data: {json.dumps({'type': 'delta', 'text': txt}, ensure_ascii=False)}\n\n"
+                    _used_model = _stats.get("model", "") or _used_model
+                    _rec["used_model"] = _used_model
+                    _turn.truncated = _stats.get("finish_reason") == "length"
             else:
                 ans = (f"根据现行制度（命中 {len(retr['records'])} 条依据）：\n\n"
                        + (f"（已收到 {len(file_rows)} 份附件，模拟模式未接入真模型；"
@@ -1162,14 +2052,41 @@ async def chat_stream(body: ChatIn, u: User = Depends(require_menu("chat"))):
             _interruption = (f"{type(e).__name__}: {str(e).strip()}" if str(e).strip() else type(e).__name__)[:100]
             log.warning("chat 流中断 conv=%s user=%s tools=%s model=%s: %s",
                         conv_id, u.username, _used_tools, _stats.get("model", ""), _interruption)
-            yield f"data: {json.dumps({'type': 'delta', 'text': chr(10)*2 + f'[生成中断：{str(e)[:60] or type(e).__name__}]'}, ensure_ascii=False)}\n\n"
+            # D137 结束状态机：不再把「[生成中断：…]」拼进回答正文（会随回答落库、进「转文档」的
+            # 文件）；改发 error 事件，前端出「未完成 + 重试」。已出的正文照常落库
+            _err_code, _err_msg = _classify_err(e)
+            _turn.finish, _turn.code = "error", _err_code
         finally:
+            if not _interruption and not full.strip():
+                _turn.finish = "empty"       # 模型一个字没出（重试过仍如此）
+                _turn.code = "EMPTY_OUTPUT"
+            elif not _interruption and _no_answer:
+                _turn.finish = "empty"       # 模型没出文字，平台用确定性说明收尾
+                _turn.code = _turn.code or "EMPTY_OUTPUT"
+            if _cancel_ev.is_set() and not _interruption:
+                _turn.finish, _turn.code = "cancelled", "CANCELLED"   # D140 用户主动停止
+            _rec.update(used_model=_used_model, tools=len(_used_tools))
+            _fill_turn()
             # 回答落库+审计+计量收进一个独立任务再 shield 等待（D54 修复）：
             # SpaCacheControl（BaseHTTPMiddleware）在客户端断开时用 anyio cancel scope
             # 硬取消整个下游——此前 finally 里的 await 被连带取消，半截回答丢失
             # （实测：用户点「停止」后会话只剩 user 行，与「保底落库」注释矛盾）。
             # shield 之外的独立任务不受取消影响，照常完成落库；取消来临时不再发帧。
-            _msg_ref: dict = {}          # 落库后的消息 id（供追问建议补写）
+            _msg_ref: dict = {}          # 落库后的消息 id（供追问建议补写）；D141 起还挂本轮计时载荷
+            _TKEYS = ("retrieval_ms", "attach_ms", "queue_ms", "prefill_ms", "ttft_ms", "decode_ms", "total_ms")
+
+            def _stats_payload() -> dict:
+                """本轮分段计时的对外载荷（D141）：落进 blocks 的 stats 块，也作流内 stats 事件——两边数字一致。"""
+                _r = _turn.record()
+                return {"timing": {k: _r.get(k) for k in _TKEYS},
+                        "prompt_tokens": _r.get("prompt_tokens"), "completion_tokens": _r.get("completion_tokens"),
+                        "model": _used_model, "truncated": _turn.truncated or None,
+                        "deep_from": _deep_from or None}   # D141：深度模式自动升档（原链首→强档），界面回显
+
+            def _stats_frame() -> str:
+                """stats 事件帧：优先用落库时那份（没落库＝空输出，才现算）。"""
+                return f"data: {json.dumps({'type': 'stats', **(_msg_ref.get('stats') or _stats_payload())}, ensure_ascii=False)}\n\n"
+
             async def _persist():
                 async with async_session() as s:
                     # D75 引用出处随消息持久化：历史重载可回看引用卡（此前仅流内可见）
@@ -1183,15 +2100,48 @@ async def chat_stream(body: ChatIn, u: User = Depends(require_menu("chat"))):
                     _meta = {"tools": _used_tools or None,
                              "hits": _meta_hits or None,
                              "filtered_out": retr.get("filtered_out") or None,
-                             "charts": _charts[:2] or None}   # F-A⑦：内联图表随消息持久化
-                    _meta = {k: v for k, v in _meta.items() if v is not None} or None
-                    m = Message(conv_id=conv_id, role="assistant",
-                                content=full or ("（生成中断，无内容）"
-                                                 + (f"：{_interruption}" if _interruption else "")),
-                                meta=_meta)
-                    s.add(m)
-                    await s.commit()
-                    _msg_ref["id"] = m.id
+                             "charts": _charts[:2] or None,   # F-A⑦：内联图表随消息持久化
+                             "model": _used_model or None,    # D137：实际服务的模型（备用链切换后会变）
+                             "deep_from": _deep_from or None,  # D141：深度模式自动升档记录（历史回显）
+                             "truncated": True if _turn.truncated else None}   # D137：被输出上限截断
+                    if _tool_art:      # 工具链出稿与直出同样落产物字段（历史回显 + 下一轮继承）
+                        if _tool_art.get("src") == "file":     # D151：文件型产物（转换 / 修改 / 脚本）
+                            _meta.update({"artifact_file_id": _tool_art["id"], "artifact_src": "file",
+                                          "artifact_name": _tool_art["name"], "artifact_ext": _tool_art.get("ext", ""),
+                                          "artifact_label": _tool_art.get("label") or "",
+                                          "artifact_note": _tool_art.get("note") or None})
+                        else:
+                            _meta.update({"artifact_job_id": _tool_art["id"], "artifact_name": _tool_art["name"],
+                                          "artifact_ext": _tool_art.get("ext", "docx"),
+                                          "artifact_style": _tool_art.get("style") or "",
+                                          "artifact_wm": _tool_art.get("wm"),
+                                          "artifact_label": _tool_art.get("label") or ""})
+                    _meta = {k: v for k, v in _meta.items() if v is not None}
+                    if _interruption:
+                        _meta = {**(_meta or {}), "interrupted": {"code": _err_code, "reason": _interruption[:80]}}
+                    # D137：一个字没出（模型空输出 / 出错前没出字）不再落占位消息——线上 2270 条回答里
+                    # 52 条是「（生成中断…」，用户看到的是一条没有内容的回答；原因改记审计明细
+                    if full.strip():
+                        # D140：结束状态 + 内容块（与 meta 同源，供块级渲染 / 分支预留）+ 会话内序号 + 所属提问
+                        _status = ("cancelled" if _cancel_ev.is_set() else "error" if _interruption
+                                   else "truncated" if _turn.truncated else "done")
+                        # D141：分段计时随回答落库（stats 块）——刷新后「已完成 · N 秒」与悬停明细照常显示；
+                        # 流内 stats 事件 / 回放复用同一份（_stats_frame）
+                        _sp = _msg_ref["stats"] = _stats_payload()
+                        _blocks = ([{"type": "tool", "tools": list(_used_tools)}] if _used_tools else []) \
+                            + ([{"type": "citations", "records": _meta_hits}] if _meta_hits else []) \
+                            + [{"type": "chart", "svg": _svg} for _svg in _charts[:2]] \
+                            + ([{"type": "artifact", "src": _tool_art.get("src") or "job", "id": _tool_art["id"],
+                                 "name": _tool_art["name"], "ext": _tool_art.get("ext", "docx"),
+                                 "label": _tool_art.get("label") or ""}] if _tool_art else []) \
+                            + [{"type": "stats", **_sp}] \
+                            + [{"type": "text", "text": full}]
+                        m = Message(conv_id=conv_id, role="assistant", content=full, meta=_meta,
+                                    seq=await _next_seq(s, conv_id), blocks=_blocks,
+                                    status=_status, parent_id=_parent_id)
+                        s.add(m)
+                        await s.commit()
+                        _msg_ref["id"], _msg_ref["status"] = m.id, _status
                     from ..audit import write
                     await write(s, u.username, "chat_qa", query[:48],
                                 {"conv_id": conv_id, "hits": len(retr["records"]),
@@ -1199,7 +2149,15 @@ async def chat_stream(body: ChatIn, u: User = Depends(require_menu("chat"))):
                                  "tools": _used_tools or None,      # D66 模型托管工具调用
                                  "attachments": len(file_rows) or None,   # D135：本轮带了几份附件
                                  "regen": body.regen or None,
-                                 "as_doc": body.as_doc})
+                                 "as_doc": body.as_doc,
+                                 # D137：这一轮怎么结束的、时间花在哪（评测报告 2.1；不含任何文本）
+                                 "model": _used_model or None,
+                                 "think": body.think or None,
+                                 "finish": _turn.finish or "completed",
+                                 "error": _turn.code or None,
+                                 "truncated": _turn.truncated or None,
+                                 "timing": {k: v for k, v in _turn.record().items()
+                                            if k.endswith("_ms") or k.endswith("_tokens")}})
                     await s.commit()
                 # D47a 用量计量：只记真实发生过模型调用的轮次（拒答/数据场景/模拟模式不冒充用量）；
                 # API 回执优先，端点未回 usage 则按字符估算并标 est
@@ -1217,19 +2175,40 @@ async def chat_stream(body: ChatIn, u: User = Depends(require_menu("chat"))):
                 _m = await asyncio.shield(_pt)
             except asyncio.CancelledError:
                 _cancelled = True       # 客户端已断开：落库任务在取消之外继续完成
+                _turn.finish = "cancelled"   # 没答完人就走了（哪怕是空输出后走的）：按取消计
+                from ..bgtask import spawn as _spawn2
+                _spawn2(_mark_cancelled(_pt, _msg_ref))   # D140：落库完成后把 status 改 cancelled
             except Exception:
                 pass                    # 落库/计量失败不再打断响应（尽力而为）
             if _m is not None:
-                # 回答已落库：把消息 id 发给前端（供「转文档」按条操作）
-                yield f"data: {json.dumps({'type': 'saved', 'msg_id': _m.id}, ensure_ascii=False)}\n\n"
+                # 回答已落库：把消息 id 发给前端（供「转文档」按条操作）；D140 同时带结束状态
+                yield f"data: {json.dumps({'type': 'saved', 'msg_id': _m.id, 'status': _msg_ref.get('status', 'done')}, ensure_ascii=False)}\n\n"
 
         if _cancelled:
             return      # 客户端已断开：不产文档、不发 done——半截回答已由 _persist 落库
 
+        if _cancel_ev.is_set() and not _interruption:
+            # D140 用户主动停止：半截正文已落库（status=cancelled），不出产物 / 不产追问建议，直接收流
+            yield f"data: {json.dumps({'type': 'answered', 'msg_id': _msg_ref.get('id'), 'status': 'cancelled'}, ensure_ascii=False)}\n\n"
+            yield _stats_frame()     # D141：被停止的轮也带分段计时（界面「已停止」同样有秒数与悬停明细）
+            yield "data: {\"type\": \"done\"}\n\n"
+            return
+
+        if _interruption or not full.strip():
+            # D137 结束状态机：出错 / 空输出不发 answered——前端按「未完成」显示原因并给重试；
+            # 正文出了多少落多少
+            yield f"data: {json.dumps({'type': 'error', 'code': _err_code or 'EMPTY_OUTPUT', 'message': _err_msg or '模型这次没有返回内容，请点「重试」或换个说法再试', 'partial': bool(full.strip()), 'msg_id': _msg_ref.get('id'), 'status': 'error'}, ensure_ascii=False)}\n\n"
+            yield "data: {\"type\": \"done\"}\n\n"
+            return
+
         # D128：回答已出完并落库——先发 answered 让前端解锁（操作条/输入框恢复）；产物直出
         # 与追问建议在流尾继续，晚到的事件照常渲染。此前流要等这两步做完才关，回答
         # 已显示完界面仍锁着（快路径实测末字后还有 4s+ 尾巴）。
-        yield "data: {\"type\": \"answered\"}\n\n"
+        yield f"data: {json.dumps({'type': 'answered', 'msg_id': _msg_ref.get('id'), 'status': _msg_ref.get('status', 'done')}, ensure_ascii=False)}\n\n"
+        # D137：解锁之后再到分段计时与截断提示——界面先恢复可操作，明细随后补上（D141 起与落库同一份）
+        yield _stats_frame()
+        if _turn.truncated:
+            yield f"data: {json.dumps({'type': 'truncated', 'text': '回答达到单次输出上限，后面的内容没有生成'}, ensure_ascii=False)}\n\n"
         # F-B 记忆蒸馏（D98）：回答落库后异步提炼最近对话（D-2 默认开，可关；bgtask 持引用
         # 防 GC，失败在 distill 内部静默）。D128 提前到 answered 之后派发：不再依赖流尾
         # 追问建议是否成功（那步被取消/失败时原先会漏触发）
@@ -1256,9 +2235,16 @@ async def chat_stream(body: ChatIn, u: User = Depends(require_menu("chat"))):
         # 请求，模型自主检索后据实写了「无法直接找到名为……」，其后 1300 字被自动出成了 docx。
         _named_missing = _declares_named_missing(full)
         _q_low = query.lower()
-        _want_ppt = (any(k in _q_low for k in ("ppt", "幻灯", "演示文稿"))
+        # D139：修改类追问沿用上一份产物的格式（_inherit 由上面的意图解析给出）
+        _want_ppt = ((any(k in _q_low for k in ("ppt", "幻灯", "演示文稿"))
+                      or (_inherit and prev_ext == "pptx"))
                      and (body.caps or {}).get("ppt", True))   # 能力面板 ppt 关＝不自动出
-        _want_xls = any(k in _q_low for k in ("excel", "xlsx", "电子表格"))
+        _want_xls = (any(k in _q_low for k in ("excel", "xlsx", "电子表格"))
+                     or (_inherit and prev_ext == "xlsx"))
+        _inherit_doc = _inherit and prev_ext in ("docx", "pdf")   # 走 chatdoc 分支（pdf 已在 pdf_out 里）
+        # 产物文件名：修改类 / 换格式的短追问沿用上一份；其余取请求 doc_title 或问题前缀
+        _doc_title_v = ((prev_title if _keep_title else "")
+                        or body.doc_title.strip() or query[:24] or "对话产物")
         # 模型仍可能先来一句「无法直接生成 pptx」——出稿前剥掉这行免责声明再转文件
         _art_src = full.strip()
         _fl = _art_src.split("\n", 1)
@@ -1273,14 +2259,14 @@ async def chat_stream(body: ChatIn, u: User = Depends(require_menu("chat"))):
         # 实锤：拒答说明被出成 docx）。依据怎么判分任务：起草（gen）按最高引用分——强档
         # 工具轮的 kb_search 恒有词法弱命中（rerank 0.00x），「零引用」不存在（真依据
         # sigmoid 0.1+，垃圾 <0.01，0.05 分界）；归纳（summary）按「取到了切片」——宽取样
-        # 按文档均衡选片、本就不带分（kb._rank_wide），按最高分判等于一律不出稿，D118 上线后
+        # 按文档均衡选片、本就不带分（retrieval._rank_wide），按最高分判等于一律不出稿，D118 上线后
         # 「总结这个知识库」的 Word 卡就此失效（2026-11-25 实测 30B / 4B 均无产物，d42 F10）
         # D133：材料来自附件时同样不过门——依据是附件，不是知识库检索分（否则「根据附件写一份
         # 通知」因库里没有相关制度而不出稿）。
-        if body.as_doc or pdf_out or file_ctx:
+        if body.as_doc or pdf_out or _inherit_doc or file_ctx:
             _no_basis = False
         elif kb_task == "gen":
-            _no_basis = max((r.get("score") or 0 for r in _cites_seen.values()), default=0) < 0.05
+            _no_basis = _best_basis(_cites_seen) < 0.05
         else:
             _no_basis = kb_task == "summary" and not _cites_seen
         if (_want_ppt or _want_xls) and len(_art_src) >= 60 and not _model_refusal \
@@ -1291,15 +2277,13 @@ async def chat_stream(body: ChatIn, u: User = Depends(require_menu("chat"))):
                 if _want_ppt:
                     from ..sandbox import spawn_chatppt
                     art = await spawn_chatppt(
-                        u.username,
-                        body.doc_title.strip() or query[:24] or "对话产物",
-                        content=_art_src[:200_000])
+                        u.username, _doc_title_v,
+                        content=_art_src[:200_000], style=_style, wm=_wm)
                 else:
                     from ..sandbox import spawn_chatxls
                     art = await spawn_chatxls(
-                        u.username,
-                        body.doc_title.strip() or query[:24] or "对话产物",
-                        content=_art_src[:200_000])
+                        u.username, _doc_title_v,
+                        content=_art_src[:200_000], style=_style, wm=_wm)
                 # 回填消息 meta（合并保留引用/工具留痕），历史会话里也能看到产物
                 async with async_session() as s:
                     m = (await s.execute(
@@ -1310,25 +2294,28 @@ async def chat_stream(body: ChatIn, u: User = Depends(require_menu("chat"))):
                         m.meta = {**(m.meta or {}),
                                   "artifact_job_id": art["id"],
                                   "artifact_name": art["name"],
-                                  "artifact_ext": art.get("ext", "pptx")}
+                                  "artifact_ext": art.get("ext", "pptx"),
+                                  "artifact_style": _style,
+                                  "artifact_wm": _wm}
                         await s.commit()
-            except Exception:
+            except Exception as _e:
                 art = None  # 直出失败不影响对话本身
-        elif ((body.as_doc or pdf_out or kb_task in ("summary", "gen"))
+                if _sandbox_busy_note(_e) is not None:
+                    yield _sandbox_busy_note(_e)   # D150：沙箱拒绝——没有产物卡也要让用户知道原因
+        elif ((body.as_doc or pdf_out or _inherit_doc or kb_task in ("summary", "gen"))
                 and body.scene != "data" and full.strip() and not _model_refusal
                 and not _doc_done and not _no_answer
                 and not full.startswith("知识库中没有检索到")
                 and not (file_rows and not file_ctx)
                 and not _no_basis
-                # 自动出稿才看「点名的对象找不到」；as_doc / pdf 是用户点名要文件，照出（D118b 口径）
-                and not (_named_missing and not (body.as_doc or pdf_out))):
+                # 自动出稿才看「点名的对象找不到」；as_doc / pdf / 继承是用户点名要文件，照出（D118b 口径）
+                and not (_named_missing and not (body.as_doc or pdf_out or _inherit_doc))):
             from ..sandbox import spawn_chatdoc
             try:
                 art = await spawn_chatdoc(
-                    u.username,
-                    body.doc_title.strip() or query[:24] or "对话产物",
+                    u.username, _doc_title_v,
                     content=_art_src[:200_000],
-                    fmt="pdf" if pdf_out else "docx")
+                    fmt="pdf" if pdf_out else "docx", style=_style, wm=_wm)
                 # 回填消息 meta，历史会话里也能看到产物（D86 起合并保留引用/工具留痕）
                 async with async_session() as s:
                     m = (await s.execute(
@@ -1339,12 +2326,22 @@ async def chat_stream(body: ChatIn, u: User = Depends(require_menu("chat"))):
                         m.meta = {**(m.meta or {}),
                                   "artifact_job_id": art["id"],
                                   "artifact_name": art["name"],
-                                  "artifact_ext": art.get("ext", "docx")}
+                                  "artifact_ext": art.get("ext", "docx"),
+                                  "artifact_style": _style,
+                                  "artifact_wm": _wm}
                         await s.commit()
-            except Exception:
+            except Exception as _e:
                 art = None  # 转文档失败不影响对话本身
+                if _sandbox_busy_note(_e) is not None:
+                    yield _sandbox_busy_note(_e)   # D150：沙箱拒绝——没有产物卡也要让用户知道原因
         if art:
-            yield f"data: {json.dumps({'type': 'artifact', 'job_id': art['id'], 'name': art['name'], 'ext': art.get('ext', 'docx')}, ensure_ascii=False)}\n\n"
+            _art_ev = {'type': 'artifact', 'job_id': art['id'], 'name': art['name'],
+                       'ext': art.get('ext', 'docx'), 'style': _style, 'wm': _wm}   # 版式/水印随卡显示，与 meta 一致
+            if art.get("queue_pos"):
+                _art_ev['queue_pos'] = art["queue_pos"]     # D150：沙箱排队位置（前端显示「排队第 n 位」）
+            if _style_note:
+                _art_ev['note'] = _style_note      # 「已换成《科技蓝》…」随产物卡提示
+            yield f"data: {json.dumps(_art_ev, ensure_ascii=False)}\n\n"
         # D68 追问建议（网页版对话内核模式）：回答完成给 3 个可点下一问。
         # 标准档用引用标题规则式（CPU 档零成本零延迟）；无引用的自由对话不生成（缺上下文锚点）。
         # D128 续写式请求：强档的建议请求改为「同一 system/工具/历史前缀 + 本轮问答 + 指令」
@@ -1354,15 +2351,28 @@ async def chat_stream(body: ChatIn, u: User = Depends(require_menu("chat"))):
         _suggest: list[str] = []
         try:
             if not _cancelled and len(full.strip()) > 30:
-                if _strong and _chain:
+                if _strong and _chain and _SUGGEST_ON:
                     _sp = ("请根据上面这轮问答，预测用户接下来最可能提出的 3 个问题，"
                            "每行一个、不超过 20 字，直接输出，不要编号和解释。")
                     _sg_stats: dict = {}
-                    _sug = await complete(
-                        messages + [{"role": "assistant", "content": full[:1500]},
-                                    {"role": "user", "content": _sp}], _chain,
-                        think=False, max_tokens=200, stats=_sg_stats,
-                        tools=_tool_schemas)   # 与主请求同一工具表：前缀逐 token 一致才命中缓存
+                    _sug = ""
+                    # D137 追问建议让路：这是低优先级的第二次推理（每答完一次占引擎 20–40 秒）。
+                    # ① 主模型是本地慢档（单槽 30B）时改由快速档（4B，8 槽）出——不占主模型的槽，
+                    #    也不顶掉它刚建好的提示词缓存；此时用精简提示词（问 + 答前 1000 字），
+                    #    换了引擎就没有公共前缀，整段历史重填一遍不划算。
+                    # ② 那个端点此刻有人在用就跳过：单槽引擎上多排一个建议，后面来的人都要多等它一个
+                    _sug_chain = _summary_chain(_chain, u.username)
+                    _same = _sug_chain[0][0] == _chain[0][0]
+                    if await _llm.wait_idle(_sug_chain[0][1], 1.0):
+                        _sug = await complete(
+                            ([{"role": "user", "content": f"{_sp}\n\n问：{query[:400]}\n\n答：{full[:1000]}"}]
+                             if not _same else
+                             messages + [{"role": "assistant", "content": full[:1500]}])
+                            + ([] if not _same else [{"role": "user", "content": _sp}]),
+                            _sug_chain, think=False, max_tokens=200, stats=_sg_stats,
+                            tools=_tool_schemas if _same else None,   # 同一引擎：与主请求同一工具表，前缀逐 token 一致才命中缓存（D128）
+                            # D145：同引擎＝续写，钉回会话槽；否则是无前缀小调用，走工具槽
+                            conv_id=conv_id if _same else None, utility=not _same)
                     _suggest = [ln.strip(" 0123456789.、•-·")[:30]
                                 for ln in _sug.splitlines() if ln.strip()][:3]
                     # 追问建议也是真实模型调用：计量入账（此前不记，账面每轮少算一份）
@@ -1396,15 +2406,54 @@ async def chat_stream(body: ChatIn, u: User = Depends(require_menu("chat"))):
         # F-B 记忆蒸馏已提前到 answered 之后派发（D128，见上）
         yield "data: {\"type\": \"done\"}\n\n"
 
-    return StreamingResponse(gen(), media_type="text/event-stream",
+    async def _gen_outer():
+        _sent = False
+        try:
+            async for _line in _tagged(gen(), turn_id, _cancel_ev):   # D140：每帧补 seq / turn_id / phase
+                if not _sent and '"type": "delta"' in _line:
+                    _sent = True
+                    _turn.first_token()      # D137：首字时刻（第一个正文字符发出）
+                yield _line
+        finally:
+            _fill_turn()
+            turnstats.end(_turn)             # 正常答完 / 出错 / 客户端断开，都正好登记一次
+            if (_ACTIVE.get(conv_id) or {}).get("turn_id") == turn_id:
+                _ACTIVE.pop(conv_id, None)   # D140：注销本轮（只注销自己的，不误删同会话的新轮次）
+            from ..bgtask import spawn as _spawn0
+            _spawn0(_set_phase(conv_id, "idle"))   # phase 回 idle 走独立任务：finally 里可能正被取消
+
+    return StreamingResponse(_gen_outer(), media_type="text/event-stream",
                              headers={"Cache-Control": "no-cache",
                                       "X-Accel-Buffering": "no"})
+
+
+class CancelIn(BaseModel):
+    conv_id: int
+
+
+@router.post("/chat/cancel")
+async def chat_cancel(body: CancelIn, u: User = Depends(require_menu("chat"))):
+    """D140 停止生成：置取消位，流在下一个 token / 工具边界停下，半截正文落盘 status=cancelled，
+    回 answered(status=cancelled)+done 后收流——服务端不再为没人看的回答占着引擎槽（此前前端
+    只是断开读取，服务端照常生成到结束）。只能停自己的会话；不在途的会话回 active=false（幂等）。"""
+    async with async_session() as s:
+        conv = await s.get(Conversation, body.conv_id)
+        if not conv or conv.username != u.username:
+            raise HTTPException(404, "会话不存在")
+    act = _ACTIVE.get(body.conv_id)
+    if not act:
+        return {"ok": True, "active": False}
+    act["cancel"].set()
+    from ..bgtask import spawn as _spawn
+    _spawn(_set_phase(body.conv_id, "cancelling"))
+    return {"ok": True, "active": True, "turn_id": act["turn_id"]}
 
 
 class ToDocIn(BaseModel):
     msg_id: int
     fmt: str = "docx"            # 产物格式 docx / pdf / xlsx
     style: str = ""              # F-A 样式包 id（空=默认公文版式；/api/styles 目录）
+    wm: bool | None = None       # 产物水印（D139）：仅策略 optional 时生效，None=带
 
 
 @router.get("/styles")
@@ -1417,13 +2466,15 @@ async def styles_catalog(u: User = Depends(current_user)):
 
 @router.post("/chat/todoc")
 async def chat_todoc(b: ToDocIn, u: User = Depends(require_menu("chat"))):
-    """把一条回答转成新文档（docx/pdf 公文版式 / xlsx 表格，带操作人水印）。"""
+    """把一条回答转成新文档（docx/pdf 公文版式 / xlsx 表格；水印按策略 Setting doc_wm，
+    optional 时随请求 wm，D139）。"""
     from ..sandbox import spawn_chatdoc, spawn_chatxls
     from ..styles import STYLE_PACKS
     if b.fmt not in ("docx", "pdf", "xlsx"):
         raise HTTPException(400, "产物格式仅支持 docx / pdf / xlsx")
     if b.style and b.style not in STYLE_PACKS:
         raise HTTPException(400, f"样式包不存在：{b.style[:32]}")
+    _wm = resolve_wm(await doc_wm_mode(), b.wm)
     async with async_session() as s:
         m = await s.get(Message, b.msg_id)
         if not m or m.role != "assistant":
@@ -1441,34 +2492,39 @@ async def chat_todoc(b: ToDocIn, u: User = Depends(require_menu("chat"))):
         base_title = (prev_q.content if prev_q else m.content) or "对话产物"
         title = base_title.splitlines()[0][:24]
         if b.fmt == "xlsx":       # D86 Excel 直出：表格场景走 chatxls 沙箱任务
-            art = await spawn_chatxls(u.username, title,
-                                      content=m.content[:200_000], style=b.style)
+            art = await _spawn_or_429(spawn_chatxls(u.username, title,
+                                                    content=m.content[:200_000], style=b.style, wm=_wm))
         else:
-            art = await spawn_chatdoc(u.username, title,
-                                      content=document_body(m.content)[:200_000], fmt=b.fmt,
-                                      style=b.style)      # D133：转文档时整理成文稿正文（对话里原样）
+            art = await _spawn_or_429(spawn_chatdoc(u.username, title,
+                                                    content=document_body(m.content)[:200_000], fmt=b.fmt,
+                                                    style=b.style, wm=_wm))   # D133：转文档时整理成文稿正文（对话里原样）
         m.meta = {**(m.meta or {}), "artifact_job_id": art["id"],
                   "artifact_name": art["name"],
-                  "artifact_ext": art.get("ext", b.fmt)}
+                  "artifact_ext": art.get("ext", b.fmt),
+                  "artifact_style": b.style, "artifact_wm": _wm}
         from ..audit import write
         await write(s, u.username, "chatdoc",
-                    f"{title}（新档·{b.fmt.upper()}）")
+                    f"{title}（新档·{b.fmt.upper()}"
+                    + (f"·{b.style}" if b.style else "") + ("" if _wm else "·无水印") + "）")
         await s.commit()
-        return art
+        return {**art, "style": b.style, "wm": _wm}   # 版式/水印回给前端随产物卡显示（D139）
 
 
 class ToPptIn(BaseModel):
     msg_id: int
     style: str = ""              # F-A 样式包 id（空=默认）
+    wm: bool | None = None       # 产物水印（D139）：仅策略 optional 时生效，None=带
 
 
 @router.post("/chat/toppt")
 async def chat_toppt(b: ToPptIn, u: User = Depends(require_menu("chat"))):
-    """把一条回答转成 PPT（D81 能力面板 PPT 制作；沙箱 chatppt，带操作人水印）。"""
+    """把一条回答转成 PPT（D81 能力面板 PPT 制作；沙箱 chatppt；水印按策略 Setting doc_wm，
+    optional 时随请求 wm，D139）。"""
     from ..sandbox import spawn_chatppt
     from ..styles import STYLE_PACKS
     if b.style and b.style not in STYLE_PACKS:
         raise HTTPException(400, f"样式包不存在：{b.style[:32]}")
+    _wm = resolve_wm(await doc_wm_mode(), b.wm)
     async with async_session() as s:
         m = await s.get(Message, b.msg_id)
         if not m or m.role != "assistant":
@@ -1483,11 +2539,22 @@ async def chat_toppt(b: ToPptIn, u: User = Depends(require_menu("chat"))):
                                   Message.id < m.id).order_by(Message.id.desc())
             .limit(1))).scalar_one_or_none()
         title = ((prev_q.content if prev_q else m.content) or "对话产物").splitlines()[0][:24]
-        art = await spawn_chatppt(u.username, title, content=m.content[:200_000],
-                                  style=b.style)
+        art = await _spawn_or_429(spawn_chatppt(u.username, title, content=m.content[:200_000],
+                                                style=b.style, wm=_wm))
         m.meta = {**(m.meta or {}), "artifact_job_id": art["id"],
-                  "artifact_name": art["name"], "artifact_ext": "pptx"}
-        return art
+                  "artifact_name": art["name"], "artifact_ext": "pptx",
+                  "artifact_style": b.style, "artifact_wm": _wm}
+        return {**art, "style": b.style, "wm": _wm}
+
+
+async def _spawn_or_429(coro):
+    """出稿任务被沙箱拒绝（D150：排队已满 / 这个人提交太多）时回 429 + Retry-After，前端照常出「稍后重试」；
+    此前这类异常会变成 500。"""
+    from .. import sbox
+    try:
+        return await coro
+    except sbox.SandboxBusy as e:
+        raise HTTPException(429, str(e), headers={"Retry-After": str(e.retry_after)}) from None
 
 
 class SkillifyIn(BaseModel):
@@ -1516,7 +2583,7 @@ async def chat_skillify(b: SkillifyIn, u=Depends(require_menu("chat"))):
     try:
         draft = await complete([{"role": "user", "content": prompt}],
                                build_chain("", u.username),
-                               max_tokens=512, stats=_stats)
+                               max_tokens=512, stats=_stats, utility=True)   # D145：无会话的小调用走工具槽
         from ..usage import log_usage_mixed
         await log_usage_mixed(u.username, _stats.get("model", ""),
                               _stats.get("usage"), prompt, draft, scene="draft")
@@ -1669,7 +2736,7 @@ async def _auto_summarize(evicted: list, prev: str, chain: list) -> str:
               + (f"\n[此前已有摘要，把它合并进新摘要，不要丢信息]\n{prev}\n" if prev else "")
               + "\n对话：\n" + _ctx_transcript(evicted))
     out = (await complete([{"role": "user", "content": prompt}], chain,
-                          think=False, max_tokens=500) or "").strip()
+                          think=False, max_tokens=500, utility=True) or "").strip()   # D145：蒸馏走工具槽
     if len(out) <= 20:
         raise RuntimeError("摘要结果过短")
     return out
@@ -1735,7 +2802,7 @@ async def ctx_compress(conv_id: int, b: CtxIn, u: User = Depends(require_menu("c
     # LLM 调用期间不占着数据库连接（CPU 档摘要要跑一两分钟）
     try:
         summary = (await complete([{"role": "user", "content": prompt}], chain,
-                                  think=False, max_tokens=400)).strip()
+                                  think=False, max_tokens=400, utility=True)).strip()   # D145：无会话小调用走工具槽
     except Exception as e:
         # 护栏：httpx.ReadTimeout 的 str() 为空 → 回退异常类名，不给用户「失败：」空尾巴
         raise HTTPException(502, f"摘要生成失败（{(str(e).strip() or type(e).__name__)[:100]}），稍后重试")
@@ -1813,8 +2880,33 @@ async def history_one(conv_id: int, u: User = Depends(require_menu("chat"))):
         msgs = (await s.execute(
             select(Message).where(Message.conv_id == conv_id)
             .order_by(Message.id))).scalars().all()
+        # D141：D141 之前的老消息附件只存了文件名——按本人同名上传回查 id，
+        # 让历史里的附件同样能点开预览 / 取回；回不到的记 0（前端只显示文件名）。只改响应不改库
+        # D147：同名上传只有一份时才回查——同名多份（后传过改名前的版本）分不清是哪一份，
+        # 此前取最新一份会把旧消息绑到另一份文件上；有多份同名的一律记 0，宁可只显示文件名
+        _old = [m for m in msgs if m.role == "user" and (m.meta or {}).get("files")
+                and not (m.meta or {}).get("file_ids")]
+        _fix = {}
+        if _old:
+            from ..db import FileUpload
+            _names = {n for m in _old for n in m.meta["files"]}
+            _rows = (await s.execute(
+                select(FileUpload.id, FileUpload.filename)
+                .where(FileUpload.owner == u.username, FileUpload.filename.in_(_names)))).all()
+            _cnt: dict[str, int] = {}
+            for _r in _rows:
+                _cnt[_r.filename] = _cnt.get(_r.filename, 0) + 1
+            _fid = {_r.filename: _r.id for _r in _rows if _cnt[_r.filename] == 1}   # 只认唯一同名
+            _fix = {m.id: [_fid.get(n) or 0 for n in m.meta["files"]] for m in _old}
         # D127 手动压缩状态：前端据此渲染分界卡（哪条之前已压缩、摘要预览、撤销入口）
+        # D140：消息带 seq / status / parent_id / blocks（末条助手 status≠done → 前端显示「未完成·重试」）
         return {"id": conv.id, "title": conv.title,
+                # phase 只在「本进程确实有这一轮在途」时才如实返回（_ACTIVE 是进程内在途登记）：库里那一列
+                # 只在流收尾时回 idle，服务重启在生成途中、或登记之后抛错，都会留下陈旧的 streaming——
+                # 前端据此进入续显（D147），不给真实在途状态就会对着一个早已死掉的轮次空等
+                "phase": (conv.phase or "idle") if conv.id in _ACTIVE else "idle",
                 "ctx": {"upto": conv.ctx_upto or 0, "summary": conv.ctx_summary or ""},
                 "messages": [{"id": m.id, "role": m.role, "content": m.content,
-                              "meta": m.meta or {}} for m in msgs]}
+                              "meta": {**m.meta, "file_ids": _fix[m.id]} if m.id in _fix else (m.meta or {}),
+                              "seq": m.seq or 0, "status": m.status or "done",
+                              "parent_id": m.parent_id, "blocks": m.blocks} for m in msgs]}

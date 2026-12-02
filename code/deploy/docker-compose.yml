@@ -4,7 +4,8 @@
 # 口径：
 # - 仅 80（门户）对外；8000 仅宿主本地回环（运维调试），绕过 front 的直连被拒
 # - 其余走 compose 内网服务名（http://eng-chat:8080/v1）；统一 hanhai 网络
-#   （172.28.0.0/24，front=.2 app=.3——与 app 的 HANHAI_TRUSTED_PROXY 联动，
+#   （172.28.0.0/24，全部钉死：front=.2 app=.3 db=.4 cache=.5 eng-chat=.6 eng-quality=.7
+#    eng-embed=.8 eng-rerank=.9 eng-vision=.10 sd=.11——与 app 的 HANHAI_TRUSTED_PROXY 联动，
 #    改子网须同步改该变量）
 # - restart: always 取代 Windows 侧 run_server 守护（容器即守护）
 # - 数据全部 bind mount 到 /opt/hanhai/（pgdata / uploads / secrets / weights），不进匿名卷
@@ -30,7 +31,8 @@ services:
     environment:
       # D104：变量名修正——config.py 读 HANHAI_PG_URL（旧名 HANHAI_DB_URL 从未被
       # 读取，交付形态静默回落 SQLite 容器可写层，down 即数据全丢）
-      HANHAI_PG_URL: postgresql+asyncpg://hanhai:${PG_PASSWORD:-hanhai}@db:5432/hanhai
+      # D148（HH-07）：PG 口令必填（与 JWT 密钥同款 :? 校验）——此前缺省回落弱值 hanhai
+      HANHAI_PG_URL: postgresql+asyncpg://hanhai:${PG_PASSWORD:?必须设置（install.sh 自动生成）}@db:5432/hanhai
       HANHAI_JWT_SECRET: ${HANHAI_JWT_SECRET:?必须设置（install.sh 自动生成）}
       # D104：可信代理=front 固定 IP——X-Forwarded-For 仅在 peer 为可信代理时采信
       # （登录审计 IP / 开户限流取真实客户端 IP，见 hanhai_server/netip.py）
@@ -42,24 +44,41 @@ services:
       HANHAI_SEED: ${HANHAI_SEED:-0}
       # L5：容器内网服务名——模型注册表初始化指向这些端点（install.sh 注册）
       HANHAI_LLM_BASE_URL: http://eng-chat:8080/v1
+      # D148（HH-01）：代码工坊 fail-closed——本机达不到完整隔离就拒绝运行，不再退回「受限运行」
+      # （此前交付形态下，有该菜单权限的用户可在容器里跑任意代码，读到全部附件与签名密钥）。
+      # 注意：容器里的 bubblewrap 要建起沙箱需要非特权用户命名空间，Docker 默认 seccomp 配置是拦着的——
+      # 只带本文件时本开关照常生效，代码工坊一律停用（install.sh 的隔离自检会如实提示），不降级放行；
+      # 要用代码工坊须显式叠加 docker-compose.isolation.yml；那只是第一档（seccomp），/proc 遮蔽与 AppArmor
+      # 两档见其文件头——不开满则自检一直是 NOT-ISOLATED（README「交付安全基线」第 2 条）
+      HANHAI_CODELAB_REQUIRE_ISOLATION: "1"
     ports: ["127.0.0.1:8000:8000"]   # D104：收紧回环——对外一律走 front:80
     networks:
       hanhai:
         ipv4_address: 172.28.0.3
     depends_on: [db]
     volumes:
+      # 镜像内应用用户固定 uid/gid 10001（非 root，D148）：宿主机这个目录须 chown 10001:10001（install.sh / update.sh 做）
       - /opt/hanhai/uploads:/app/uploads
+      # 只读挂载。同理：放进去的文件须对 uid 10001 可读（chown root:10001 + chmod 640），不要为此改成全局可读。
+      # 现状：后端代码不读取 /app/.secrets（模型密钥读的是 /app/.llm_keys 与环境变量），此挂载暂无消费方
       - /opt/hanhai/secrets:/app/.secrets:ro
+    # D148（HH-06）：容器内禁止提权——setuid 程序与文件 capability 一律不生效
+    security_opt: ["no-new-privileges:true"]
     restart: always
 
   db:
     image: pgvector/pgvector:pg16
     environment:
       POSTGRES_USER: hanhai
-      POSTGRES_PASSWORD: ${PG_PASSWORD:-hanhai}
+      POSTGRES_PASSWORD: ${PG_PASSWORD:?必须设置（install.sh 自动生成）}   # D148（HH-07）：必填，不再回落弱值
       POSTGRES_DB: hanhai
     volumes: ["/opt/hanhai/pgdata:/var/lib/postgresql/data"]
-    networks: [hanhai]
+    # 全部容器钉死 IP（12-01 练机实测 P0）：compose 先起无依赖的 db/cache（及 engines 档的 eng-*/sd），
+    # 动态分配从 .2 起顺序拿，而 front/app 固定要 .2/.3 → "Address already in use" 起不来，
+    # 重启 dockerd / --force-recreate / 删容器重建均无效；只有全部钉死才能根除。
+    networks:
+      hanhai:
+        ipv4_address: 172.28.0.4
     restart: always
 
   # ---------- 推理引擎组（llama.cpp 全家共用一镜像，compose command 区分角色） ----------
@@ -68,7 +87,9 @@ services:
     image: hanhai-engines:latest
     build: { context: ./docker, dockerfile: Dockerfile.engines }
     volumes: ["/opt/hanhai/weights:/models:ro"]
-    networks: [hanhai]
+    networks:
+      hanhai:
+        ipv4_address: 172.28.0.6
     command: ["llama-server", "-m", "/models/chat-4b/model.gguf", "--port", "8080",
               "-c", "65536", "-np", "2", "-t", "8", "--jinja", "--host", "0.0.0.0"]
     restart: always
@@ -77,7 +98,9 @@ services:
     profiles: ["engines"]
     image: hanhai-engines:latest
     volumes: ["/opt/hanhai/weights:/models:ro"]
-    networks: [hanhai]
+    networks:
+      hanhai:
+        ipv4_address: 172.28.0.7
     command: ["llama-server", "-m", "/models/chat-30b/model.gguf", "--port", "8080",
               "-c", "32768", "-np", "1", "-t", "16", "--jinja", "--host", "0.0.0.0"]
     restart: always
@@ -86,7 +109,9 @@ services:
     profiles: ["engines"]
     image: hanhai-engines:latest
     volumes: ["/opt/hanhai/weights:/models:ro"]
-    networks: [hanhai]
+    networks:
+      hanhai:
+        ipv4_address: 172.28.0.8
     command: ["llama-server", "-m", "/models/embed-0.6b/model.gguf", "--port", "8080",
               "--embedding", "--pooling", "last", "-c", "8192", "-t", "8",
               "--host", "0.0.0.0"]
@@ -96,16 +121,28 @@ services:
     profiles: ["engines"]
     image: hanhai-engines:latest
     volumes: ["/opt/hanhai/weights:/models:ro"]
-    networks: [hanhai]
+    networks:
+      hanhai:
+        ipv4_address: 172.28.0.9
+    # D148：-ub 2048 = 物理批（ubatch）大小。llama-server 默认 512，而重排输入是「查询 + 800 字切片」，超批时
+    # 日志报 "input is too large to process. increase the physical batch size"、/v1/rerank 回 HTTP 500，
+    # 应用侧只静默降级成向量序——检索质量悄悄掉，运维侧看不出。注意必须用 -ub（物理批）：-b 是逻辑批，
+    # 默认已是 2048，对这条报错无效（2026-12-02 在 8084 实测：-b 2048 下 1151 token 文档仍 500）
+    # D149：线程数按目标机核数统筹（这里沿用 16 核档的分配：对话 8 + 质量 16 + 向量 8 + 重排 8）。重排在检索的
+    # 关键路径上，吞吐就是时延——开发机（24 核 48 线程）实测 8 线程约 230 token/秒、16 线程约 400、24 线程约 500；
+    # 核数富余的机器可以把这里调到 16～24。应用侧另有每次重排的工作量预算（retrieval._rerank_plan，约 1600 token）
     command: ["llama-server", "-m", "/models/rerank-bge/model.gguf", "--port", "8080",
-              "--reranking", "-c", "8192", "-t", "8", "--host", "0.0.0.0"]
+              "--reranking", "-c", "8192", "-t", "8", "--host", "0.0.0.0",
+              "-ub", "2048"]
     restart: always
 
   eng-vision:          # VL 视觉理解（F2）：Qwen3-VL-8B 主力（D101；Qwen2.5 已验回退）
     profiles: ["engines"]
     image: hanhai-engines:latest
     volumes: ["/opt/hanhai/weights:/models:ro"]
-    networks: [hanhai]
+    networks:
+      hanhai:
+        ipv4_address: 172.28.0.10
     command: ["llama-server", "-m", "/models/vl-qwen3/model.gguf", "--mmproj",
               "/models/vl-qwen3/mmproj.gguf", "--port", "8080",
               "-c", "16384", "-t", "8", "--jinja", "--host", "0.0.0.0"]
@@ -116,7 +153,9 @@ services:
     image: hanhai-sd:latest
     build: { context: ./docker, dockerfile: Dockerfile.sd }
     volumes: ["/opt/hanhai/weights:/models:ro"]
-    networks: [hanhai]
+    networks:
+      hanhai:
+        ipv4_address: 172.28.0.11
     # sd.cpp server 现行口径（D102 对源码核实）：--listen-ip/--listen-port/--model-dir
     # （无单文件 --model；API=/v1/images/generations，模型名由目录 catalog 解析）
     command: ["sd-server", "--listen-ip", "0.0.0.0", "--listen-port", "1234",
@@ -126,7 +165,9 @@ services:
   cache:               # 纯内存 Redis（P5 预留；不缓存业务内容红线——仅计数/配额）
     image: redis:7-alpine
     command: ["redis-server", "--save", "", "--appendonly", "no", "--maxmemory", "256mb"]
-    networks: [hanhai]
+    networks:
+      hanhai:
+        ipv4_address: 172.28.0.5
     restart: always
 
 networks:

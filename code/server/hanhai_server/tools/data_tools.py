@@ -67,7 +67,7 @@ def _cmp(a, b, op):
 async def query_data(args: dict, ctx) -> dict:
     from sqlalchemy import select
     from ..db import async_session, Document, Chunk
-    from ..routers.kb import _visible_ids
+    from ..retrieval import _visible_ids
     title = str(args.get("doc_title", "")).strip()[:120]
     if not title:
         return {"result": json.dumps({"error": "doc_title 必填"}, ensure_ascii=False)}

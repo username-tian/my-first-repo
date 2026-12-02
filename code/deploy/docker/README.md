@@ -44,9 +44,10 @@ cd hanhai-docker
 echo "HANHAI_JWT_SECRET=$(head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n')" > .env
 chmod 600 .env
 
-# 3) 首次启动前：数据目录给容器内 hanhai 用户（uid 999）写权限，
-#    否则 SQLite 建库报 unable to open database file（实测踩坑）
-mkdir -p data uploads && sudo chown 999:999 data uploads
+# 3) 首次启动前：数据目录给容器内 hanhai 用户写权限，否则 SQLite 建库报 unable to open database file（实测踩坑）。
+#    D148 起镜像内应用用户固定为 uid/gid 10001（此前 useradd -r 分到的系统 uid 多为 999）——
+#    用旧镜像建过的安装升级后要重新 chown 一次，否则新镜像里的用户写不了旧目录
+mkdir -p data uploads && sudo chown 10001:10001 data uploads
 
 docker compose up -d --build
 docker compose ps          # healthy 即成功

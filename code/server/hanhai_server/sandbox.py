@@ -10,18 +10,20 @@ Docker 容器化版本为规划项，见 code/deploy/docker-compose.yml（规划
 """
 import asyncio
 import datetime as dt
+import mimetypes
 import os
 import shutil
 import sys
-import tempfile
 
 from fastapi import APIRouter, Depends, HTTPException, UploadFile
 from fastapi.responses import FileResponse
 from sqlalchemy import select
+from starlette.background import BackgroundTask
 
 from .auth import current_user
 from .audit import write
-from .db import DocJob, FileUpload, async_session
+from . import preview
+from .db import DocJob, FileUpload, Setting, async_session
 from .styles import resolve as _style_params
 
 router = APIRouter(prefix="/api", tags=["sandbox"])
@@ -49,6 +51,26 @@ TTL_SEC = 120  # 任务超时：到点 kill 子进程
 
 # 持引用：防止 asyncio.create_task 的任务被 GC，且便于进程退出前 await
 _bg_tasks: set[asyncio.Task] = set()
+# D150：文档任务号 → 对应的沙箱登记（在跑或排队中）。产物下载接口据此告诉用户「排在第几位」
+_PENDING: dict[int, object] = {}
+
+
+async def _reserve_slot(owner: str, label: str):
+    """建文档任务前先过沙箱准入（D150）：会被拒绝（排队已满 / 这个人提交太多）就不建任务，直接抛 SandboxBusy
+    由调用方回 429；装得下或只是要排队，返回登记（此后 _run_job 等它轮到）。准入与建任务在同一处，
+    排队期间登记已挂在任务号上，下载接口答得出「排第几位」。"""
+    from . import sbox
+    return await sbox.submit("render", owner, label)
+
+
+async def _create_job(sjob, factory) -> int:
+    """建任务行并起后台任务（factory(sjob) 返回任务号）；建档出问题时把名额还给沙箱。返回任务号。"""
+    from . import sbox
+    try:
+        return await factory(sjob)
+    except BaseException:
+        await sbox.finish(sjob, ok=False, reason="任务建档失败")
+        raise
 
 
 def worker_command() -> list[str]:
@@ -67,56 +89,72 @@ def worker_env(workdir: str) -> dict[str, str]:
     同一把尺子；HOME / TEMP 指向临时工作目录内的隐藏子目录，文档库的缓存与临时文件
     不落到服务账号的真实用户目录。"""
     from .codesandbox import sandbox_env
-    return sandbox_env(workdir, sys.executable)
+    env = sandbox_env(workdir, sys.executable)
+    # 2026-11-30（D139 排查发现）：sandbox_env 把 APPDATA 改向临时目录后，worker 看不见用户级
+    # site-packages——本机 openpyxl 装在 %APPDATA%\Python\Python312\site-packages，chatxls 自
+    # 11-26 净化起全部 failed（ModuleNotFoundError）。用本进程环境算出真实用户 site，以 PYTHONPATH
+    # 带进 worker（与本进程同等信任，不是用户代码）。
+    import site as _site
+    _us = _site.getusersitepackages()
+    if os.path.isdir(_us):
+        env["PYTHONPATH"] = _us
+    return env
 
 
 async def _run_job(job_id: int, job_type: str, input_name: str,
-                   owner: str, extra: dict | None = None):
-    """子进程隔离执行：临时工作目录 → 独立 python 进程 → 超时 kill → 产物白名单校验入库。"""
+                   owner: str, extra: dict | None = None, sjob=None):
+    """子进程隔离执行：等排队 / 准入 → 独立工作目录 → 受限的 python 子进程 → 超时杀整棵进程树 → 产物白名单校验入库。
+    D150：执行走统一执行器 sbox（按类限额、每人限领、资源限额、内存峰值记账）；此前直接起子进程，
+    没有并发上限、没有资源限额、超时只杀直接子进程。sjob 是 spawn_* 建任务前 submit() 拿到的登记。"""
+    from . import sbox
     status, artifact_path, err = "done", "", ""
-    workdir = tempfile.mkdtemp(prefix=f"hhjob{job_id}_")
     out_name = ""
     extra = dict(extra or {})
     try:
-        proc = await asyncio.create_subprocess_exec(
-            *worker_command(),
-            cwd=workdir,                       # 独立临时工作目录
-            env=worker_env(workdir),           # 环境净化：不继承服务进程的密钥与连接串
-            stdin=asyncio.subprocess.PIPE,
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.PIPE)
+        if sjob is None:                              # 直接调用（工具链 / 测试）没带登记：自己登记并等
+            sjob = await sbox.reserve("render", owner, f"{JOB_TYPES.get(job_type, job_type)} {input_name[:60]}")
+        _PENDING[job_id] = sjob
+        await sbox.admitted(sjob)                     # 排队到轮到；超时抛 SandboxBusy
+        workdir = sbox.workdir(sjob)
         params = __import__("json").dumps({
             "job_id": job_id, "job_type": job_type, "input_name": input_name,
             "owner": owner,
             "job_names": JOB_TYPES, "extra": extra, "font": _pdf_font()})
         try:
-            out, errb = await asyncio.wait_for(
-                proc.communicate(params.encode()), timeout=TTL_SEC)
-            if proc.returncode != 0:
-                status, err = "failed", errb.decode(errors="replace")[:200]
+            r = await sbox.run_reserved(sjob, worker_command(), workdir,
+                                        env=worker_env(workdir), stdin=params.encode())
+            if r["killed"]:
+                status, err = "failed", f"超时 {TTL_SEC}s 强杀"
+            elif r["exit"] != 0:
+                status, err = "failed", r["stderr"][-200:]
             else:
-                out_name = out.decode(errors="replace").strip().splitlines()[-1]
-        except asyncio.TimeoutError:
-            proc.kill()                        # 真强杀：子进程被 SIGKILL，不留残余
-            await proc.wait()
-            status, err = "failed", f"超时 {TTL_SEC}s 强杀"
+                lines = r["stdout"].strip().splitlines()
+                out_name = lines[-1] if lines else ""
+                if not out_name:
+                    status, err = "failed", "渲染进程没有报告产物"
+            if status == "done" and out_name:
+                # 产物安全校验：必须是无路径的 .docx/.pdf 文件名（防穿越/防非白名单扩展名）
+                if (os.path.basename(out_name) == out_name
+                        and out_name.endswith((".docx", ".pdf", ".pptx", ".xlsx")) and ".." not in out_name):
+                    src = os.path.join(workdir, out_name)
+                    if os.path.isfile(src):
+                        dst = os.path.join(UPLOADS, out_name)
+                        shutil.move(src, dst)      # 先把产物搬出工作目录，再清目录
+                        artifact_path = dst
+                    else:
+                        status, err = "failed", "产物文件缺失"
+                else:
+                    status, err = "failed", f"产物文件名非法：{out_name[:60]}"
+        finally:
+            await sbox.discard_workdir(workdir)          # 清理工作目录：无论成败（强杀后的句柄释放要等一拍）
+    except sbox.SandboxBusy as e:
+        status, err = "failed", str(e)[:200]
     except Exception as e:                     # 全异常兜底：任何失败都落库，不永挂 running
         status, err = "failed", str(e)[:200]
-
-    if status == "done" and out_name:
-        # 产物安全校验：必须是无路径的 .docx/.pdf 文件名（防穿越/防非白名单扩展名）
-        if (os.path.basename(out_name) == out_name
-                and out_name.endswith((".docx", ".pdf", ".pptx", ".xlsx")) and ".." not in out_name):
-            src = os.path.join(workdir, out_name)
-            if os.path.isfile(src):
-                dst = os.path.join(UPLOADS, out_name)
-                shutil.move(src, dst)
-                artifact_path = dst
-            else:
-                status, err = "failed", "产物文件缺失"
-        else:
-            status, err = "failed", f"产物文件名非法：{out_name[:60]}"
-    shutil.rmtree(workdir, ignore_errors=True)  # 清理临时目录
+    finally:
+        _PENDING.pop(job_id, None)
+    if sjob is not None and sjob.status == "running":    # 拿到名额之后、run_reserved 之前出的错（建目录 / 序列化）：
+        await sbox.finish(sjob, ok=False, reason=err[:120] or "任务失败")   # 名额不能漏，否则少一个并发位直到重启
 
     async with async_session() as s:
         j = await s.get(DocJob, job_id)
@@ -133,75 +171,125 @@ async def _run_job(job_id: int, job_type: str, input_name: str,
         await s.commit()
 
 
+WM_MODES = {"always": "始终附加", "optional": "允许用户选择", "off": "全部不附加"}
+
+
+async def doc_wm_mode() -> str:
+    """文档水印策略（D139）：Setting doc_wm ∈ always（默认，涉密基线）/ optional / off，
+    sys 在系统设置切换。读不到或非法值一律按 always。"""
+    async with async_session() as s:
+        row = await s.get(Setting, "doc_wm")
+    v = (row.value if row else "") or "always"
+    return v if v in WM_MODES else "always"
+
+
+def resolve_wm(mode: str, req: bool | None) -> bool:
+    """策略 + 请求值 → 是否附加操作人水印。always / off 不看请求值；
+    optional 看请求值（未传＝带）。"""
+    if mode == "off":
+        return False
+    if mode == "always":
+        return True
+    return True if req is None else bool(req)
+
+
 async def spawn_chatdoc(owner: str, title: str, content: str,
                         fmt: str = "docx", toc: bool = False,
-                        style: str = "") -> dict:
+                        style: str = "", wm: bool = True) -> dict:
     """对话回答 → 沙箱 chatdoc 任务（chat.py 调用）。失败向上抛，由调用方决定是否提示。
     toc=True（D71 标书制作）：文头后插目录域再进正文。
-    style（D97 F-A 样式包）：注册表 id，空=默认公文版式。"""
+    style（D97 F-A 样式包）：注册表 id，空=默认公文版式。
+    wm（D139）：是否附加操作人水印，由调用方按策略解析（resolve_wm）。"""
+    from . import sbox
     _sty = _style_params(style)
-    async with async_session() as s:
-        j = DocJob(job_type="chatdoc", input_name=title, owner=owner,
-                   status="running", created_at=dt.datetime.now().strftime("%H:%M"))
-        s.add(j)
-        await write(s, owner, "chat_doc",
-                    f"{title}（生成新文档·{fmt.upper()}"
-                    + (f"·{style}" if style else "") + "）")
-        await s.commit()
-        t = asyncio.create_task(_run_job(j.id, "chatdoc", title, owner,
-                                         extra={"content": content, "fmt": fmt,
-                                                "toc": toc, "style": _sty}))
-        _bg_tasks.add(t)               # 持引用防 GC
-        t.add_done_callback(_bg_tasks.discard)
-        return {"id": j.id, "name": title, "ext": fmt}
+    sjob = await _reserve_slot(owner, f"{JOB_TYPES['chatdoc']} {title[:60]}")     # D150：会被拒绝就不建任务
+    _q = sbox.position(sjob)
+
+    async def _create(sj):
+        async with async_session() as s:
+            j = DocJob(job_type="chatdoc", input_name=title, owner=owner,
+                       status="running", created_at=dt.datetime.now().strftime("%H:%M"))
+            s.add(j)
+            await write(s, owner, "chat_doc",
+                        f"{title}（生成新文档·{fmt.upper()}"
+                        + (f"·{style}" if style else "")
+                        + ("" if wm else "·无水印") + "）")
+            await s.commit()
+            _PENDING[j.id] = sj
+            t = asyncio.create_task(_run_job(j.id, "chatdoc", title, owner,
+                                             extra={"content": content, "fmt": fmt,
+                                                    "toc": toc, "style": _sty, "wm": wm}, sjob=sj))
+            _bg_tasks.add(t)               # 持引用防 GC
+            t.add_done_callback(_bg_tasks.discard)
+            return j.id
+    return {"id": await _create_job(sjob, _create), "name": title, "ext": fmt, "queue_pos": _q}
 
 
 async def spawn_chatppt(owner: str, title: str, content: str,
-                        style: str = "", charts: list | None = None) -> dict:
+                        style: str = "", charts: list | None = None,
+                        wm: bool = True) -> dict:
     """对话回答 → 沙箱 chatppt 任务（D81 PPT 制作，chat.py 调用）。
     与 spawn_chatdoc 同范式；失败向上抛，由调用方决定是否提示。
     style（D97 F-A 样式包）：注册表 id，空=默认版式。
-    charts（F-A⑤）：原生图表规格列表 [{type,title,categories,series}]。"""
+    charts（F-A⑤）：原生图表规格列表 [{type,title,categories,series}]。
+    wm（D139）：是否附加操作人水印。"""
+    from . import sbox
     _sty = _style_params(style)
-    async with async_session() as s:
-        j = DocJob(job_type="chatppt", input_name=title, owner=owner,
-                   status="running", created_at=dt.datetime.now().strftime("%H:%M"))
-        s.add(j)
-        await write(s, owner, "chat_ppt",
-                    f"{title}（生成新 PPT" + (f"·{style}" if style else "") + "）")
-        await s.commit()
-        t = asyncio.create_task(_run_job(j.id, "chatppt", title, owner,
-                                         extra={"content": content[:200_000],
-                                                "style": _sty,
-                                                "charts": charts or []}))
-        _bg_tasks.add(t)               # 持引用防 GC（D75）
-        t.add_done_callback(_bg_tasks.discard)
-        return {"id": j.id, "name": title, "ext": "pptx"}
+    sjob = await _reserve_slot(owner, f"{JOB_TYPES['chatppt']} {title[:60]}")      # D150
+    _q = sbox.position(sjob)
+
+    async def _create(sj):
+        async with async_session() as s:
+            j = DocJob(job_type="chatppt", input_name=title, owner=owner,
+                       status="running", created_at=dt.datetime.now().strftime("%H:%M"))
+            s.add(j)
+            await write(s, owner, "chat_ppt",
+                        f"{title}（生成新 PPT" + (f"·{style}" if style else "")
+                        + ("" if wm else "·无水印") + "）")
+            await s.commit()
+            _PENDING[j.id] = sj
+            t = asyncio.create_task(_run_job(j.id, "chatppt", title, owner,
+                                             extra={"content": content[:200_000],
+                                                    "style": _sty, "wm": wm,
+                                                    "charts": charts or []}, sjob=sj))
+            _bg_tasks.add(t)               # 持引用防 GC（D75）
+            t.add_done_callback(_bg_tasks.discard)
+            return j.id
+    return {"id": await _create_job(sjob, _create), "name": title, "ext": "pptx", "queue_pos": _q}
 
 
 async def spawn_chatxls(owner: str, title: str, content: str,
-                        style: str = "") -> dict:
+                        style: str = "", wm: bool = True) -> dict:
     """对话回答 → 沙箱 chatxls 任务（D86 Excel 直出，chat.py 调用）。
     与 spawn_chatppt 同范式；失败向上抛，由调用方决定是否提示。
-    style（D97 F-A 样式包）：注册表 id，空=默认版式。"""
+    style（D97 F-A 样式包）：注册表 id，空=默认版式。
+    wm（D139）：是否附加操作人水印。"""
+    from . import sbox
     _sty = _style_params(style)
-    async with async_session() as s:
-        j = DocJob(job_type="chatxls", input_name=title, owner=owner,
-                   status="running", created_at=dt.datetime.now().strftime("%H:%M"))
-        s.add(j)
-        await write(s, owner, "chat_xls",
-                    f"{title}（生成新表格" + (f"·{style}" if style else "") + "）")
-        await s.commit()
-        t = asyncio.create_task(_run_job(j.id, "chatxls", title, owner,
-                                         extra={"content": content[:200_000],
-                                                "style": _sty}))
-        _bg_tasks.add(t)               # 持引用防 GC（D75）
-        t.add_done_callback(_bg_tasks.discard)
-        return {"id": j.id, "name": title, "ext": "xlsx"}
+    sjob = await _reserve_slot(owner, f"{JOB_TYPES['chatxls']} {title[:60]}")      # D150
+    _q = sbox.position(sjob)
+
+    async def _create(sj):
+        async with async_session() as s:
+            j = DocJob(job_type="chatxls", input_name=title, owner=owner,
+                       status="running", created_at=dt.datetime.now().strftime("%H:%M"))
+            s.add(j)
+            await write(s, owner, "chat_xls",
+                        f"{title}（生成新表格" + (f"·{style}" if style else "")
+                        + ("" if wm else "·无水印") + "）")
+            await s.commit()
+            _PENDING[j.id] = sj
+            t = asyncio.create_task(_run_job(j.id, "chatxls", title, owner,
+                                             extra={"content": content[:200_000],
+                                                    "style": _sty, "wm": wm}, sjob=sj))
+            _bg_tasks.add(t)               # 持引用防 GC（D75）
+            t.add_done_callback(_bg_tasks.discard)
+            return j.id
+    return {"id": await _create_job(sjob, _create), "name": title, "ext": "xlsx", "queue_pos": _q}
 
 
 async def recover_zombie_jobs() -> int:
-    """启动时把 running 状态的僵尸任务（进程重启遗留）重置为 failed。"""
+    """启动时把 running 状态的僵尸任务（进程重启遗留）重置为 failed；沙箱登记行与工作目录一并处理（D150）。"""
     async with async_session() as s:
         rows = (await s.execute(
             select(DocJob).where(DocJob.status == "running"))).scalars().all()
@@ -209,7 +297,9 @@ async def recover_zombie_jobs() -> int:
             j.status = "failed"
             j.artifact = ""
         await s.commit()
-        return len(rows)
+    from . import sbox
+    await sbox.recover()
+    return len(rows)
 
 
 # 手动文档任务入口（POST/GET /jobs）已随「文档任务」页下线；
@@ -222,7 +312,14 @@ async def download(job_id: int, u=Depends(current_user)):
         j = await s.get(DocJob, job_id)
         # 沙箱任务是异步渲染的：刚创建的产物还没落盘，409 让前端稍候重试（而非误报“不存在”）
         if j and j.status == "running":
-            raise HTTPException(409, "产物仍在生成中，请稍候再试")
+            # D150：排队中的如实说排第几位，并给建议重试间隔（前端按 Retry-After 重试）
+            from . import sbox
+            sj = _PENDING.get(job_id)
+            pos = sbox.position(sj) if sj is not None else 0
+            if pos:
+                raise HTTPException(409, f"产物在沙箱排队中（前面还有 {pos - 1} 个任务），请稍候再试",
+                                    headers={"Retry-After": str(max(5, pos * 10))})
+            raise HTTPException(409, "产物仍在生成中，请稍候再试", headers={"Retry-After": "3"})
         if not j or not j.artifact:
             raise HTTPException(404, "产物不存在或生成失败")
         if j.owner != u.username:
@@ -243,6 +340,83 @@ async def download(job_id: int, u=Depends(current_user)):
         return FileResponse(j.artifact, filename=os.path.basename(j.artifact), media_type=_mt)
 
 
+# ---------- 预览（D141 ①项：Word / PPT / Excel / 老格式点开即看，统一转 PDF 内联）----------
+def _preview_media(kind: str, name: str) -> str:
+    if kind == "img":
+        return mimetypes.guess_type(name)[0] or "application/octet-stream"
+    return {"pdf": "application/pdf", "text": "text/plain; charset=utf-8"}.get(kind, "application/pdf")
+
+
+async def _preview_response(src: str, name: str, owner: str = "") -> FileResponse:
+    """转成可内联查看的文件并以内联方式返回；看不了的类型 415，转换被沙箱拒绝 / 排队超时 429（D147 / D150）。
+    转换在统一执行器 sbox 的 convert 类里排队执行（async 纪律：子进程不占事件循环）。
+    响应头 X-Preview-Kind（pdf/img/text）与 X-Preview-Mode（native/soffice/text）供前端决定渲染方式
+    与是否标注「文本概览」。owner 是请求者账号（沙箱按人限领）。"""
+    try:
+        path, kind, mode = await preview.abuild(src, name, _pdf_font(), owner=owner)
+    except preview.PreviewBusy:
+        raise HTTPException(429, "预览转换排队中，请稍后再试",
+                            headers={"Retry-After": "20"}) from None
+    if not kind:
+        raise HTTPException(415, "该格式不支持预览，请下载后查看")
+    # 装了转换组件却没转成的那一次：文本概览写在临时文件里（tmp- 前缀），发完即删、不落缓存
+    _bg = BackgroundTask(os.remove, path) if os.path.basename(path).startswith("tmp-") else None
+    return FileResponse(path, media_type=_preview_media(kind, name), background=_bg,
+                        headers={"Content-Disposition": "inline", "X-Preview-Kind": kind, "X-Preview-Mode": mode})
+
+
+async def _own_file(s, file_id: int, u, inspect: bool) -> FileUpload:
+    """取本人上传的附件；保密员走监督查看（登记审计）。"""
+    row = await s.get(FileUpload, file_id)
+    if not row or not row.path or not os.path.isfile(row.path):
+        raise HTTPException(404, "文件不存在（可能已被清理）")
+    if row.owner != u.username:
+        if u.role != "sec":
+            raise HTTPException(403, "仅上传者可访问")
+        await write(s, u.username, "sec_artifact_inspect",
+                    f"file{file_id} {row.filename}（监督{'预览' if inspect else '下载'}，owner={row.owner}）")
+    return row
+
+
+@router.get("/files/{file_id}")
+async def download_file(file_id: int, u=Depends(current_user)):
+    """取回自己上传的附件原件（此前只有上传接口，附件传上去就拿不回来）。"""
+    async with async_session() as s:
+        row = await _own_file(s, file_id, u, inspect=False)
+        if row.owner == u.username:
+            await write(s, u.username, "export", f"file{file_id} {row.filename}（附件原件）")
+        await s.commit()
+        return FileResponse(row.path, filename=row.filename,
+                            media_type=mimetypes.guess_type(row.filename)[0] or "application/octet-stream")
+
+
+@router.get("/files/{file_id}/preview")
+async def preview_file(file_id: int, u=Depends(current_user)):
+    async with async_session() as s:
+        row = await _own_file(s, file_id, u, inspect=True)
+        await s.commit()
+        return await _preview_response(row.path, row.filename, u.username)
+
+
+@router.get("/jobs/{job_id}/preview")
+async def preview_artifact(job_id: int, u=Depends(current_user)):
+    """产物预览：PDF 原样给，图片/文本直接给，docx/pptx/xlsx 等转 PDF（见 preview.py）。"""
+    async with async_session() as s:
+        j = await s.get(DocJob, job_id)
+        if j and j.status == "running":
+            raise HTTPException(409, "产物仍在生成中，请稍候再试", headers={"Retry-After": "3"})
+        if not j or not j.artifact or not os.path.isfile(j.artifact):
+            raise HTTPException(404, "产物不存在或生成失败")
+        if j.owner != u.username:
+            if u.role != "sec":
+                raise HTTPException(403, "仅任务所有者可查看")
+            await write(s, u.username, "sec_artifact_inspect",
+                        f"job{job_id} {j.artifact}（监督预览，owner={j.owner}）")
+            await s.commit()
+        name = os.path.basename(j.artifact)
+        return await _preview_response(j.artifact, name, u.username)
+
+
 # ---------- 对话附件（沙箱改文件的输入原件）----------
 @router.post("/files")
 async def upload_file(file: UploadFile, u=Depends(current_user), warm: int = 0):
@@ -257,7 +431,7 @@ async def upload_file(file: UploadFile, u=Depends(current_user), warm: int = 0):
     # 视觉理解，回落 rapidocr）。读不了内容的类型在入库前就说明白怎么办
     if not name or not name.lower().endswith(ATTACH_EXTS):
         raise HTTPException(400, unsupported_reason(name))
-    data = await file.read()
+    data = await file.read(10 * 1024 * 1024 + 1)     # D147 / HH-08：带上限读，超限的只多读 1 字节（此前先整个读进内存再判）
     if len(data) > 10 * 1024 * 1024:
         raise HTTPException(400, "附件超过 10MB 上限")
     safe = _re.sub(r"[^\w.\-]", "_", name)[:120]

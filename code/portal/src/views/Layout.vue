@@ -22,20 +22,20 @@
                        to="/assistant?tab=skill" :title="collapsed ? '技能' : ''">
             <el-icon><Grid /></el-icon><span v-if="!collapsed">技能</span>
           </router-link>
-          <router-link v-if="has('sched')" class="nitem" to="/sched" :title="collapsed ? '自动化' : ''">
+          <router-link v-if="has('sched')" class="nitem" :class="{ on: route.name === 'sched' }" to="/sched" :title="collapsed ? '自动化' : ''">
             <el-icon><component :is="ICONS.sched" /></el-icon><span v-if="!collapsed">自动化</span>
           </router-link>
-          <router-link v-if="has('kb')" class="nitem" to="/kb" :title="collapsed ? '知识库' : ''">
+          <router-link v-if="has('kb')" class="nitem" :class="{ on: route.name === 'kb' }" to="/kb" :title="collapsed ? '知识库' : ''">
             <el-icon><component :is="ICONS.kb" /></el-icon><span v-if="!collapsed">知识库</span>
           </router-link>
           <el-popover v-if="moreGroups.length" v-model:visible="moreOpen" placement="right-start" :width="276" trigger="click"
                       popper-class="hh-navpop" :show-arrow="false" :offset="6">
             <template #reference>
-              <button class="nitem" :class="{ on: moreActive }" type="button" :title="collapsed ? '更多' : ''">
+              <button class="nitem" :class="{ on: moreActive }" type="button" :title="collapsed ? '更多' : ''" @keydown.esc="moreOpen = false">
                 <el-icon><Menu /></el-icon><span v-if="!collapsed">更多</span><el-icon v-if="!collapsed" class="car" :size="12"><ArrowRight /></el-icon>
               </button>
             </template>
-            <div>
+            <div @keydown.esc="moreOpen = false">
               <template v-for="g in moreGroups" :key="g.name">
                 <div class="np-h">{{ g.name }}</div>
                 <router-link v-for="it in g.items" :key="it.key" class="np-i" :class="{ on: route.name === it.key }" :to="it.path"
@@ -69,12 +69,12 @@
         <div v-if="searchOn" class="srch">
           <el-input ref="srchEl" v-model="kw" placeholder="搜索标题或对话内容" clearable size="small" />
         </div>
-        <div class="list">
-          <div v-for="c in shown" :key="c.id" class="trow" :class="{ on: c.id === store.convId }" role="button" tabindex="0"
-               :title="c.title || '未命名任务'" @click="openConv(c.id)" @keyup.enter="openConv(c.id)">
+        <div class="list" ref="listEl">
+          <div v-for="(c, i) in shown" :key="c.id" class="trow" :class="{ on: c.id === store.convId }" role="button" :tabindex="i === stopIdx ? 0 : -1"
+               :title="c.title || '未命名任务'" @click="openConv(c.id)" @keydown="rowKey($event, c, i)">
             <span class="tt">{{ c.title || '未命名任务' }}</span>
             <time>{{ c.created_at }}</time>
-            <button class="ren" title="重命名" @click.stop="renameConv(c)"><el-icon :size="12"><EditPen /></el-icon></button>
+            <button class="ren" tabindex="-1" title="重命名（也可选中该行后按 F2）" @click.stop="renameConv(c)"><el-icon :size="12"><EditPen /></el-icon></button>
           </div>
           <div v-if="!shown.length" class="hh-empty hh-empty--bare">{{ kw ? (searching ? '搜索中…' : '没有匹配的任务') : '还没有任务' }}</div>
         </div>
@@ -82,13 +82,13 @@
 
       <!-- 底部：通知 + 账户菜单（改密 / 外观 / 帮助与反馈 / 退出） -->
       <div v-if="!collapsed" class="foot">
-        <el-popover placement="top-end" :width="320" trigger="click" @show="loadNotif">
+        <el-popover v-model:visible="notifOpen" placement="top-end" :width="320" trigger="click" @show="loadNotif">
           <template #reference>
-            <button class="nbtn" type="button" aria-label="站内通知" title="通知">
+            <button class="nbtn" type="button" aria-label="站内通知" title="通知" @keydown.esc="notifOpen = false">
               <el-badge :value="unread" :max="99" :hidden="!unread"><el-icon :size="16"><Bell /></el-icon></el-badge>
             </button>
           </template>
-          <div class="npop">
+          <div class="npop" @keydown.esc="notifOpen = false">
             <div class="nhead">
               <span>通知</span>
               <el-button v-if="unread" link size="small" @click="readAll">全部已读</el-button>
@@ -102,12 +102,12 @@
         </el-popover>
         <el-popover v-model:visible="meOpen" placement="top-start" :width="216" trigger="click" popper-class="hh-navpop" :show-arrow="false">
           <template #reference>
-            <button class="ucard" type="button" title="账户菜单">
+            <button class="ucard" type="button" title="账户菜单" @keydown.esc="meOpen = false">
               <span class="av">{{ user?.display_name?.[0] }}</span>
               <span class="uinfo"><b>{{ user?.display_name }}</b><small>{{ user?.role_label }}</small></span>
             </button>
           </template>
-          <div @click="meOpen = false">
+          <div @click="meOpen = false" @keydown.esc="meOpen = false">
             <button class="np-i" type="button" @click="pwdDlg = true"><el-icon><Key /></el-icon>修改密码</button>
             <router-link class="np-i" to="/appearance"><el-icon><Brush /></el-icon>皮肤与外观</router-link>
             <router-link class="np-i" to="/help"><el-icon><HelpFilled /></el-icon>帮助与反馈</router-link>
@@ -231,7 +231,7 @@ const moreGroups = computed(() => {
   return out
 })
 const moreActive = computed(() => moreGroups.value.some(g => g.items.some(it => it.key === route.name)))
-const moreOpen = ref(false), meOpen = ref(false)
+const moreOpen = ref(false), meOpen = ref(false), notifOpen = ref(false)
 
 /** 管理岗分组导航（无对话菜单的账号） */
 const GROUPS = {
@@ -271,6 +271,29 @@ function newTask() {
 }
 function openConv(id) { router.push({ path: '/chat', query: { conv: id } }) }
 const renameConv = c => store.renameConv(c)
+
+/** 任务列表键盘漫游（roving tabindex）：整个列表只占一个 Tab 停靠点，↑↓ 在行间移动、Enter/空格打开、
+ *  F2 重命名（铅笔 tabindex=-1，不再参与 Tab——此前 77 行 + 78 支铅笔要按 177 次 Tab 才能到输入框） */
+const listEl = ref()
+const stopId = ref(null)
+const stopIdx = computed(() => {
+  const i = shown.value.findIndex(c => c.id === (stopId.value ?? store.convId))
+  return i < 0 ? 0 : i
+})
+function rowKey(e, c, i) {
+  if (e.target !== e.currentTarget) return   // 焦点在行内铅笔上：交给按钮自己处理
+  const n = shown.value.length
+  if (['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(e.key)) {
+    e.preventDefault()
+    const j = e.key === 'Home' ? 0 : e.key === 'End' ? n - 1 : (i + (e.key === 'ArrowDown' ? 1 : n - 1)) % n
+    stopId.value = shown.value[j].id
+    nextTick(() => listEl.value?.querySelectorAll('.trow')[j]?.focus())
+  } else if (e.key === 'Enter' || e.key === ' ') {
+    e.preventDefault(); openConv(c.id)
+  } else if (e.key === 'F2') {
+    e.preventDefault(); renameConv(c)
+  }
+}
 
 // ---------- 任务列表（搜索 = 服务端标题+正文内容检索，300ms 防抖）----------
 const kw = ref(''), searchOn = ref(false), hits = ref([]), searching = ref(false)
@@ -371,7 +394,7 @@ async function readOne(n) {
 /* 导航 */
 nav { flex: 1; min-height: 0; overflow-y: auto; }
 nav.bench { flex: none; max-height: 48%; overflow-y: auto; }
-.nitem { display: flex; align-items: center; gap: 10px; height: 38px; margin-bottom: 3px; padding: 0 10px; border: 1px solid transparent;
+.nitem { display: flex; align-items: center; gap: 10px; height: 38px; margin-bottom: 3px; padding: 0 10px; border: 1px solid transparent; background: transparent;
   border-radius: 10px; color: var(--hh-text); font-size: 13.5px; font-weight: 500; text-decoration: none; }
 .nitem:hover { background: var(--hh-hover); color: var(--hh-ink); }
 .nitem.on { background: var(--hh-primary-tint); color: var(--hh-primary); }
@@ -414,15 +437,18 @@ nav.bench { flex: none; max-height: 48%; overflow-y: auto; }
 .trow .ren { position: absolute; right: 6px; display: flex; align-items: center; justify-content: center; width: 24px; height: 24px;
   border: 0; border-radius: 6px; background: var(--hh-hover); color: var(--hh-text3); cursor: pointer; opacity: 0;
   transition: opacity var(--hh-t) var(--hh-ease); }
-.trow:hover .ren, .trow.on .ren { opacity: 1; }
+.trow:hover .ren, .trow.on .ren, .trow:focus-within .ren { opacity: 1; }
 .trow .ren:hover { color: var(--hh-primary); }
 .tasks .hh-empty { padding: 14px 0; }
 
 /* 底部：通知 + 账户 */
 .foot { flex: none; display: flex; align-items: center; gap: 6px; margin-top: 8px; padding-top: 10px; border-top: 1px solid var(--hh-border); }
-.nbtn { flex: none; width: 36px; height: 36px; border: 1px solid var(--hh-border); border-radius: 10px; background: var(--hh-surface);
+.nbtn { flex: none; position: relative; width: 36px; height: 36px; border: 1px solid var(--hh-border); border-radius: 10px; background: var(--hh-surface);
   color: var(--hh-text2); cursor: pointer; display: flex; align-items: center; justify-content: center; }
 .nbtn:hover { background: var(--hh-hover); color: var(--hh-ink); }
+/* 未读角标锚定到 36px 按钮而非 16px 图标，并缩小尺寸，避免盖住铃铛、压到右侧头像 */
+.nbtn :deep(.el-badge) { position: static; }
+.nbtn :deep(.el-badge__content.is-fixed) { top: -8px; right: -4px; transform: none; height: 16px; line-height: 16px; padding: 0 5px; font-size: 10.5px; }
 .ucard { flex: 1; min-width: 0; display: flex; align-items: center; gap: 9px; height: 40px; padding: 0 8px 0 4px; border: 0; border-radius: 10px;
   background: none; cursor: pointer; text-align: left; }
 .ucard:hover { background: var(--hh-hover); }

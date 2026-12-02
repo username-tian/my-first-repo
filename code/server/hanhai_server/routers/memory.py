@@ -118,7 +118,8 @@ async def distill_conv(username: str, conv_id: int):
         if not chain:
             return
         out = await complete([{"role": "user", "content": prompt}], chain,
-                             temperature=0.1, think=False, max_tokens=600)
+                             temperature=0.1, think=False, max_tokens=600,
+                             utility=True)   # D145：记忆提炼是无前缀小调用，走工具槽不碰会话槽
         txt = out.strip()
         if txt.startswith("```"):
             txt = txt.strip("`").removeprefix("json").strip()

@@ -420,19 +420,74 @@ def extract_text(path: str, name: str) -> str:
     return extract_text_detail(path, name)[0]
 
 
-def split_chunks(content: str, chunk_size: int = 500) -> list[str]:
-    """按空行段落聚合切块（与批量入库同一算法，重解析时复用）。"""
+KB_CHUNK_SIZE = 700        # 知识库入库默认分块字符数（D152 起；此前 500）
+KB_CHUNK_OVERLAP = 50       # 相邻块重叠字数（D152）
+
+
+def split_chunks(content: str, chunk_size: int = 500, overlap: int = 0) -> list[str]:
+    """按空行段落聚合切块（与批量入库同一算法，重解析时复用）。
+
+    D152：① 超过 chunk_size 的长段落先按句子边界（。；！？换行）切成不超过 chunk_size 的段片再聚合——此前长段落
+    整段成一块，几千字的条款一篇就是一片，检索送进模型的也是整段；② overlap>0 时相邻块带重叠：新块开头重复上一块
+    结尾约 overlap 字（在句界处取），落在两块交界上的句子在任一块里都读得全。知识库入库默认 700 / 50；
+    研究 / 标书 / 智能体自己切块时 overlap=0，行为不变。"""
+    chunk_size = max(50, int(chunk_size or 500))
+    overlap = max(0, min(int(overlap or 0), chunk_size // 3))
     paras = [p.strip() for p in re.split(r"\n\s*\n", content) if p.strip()]
-    buf, chunks = "", []
+    pieces: list[str] = []
     for p in paras:
-        if len(buf) + len(p) + 1 > chunk_size and buf:
-            chunks.append(buf)
-            buf = p
+        if len(p) <= chunk_size:
+            pieces.append(p)
         else:
-            buf = f"{buf}\n{p}".strip()
+            pieces.extend(_split_long_paragraph(p, chunk_size))
+    chunks, buf = [], ""
+    for pc in pieces:
+        if buf and len(buf) + len(pc) + 1 > chunk_size:
+            chunks.append(buf)
+            tail = _tail_at_sentence(buf, overlap)
+            buf = f"{tail}\n{pc}".strip() if tail else pc
+        else:
+            buf = f"{buf}\n{pc}".strip()
     if buf:
         chunks.append(buf)
     return chunks
+
+
+_SENT_END = "。；！？!?;\n"
+
+
+def _split_long_paragraph(p: str, size: int) -> list[str]:
+    """长段落按句子边界切成不超过 size 的段片；单个句子仍超长的按 size 硬切（无标点的条文 / 表格行）。"""
+    sents = [x for x in re.split(r"(?<=[。；！？!?;\n])", p) if x]
+    out, buf = [], ""
+    for s_ in sents:
+        if len(s_) > size:
+            if buf:
+                out.append(buf)
+                buf = ""
+            out += [s_[i:i + size] for i in range(0, len(s_), size)]
+        elif buf and len(buf) + len(s_) > size:
+            out.append(buf)
+            buf = s_
+        else:
+            buf += s_
+    if buf:
+        out.append(buf)
+    return out
+
+
+def _tail_at_sentence(buf: str, overlap: int) -> str:
+    """上一块结尾约 overlap 字，作为下一块开头的重叠：优先取结尾的整句（合计 overlap/2 ～ 1.5 倍），
+    没有合适的句界就硬取最后 overlap 字。"""
+    if overlap <= 0 or len(buf) <= overlap:
+        return ""
+    window = buf[max(0, len(buf) - 2 * overlap):]
+    best = -1
+    for i, c in enumerate(window):
+        if c in "。；！？!?;" and overlap // 2 <= len(window) - (i + 1) <= overlap * 1.5:
+            best = i + 1                      # 取最靠后的句界：重叠尽量短
+    tail = window[best:] if best >= 0 else buf[len(buf) - overlap:]
+    return tail.strip()
 
 
 def json_loose(s: str):
