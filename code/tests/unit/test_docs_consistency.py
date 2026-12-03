@@ -197,6 +197,18 @@ def _module_rows():
     return out
 
 
+def _exists_exact(path) -> bool:
+    """文件或目录存在，且**最后一级的名字大小写与磁盘上一致**。交付环境是 Linux：文档里把文件名大小写写错
+    （如 Usersec.vue）在 Windows 上 exists() 照样为真，以前只有 CI 才红。上级目录按真实路径解析，所以
+    `views/X.vue`、`docgen/`、`../server/run_server.py` 这几种写法都认。"""
+    path = pathlib.Path(path)
+    try:
+        parent = path.parent.resolve(strict=True)
+    except (OSError, RuntimeError):
+        return False
+    return path.name in {p.name for p in parent.iterdir()}
+
+
 def test_files_named_in_module_map_exist():
     problems = []
     rows = _module_rows()
@@ -204,11 +216,15 @@ def test_files_named_in_module_map_exist():
     for section, n, tokens in rows:
         base = ROOT / _SECTIONS[section]
         for tok in tokens:
-            if (base / tok).exists():
+            target = base / tok
+            if _exists_exact(target):
                 continue
-            if section == "前端" and "/" not in tok and (base / "views" / tok).exists():
+            if section == "前端" and "/" not in tok and _exists_exact(base / "views" / tok):
                 continue                                  # 「`views/Kb.vue` `Assistant.vue`」这种省略目录的写法
-            problems.append(f"docs/模块说明.md:{n}（{section}表）点名了 {tok}，但 {_SECTIONS[section]} 下不存在")
+            wrong_case = sorted(p.name for p in target.parent.iterdir()
+                                if p.name.lower() == target.name.lower())[:1] if target.parent.is_dir() else []
+            hint = f"（大小写不一致？实际是 {wrong_case[0]}）" if wrong_case else ""
+            problems.append(f"docs/模块说明.md:{n}（{section}表）点名了 {tok}，但 {_SECTIONS[section]} 下不存在{hint}")
     assert not problems, "模块地图里的文件名与仓库不符（模块改名 / 删除后要同步 docs/模块说明.md）：\n  " + "\n  ".join(problems)
 
 

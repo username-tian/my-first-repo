@@ -180,14 +180,20 @@ def test_outline_via_worker(tmp_path):
 
 
 def test_run_script_gated_and_runs_when_allowed(tmp_path, monkeypatch):
+    """受限模式（Windows 开发机、没装 bubblewrap 的 Linux）：不开 HANHAI_FILE_SCRIPT_DEV 就拒绝；
+    完整隔离（Linux + bubblewrap）：默认就开放，不靠开发开关——CI 与交付机走的是这一支。
+    先显式探一次隔离等级：不探的话结果取决于之前有没有别的用例探过（Linux 上单跑与全跑结论不同）。"""
+    from hanhai_server import codesandbox
+    run_async(codesandbox.status(force=True))
     src = tmp_path / "a.docx"
     _make_docx(src)
     row = NS(id=0, filename="a.docx", path=str(src))
     code = "from docx import Document\nd = Document(INPUT)\n"
-    with pytest.raises(fileops.FileOpsError) as e:
-        run_async(fileops.run_script(row, OWNER, code))
-    assert "未开放" in str(e.value)
-    monkeypatch.setenv("HANHAI_FILE_SCRIPT_DEV", "1")
+    if not fileops.script_allowed():
+        with pytest.raises(fileops.FileOpsError) as e:
+            run_async(fileops.run_script(row, OWNER, code))
+        assert "未开放" in str(e.value)
+        monkeypatch.setenv("HANHAI_FILE_SCRIPT_DEV", "1")            # 受限模式下只有开发机显式开关才放开
     code += ("for p in d.paragraphs:\n    for r in p.runs:\n        r.text = r.text.replace('瀚海', 'HANHAI')\n"
              "d.save(OUTPUT)\nprint('done')\n")
     r = run_async(fileops.run_script(row, OWNER, code, title="脚本"))

@@ -45,7 +45,7 @@
 - **文档纠偏 + 一致性护栏**：README 口令哈希迭代数 12 万次 → 60 万次（代码 D130 起是 `security._ITER`），business-logic 同步；已下线的能力授权面板、AI 修订建议移出 README；决策条数、`views/` 页数、`/api/admin/status`（现为 `/api/sys/status`）等过期说法改正；docs/模块说明.md 补登 10 个后端模块与 8086 视觉引擎。新增单测 `test_docs_consistency.py` 14 项（版本三处对齐 / 迭代数 / 样式包 / 接口路径 / 模块地图），另有 `test_kb_visibility.py` 11 项、`test_permission_matrix.py` 287 项（六角色 × 47 接口 + 5 个场景）
 
 ### 修复
-- **CI**：ruff 步骤红是两个测试文件的 14 个告警（`test_agent_kb_binding.py` 重复导入 ×13、`test_docgen_pipeline.py` 未用变量 ×1）；`test_sbox` 峰值内存断言在 Linux 上改为只要求有记录（沙箱内读不到峰值，记 0）
+- **CI**：ruff 步骤红是两个测试文件的 14 个告警（`test_agent_kb_binding.py` 重复导入 ×13、`test_docgen_pipeline.py` 未用变量 ×1）；`test_sbox` 峰值内存断言在 Linux 上改为只要求有记录（沙箱内读不到峰值，记 0）。0.9.79 推送后 Linux 上的单测又红了两条（1135 通过、13 跳过、2 失败），都是只在 Linux 上才暴露的：① 模块说明把 `UserSec.vue` 写成 `Usersec.vue`——Windows 查文件不比大小写，本机一直是绿的；文档一致性用例改为按原样比对名字的大小写，以后本机就能拦住。② 模型脚本闸门用例假设「不开开发开关就拒绝」，而 CI 的 Linux + bubblewrap 是完整隔离、按设计默认开放；用例改为先显式探一次隔离等级再分两支，完整隔离下不开开关真跑一遍脚本
 - **完整隔离（Linux + bubblewrap）下平台 worker 不可见**：worker 自 D153 起按路径启动，而 bwrap 的挂载集只有工作区 / 系统目录 / Python 运行时——`sandbox_worker.py`、`fileops_worker.py`、`ppt_layouts.py`、自托管字体都在仓库目录里，沙箱内找不到，出稿 / 改文件全部 can't open file。修法是补只读挂载、不取消隔离：新增 `codesandbox.worker_ro`，出稿 worker 挂包目录（含按路径加载的版式模块）+ 自托管字体目录 + 用户级 site-packages，文件 worker 只挂 worker 脚本本身（它会 runpy 执行模型写的脚本，包目录不进沙箱）；服务目录（连接串 / 密钥 / 数据库 / 上传文件）不进任何沙箱。`test_codesandbox.py` 把本机桩成 Linux + bwrap、走真实调用点核对挂载集（4 条，原 xfail 钉子转绿）；CI 不再隐藏 bwrap，完整隔离下实跑。装了 bubblewrap 的 Linux 实机尚未验证，上线前按交付文档跑一遍 worker 类单测并出一份稿
 
 ## [0.9.78] - 2026-12-03
