@@ -115,6 +115,12 @@ export const getKbScopeMode = () => api('/api/admin/kb-scope-mode')
 /** 改选库口径：mode ∈ answer / strict；空＝恢复默认 */
 export const setKbScopeMode = mode => api('/api/admin/kb-scope-mode', { method: 'POST', body: { mode } })
 
+/** D159 出稿分工（sys）：演示流水线开关 + 复杂 / 快速任务模型。GET → { enabled, complex, fast, options:[模型名], defaults:{complex,fast} } */
+export const getDocgenSettings = () => api('/api/admin/docgen-settings')
+/** 改出稿分工：{ complex, fast, enabled }；模型名空＝恢复默认，须在对话名单内（否则 400） */
+export const setDocgenSettings = ({ complex, fast, enabled }) =>
+  api('/api/admin/docgen-settings', { method: 'POST', body: { complex: complex || '', fast: fast || '', enabled } })
+
 /** D150 沙箱占用（任何登录用户）：{ running, queued, users, by_kind, total_cap, queue_max, wait_s, per_user, my } */
 export const getSandboxUsage = () => api('/api/sandbox/usage')
 /** D150 沙箱全貌（sys）：在占用之上多出谁在用、磁盘占用、上次清扫、隔离等级、限额全貌 */
@@ -260,11 +266,15 @@ export async function chatStream(query, onEvent, opts = {}) {
       file_ids: opts.fileIds ?? null,     // D135 一轮多份附件（后端与 file_id 合并去重）
       doc_title: opts.docTitle || '',
       model: opts.model || '',
+      model_auto: !!opts.modelAuto,     // D159：停在「自动」位（没手选模型）——出稿类请求这一轮改用出稿分工里的快速模型
       regen: !!opts.regen,
       regen_query: opts.regenQuery || '',  // D86 修复：此前误发 camelCase「regenQuery」，
                                            // ChatIn 无别名配置被 Pydantic 静默丢弃 →
                                            // 编辑重发从未替换旧问题（模型一直答旧文本）
-      think: opts.think !== false,
+      think: opts.think === true,        // D159：只有调用方明确要思考段才上送。此前写的是 `opts.think !== false`——网页端
+                                           // 从不传 think，于是每一轮都在开思考（D155 去掉「深度模式」开关时漏改）。
+                                           // 12-03 隔离实例实测：普通问题开思考 9 秒 / 关 4.3 秒，首字 5 秒 / 1.1 秒；
+                                           // 长文稿的思考段会吃掉输出预算，正文只写了 1100 token 就被按上限截断
       style: opts.style || '',             // D141 产物版式：任务内选定的样式包 id；''=未选（服务端按点名/继承/文档类型自动判）。
                                             // 别发 null：后端 ChatIn.style 是字符串字段，Pydantic 拒收 null 会 422（D141 回归）
       wm: opts.wm ?? null,                // D139 产物水印：策略 optional 时才由用户决定；其余 null=按策略

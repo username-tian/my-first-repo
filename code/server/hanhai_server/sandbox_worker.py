@@ -447,8 +447,16 @@ def _chart_slide(prs, ch, set_font, wm, th=None):
     set_font(r, 26, bold=True, color=th["title"])
     gf = sl.shapes.add_chart(kind, _E(700000), _E(1400000), _E(10800000), _E(4600000), cd)
     if th.get("dark"):
-        gf.chart.format.fill.solid()                  # 深色主题：图表区铺白底
-        gf.chart.format.fill.fore_color.rgb = RGBColor.from_string("FFFFFF")
+        # 深色主题：图表区铺白底。python-pptx 1.0.2 的 Chart 没有 format 属性——此前写 gf.chart.format 会抛
+        # AttributeError，被调用处的「单图失败跳过」吞掉，深色主题的图表页一直静默丢失。图表区格式只能按
+        # c:spPr 直接写（CT_ChartSpace 的元素顺序：c:chart 之后才是 c:spPr）。
+        from pptx.oxml import parse_xml as _px
+        from pptx.oxml.ns import nsdecls as _nd, qn as _pqn      # 模块顶部的 qn 是 docx 的，解析不了 c: 前缀
+        _csp = gf.chart._chartSpace
+        if _csp.find(_pqn("c:spPr")) is None:
+            _csp.find(_pqn("c:chart")).addnext(_px(
+                '<c:spPr %s><a:solidFill><a:srgbClr val="FFFFFF"/></a:solidFill><a:ln><a:noFill/></a:ln></c:spPr>'
+                % _nd("c", "a")))
     if ch.get("note"):
         nb = sl.shapes.add_textbox(_E(700000), _E(6100000), _E(10800000), _E(400000))
         nr = nb.text_frame.paragraphs[0].add_run()
@@ -766,8 +774,11 @@ def render_ppt(title, content, owner, charts=None):
             _page_no(sl)
             if animate:
                 _ppt_transition(sl)
-        except Exception:
-            continue                         # 单图失败不炸整个产物（错误页跳过）
+        except Exception as e:
+            # 单图失败不炸整个产物（错误页跳过）；但不再静默——stderr 记一行（stdout 是产物名回传通道，不能占用）
+            sys.stderr.write("[sandbox_worker] WARN 图表页生成失败，已跳过：%s: %s\n"
+                             % (type(e).__name__, str(e)[:160]))
+            continue
     out = f"job{job_id}_{safe_name}.pptx"
     prs.save(out)
     return out
@@ -1052,6 +1063,19 @@ elif job_type == "chatdoc":
         render(doc, content)
         out = f"job{job_id}_{safe_name}.docx"
         doc.save(out)
+elif job_type == "chatspec":          # D159：按规格 JSON 渲染（版式引擎在 ppt_layouts.py，按路径加载，不进 import 路径）
+    import importlib.util as _ilu
+    _p = os.path.join(os.path.dirname(os.path.abspath(__file__)), "ppt_layouts.py")
+    _s = _ilu.spec_from_file_location("ppt_layouts", _p)
+    _m = _ilu.module_from_spec(_s)
+    _s.loader.exec_module(_m)
+    out = f"job{job_id}_{safe_name}.pptx"
+    _info = _m.render_spec(extra.get("spec") or {}, out, theme=extra.get("theme") or "business-clean",
+                            style_params=_sty, owner=owner, wm=WM, animate=bool(extra.get("animate")))
+    sys.stderr.write("[sandbox_worker] chatspec %s 页 · %s · 告警 %d%s\n" % (   # 返回值只记日志，stdout 留给产物名
+        _info.get("pages"), json.dumps(_info.get("layouts"), ensure_ascii=False, sort_keys=True),
+        len(_info.get("warnings") or []),
+        "：" + "；".join(str(w) for w in _info["warnings"][:3])[:300] if _info.get("warnings") else ""))
 else:
     doc = std_doc(f"{job_names[job_type]} · {safe_name}")
     body = {

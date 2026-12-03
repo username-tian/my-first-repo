@@ -1452,7 +1452,8 @@ _FMT_KW = {"pdf": ("pdf",), "pptx": ("ppt", "幻灯", "演示文稿"),
 _REVISE_KW = ("美化", "润色", "排版", "版式", "样式", "风格", "模板", "精简", "压缩", "缩短", "扩写",
               "扩充", "补充", "加上", "加个", "加一", "配图", "配上", "图表", "换", "重新", "调整",
               "改成", "改为", "修改", "重做", "再出", "再写", "再生成", "优化", "再排", "每页", "每份",
-              "字体", "颜色", "配色", "转成", "转为", "导出", "输出成", "做成")
+              "字体", "颜色", "配色", "转成", "转为", "导出", "输出成", "做成",
+              "继续输出", "紧接上一条", "接着写", "接着输出", "继续写")   # D159：「继续输出」= 接着上一份写，沿用上一份文件
 _NO_DOC_KW = ("不用出文件", "不要文件", "不用生成文件", "不用导出", "不用出稿", "不要出稿", "别出文件",
               "只要文字", "只发文字", "直接回答", "不需要文件", "不用做文件", "不用再出", "不用转成")
 # D153：炫彩科技（深色演示版式）排在最前——比「科技」更具体，「更炫的科技风」要落到它而不是科技蓝
@@ -1625,11 +1626,95 @@ def _drop_closing_ask(text: str) -> str:
     return text
 
 
+def _file_title(t: str, fallback: str = "对话产物") -> str:
+    """文件名用的标题：副标题（冒号 / 竖线 / 破折号之后）不要，去掉文件名里不能有的字符与首尾标点，最多 30 字。
+    D159（12-03 线上实锤）：文件名曾是用户原话的前 16 字、「请紧接上一条回答的末尾继续输出，」，或被截在半句上。"""
+    t = (t or "").strip()
+    head = (re.split(r"\s*[:：｜|]\s*|\s+[—–-]\s+", t)[0] or t).strip()
+    head = re.sub(r"[\\/:*?\"<>|\r\n\t\x00-\x1f]+", " ", head)
+    head = re.sub(r"\s+", " ", head).strip(" 。．.，,；;：:、")
+    if len(head) > 30:
+        head = head[:30].rstrip("，,、和与及的了")
+    return head or fallback
+
+
+_TITLE_KW = re.compile(r"规划|方案|计划|总结|报告|汇报|分析|PPT|ppt|演示|介绍|路演|述职|预算|策划|培训|说明|对比|评估|纪要|通知")
+_TITLE_MARK = re.compile(r"[《〈「]([^》〉」]{2,30})[》〉」]")      # 书名号里的多半就是标题（《机房设备管理制度》）
+_TITLE_ABOUT = re.compile(r"关于[^，。,；;！？!?\s]{2,26}的[\u4e00-\u9fa5A-Za-z0-9]{1,10}?(?:的通知|说明|方案|规划|计划|总结|报告|制度|办法|措施|意见|要求|安排|建议|情况|问题)")
+_TITLE_BAD_START = ("把", "将", "给", "把", "刚才", "上面", "这个", "那个", "这份", "那份", "它", "再", "重新", "用", "按", "照", "根据")
+
+
+def _title_from_query(query: str) -> str:
+    """提问里没有演示 / 文稿标题时，从话里取主题当文件名。顺序：书名号里的 →「关于…的通知 / 方案 …」→
+    最后一个带「规划 / 方案 / 报告 / PPT …」的分句（从后往前找，去掉「现在需要你帮我做一个」「做成 PPT 给我」这类交代）。
+    取不到返回空串。"""
+    q = query or ""
+    m = _TITLE_MARK.search(q)
+    if m:
+        return _file_title(m.group(1), "")
+    m = _TITLE_ABOUT.search(q)
+    if m:
+        return _file_title(m.group(0), "")
+    for s in reversed([x.strip() for x in re.split(r"[。！？!?\n]", q) if x.strip()]):
+        if not _TITLE_KW.search(s):
+            continue
+        for c in reversed([x.strip() for x in re.split(r"[，,；;]", s) if x.strip()]):
+            if not _TITLE_KW.search(c):
+                continue
+            c = re.sub(r"^(?:现在|那么|接下来)?(?:需要你|请你?|麻烦|帮我|给我|替我|让|要我?)*", "", c)
+            c = re.sub(r"^用[^，,。]{0,12}?(?:版式|样式|模板|配色)", "", c)      # 「用炫彩科技版式做一份…」
+            c = re.sub(r"^(?:来)?(?:做|写|制作|生成|出|设计|起草|拟)(?:一个|一份|一套)?", "", c)
+            c = re.sub(r"(?:做成|输出为|导出为|转成|弄成)?(?:PPT|ppt|幻灯片|演示文稿|文档|文件).*$", "", c).strip(" ，,")
+            if 4 <= len(c) <= 30 and not c.startswith(_TITLE_BAD_START):
+                return _file_title(c, "")
+    return ""
+
+
+def _pages_hint(query: str) -> int | None:
+    """用户点名的页数（「做一份 15 页的 PPT」）；没有或不像页数（>60）返回 None。"""
+    m = re.search(r"(\d{1,2})\s*(?:页|頁)", query or "")
+    n = int(m.group(1)) if m else 0
+    return n if 2 <= n <= 60 else None
+
+
+_CONT_MSG = "请紧接上一条回答的末尾继续输出，不要重复已有的内容。"   # 「继续输出」按钮发的那句话（前端同文）
+
+
+def _deck_summary(spec: dict, note: str = "", by: str = "") -> str:
+    """出稿流水线交付后对话里给的内容：一句结论、大纲、待补数据——整份讲稿在文件里，对话不重复一遍。"""
+    title = str(spec.get("title") or "").strip() or "演示文稿"
+    chapters = [c for c in (spec.get("chapters") or []) if isinstance(c, dict)]
+    n_pages = 1 + sum(1 + len(c.get("pages") or []) for c in chapters) \
+        + (1 if len(chapters) >= 2 else 0) + (1 if spec.get("summary") else 0) \
+        + (1 if spec.get("todo") else 0) + (1 if spec.get("closing") else 0)
+    out = [f"已生成《{title}》（{n_pages} 页，{len(chapters)} 章）。", ""]
+    sm = spec.get("summary") or {}
+    pts = [p for p in (sm.get("points") or []) if isinstance(p, dict) and (p.get("title") or p.get("text"))]
+    if pts:
+        out += [f"**{str(sm.get('headline') or '结论先行').strip()}**", ""]
+        out += [f"{i + 1}. **{p.get('title') or ''}**：{p.get('text') or ''}".rstrip("：") for i, p in enumerate(pts)]
+        out.append("")
+    if chapters:
+        out += ["**大纲**", ""]
+        for c in chapters:
+            pages = "；".join(str(p.get("title") or "") for p in (c.get("pages") or []) if isinstance(p, dict))
+            out.append(f"- **{c.get('title') or ''}**（{len(c.get('pages') or [])} 页）：{pages}")
+    todo = [str(t) for t in (spec.get("todo") or []) if str(t).strip()]
+    if todo:
+        out += ["", "**需要你补充的数据**（文件里标了「待填」）", ""] + [f"- {t}" for t in todo[:12]]
+    if note:
+        out += ["", note]
+    if by:
+        out += ["", by]
+    out += ["", "要改可以直接说：「第 3 页改成时间轴」「按 …… 的意见重出一版」「换成商务深蓝」。"]
+    return "\n".join(out)
+
+
 def _deck_title(text: str, fallback: str) -> str:
-    """演示标题：回答首部的一级标题（模型按写法要求给的「# 演示标题」），没有就用产物名。"""
+    """演示标题：回答首部的一级标题（模型按写法要求给的「# 演示标题」），没有就用产物名；都按文件名口径收一遍。"""
     m = re.search(r"^#\s+(.+)$", text or "", re.M)
     t = re.sub(r"[*#`]", "", m.group(1)).strip() if m else ""
-    return t[:24] if t and not _CN_H_TITLE.match(t) else fallback
+    return _file_title(t) if t and not _CN_H_TITLE.match(t) else _file_title(fallback)
 
 
 def _ppt_note(style: str, animate: bool) -> str:
@@ -1666,6 +1751,7 @@ class ChatIn(BaseModel):
     file_ids: list[int] | None = None   # 上传附件，多份（D135）；与 file_id 同时给时合并去重
     doc_title: str = ""             # 产物文档名（默认取问题前缀）
     model: str = ""                 # 本次回答使用的模型（空=默认模型）
+    model_auto: bool = False        # D159：前端停在「自动」位（没手选模型）——出稿类请求改用「快速任务模型」，见 gen() 前的 _auto_up
     regen: bool = False             # 重新生成：复用会话内最后一条提问，删除其后旧答案
     regen_query: str = ""           # 编辑重发（D68 网页版内核模式）：regen 时替换最后一条提问内容
     think: bool = False             # 思考段（接口调用方用）：True=请求上游输出思考段，不换模型。D137 起默认关；
@@ -2041,6 +2127,7 @@ async def _chat_stream_impl(body: ChatIn, u: User, _turn) -> StreamingResponse:
                 and not _wants_no_doc(query) and not _new_doc and body.scene != "data")
     if _inherit and prev_ext == "pdf":
         pdf_out = True
+    _cont_turn = _CONT_MSG[:10] in query   # D159：「继续输出」按钮那一轮——接着上一份写，不是修改意见（不套「重写全文」的要求）
     # D153：这一轮会不会出 PPT。出稿的最终判定在回答之后（_ppt_ready 等闸门），这里先判一次是为了
     # ① 给模型正确的写法要求（gen() 里的 _PPT_HINT）② 让工具链 gen_doc 知道该出 pptx——此前在 PPT 对话里
     # 说「补充一页」，模型调出稿工具只会出 docx（工具不认识 pptx），平台又把聊天回复转了个废 PPT。
@@ -2084,6 +2171,7 @@ async def _chat_stream_impl(body: ChatIn, u: User, _turn) -> StreamingResponse:
                        + "，对话里直接说样式名即可")
     elif not _style and _inherit:
         _style = prev_style
+    _style_auto = not _style and not _inherit     # 没有任何版式线索：流水线按「商务简约」出（D159），单次生成才用自动判定
     if not _style and not _inherit:
         _style = _auto
     if _ppt_turn and not _style:
@@ -2096,6 +2184,30 @@ async def _chat_stream_impl(body: ChatIn, u: User, _turn) -> StreamingResponse:
     _doc_hint = {"wm": _wm, "style": _style,
                  "fmt": _fmt or (prev_ext if _inherit else "") or ("pptx" if _ppt_turn else ""),
                  "title": prev_title if _keep_title else "", "animate": _animate}
+    # D159：「自动」位上的出稿类请求（PPT / 成文 / 依库起草）这一轮改用「快速任务模型」（系统设置的分工；没设就是注册表
+    # 首项，即不换）——12-03 线上实锤：用户以为自己用的是 glm-5.3-flash，那份 5 页的薄稿其实出自「自动」位上的 qwen3-4b。
+    # 用户手选了模型（model_auto=False）不动；快速模型不在该账号名单里就不换。只换这一轮，不动界面上的选择。
+    _auto_up = ""
+    if body.model_auto and body.model and (_ppt_turn or body.as_doc or pdf_out
+                                           or (_inherit and prev_ext in ("docx", "pdf"))
+                                           or (kb_task == "gen" and _wants_writing(query))):
+        try:
+            from ..docgen.models import stage_chain as _stage_chain
+            _fast_chain = await _stage_chain(u.username, "fast", body.model)
+            _fast_name = _fast_chain[0][0] if _fast_chain else ""
+        except Exception:
+            _fast_name = ""
+        if _fast_name and _fast_name != body.model and _fast_name in _my_models:
+            body.model = _fast_name
+            _auto_up = _fast_name
+    # D159：演示流水线开关（系统设置 docgen_pipeline，默认开）；docgen 包读不到（旧副本 / 导入失败）也按关处理
+    _deckgen_on = False
+    if _ppt_turn:
+        try:
+            from ..docgen.models import pipeline_enabled as _dg_enabled
+            _deckgen_on = bool(await _dg_enabled())
+        except Exception:
+            _deckgen_on = False
     # D154：PDF 成稿换版式——PDF 不能原地改，按落库的原文重新出一稿（样式 / 水印 / 说明用上面刚解析好的本轮决策）
     if _direct is not None and _direct.get("rerender"):
         _rr_name = _direct["label"][len("重新出稿《"):-1].rsplit(".", 1)[0]
@@ -2140,6 +2252,7 @@ async def _chat_stream_impl(body: ChatIn, u: User, _turn) -> StreamingResponse:
         _turn.predicted_n = _st.get("decoded_n") or None
 
     async def gen():
+        nonlocal _auto_up, _style   # D159：初值在外层（chat_stream）赋；流水线成稿时在这里改——不声明会变成 gen 的局部变量，别的路径读到 NameError
         _stats: dict = {}       # 本轮模型调用的回执（实际服务模型 / usage / 逐次调用计时 / 结束原因）
         _rec["stats"] = _stats
         _deep_from = ""         # D141 曾记录「深度模式自动升档」；D155 起开关已去掉、新回答恒为空，字段只为回显旧消息保留
@@ -2419,7 +2532,7 @@ async def _chat_stream_impl(body: ChatIn, u: User, _turn) -> StreamingResponse:
                         log.info("chat 上一稿正文抽取为空 job=%s: %s", _pa["artifact_job_id"], _why)
             except Exception as e:
                 log.info("chat 取上一稿正文失败 job=%s: %s", _pa["artifact_job_id"], e)
-        if _inherit and not (_fmt_only and _strong and _tools_on):   # 只提格式的强档工具轮见下一条：在文件上改，不重写
+        if _inherit and not _cont_turn and not (_fmt_only and _strong and _tools_on):   # 只提格式的强档工具轮见下一条：在文件上改，不重写
             # D139：修改类追问——用户是在迭代同一份文稿，要的是改好的完整稿，不是修改说明
             _fmt_cn = {"pdf": "PDF", "docx": "Word", "pptx": "PPT", "xlsx": "Excel"}.get(prev_ext, prev_ext)
             _rev = (f"用户正在迭代同一份文稿《{(prev_title or '上一稿')[:30]}》（平台已生成 {_fmt_cn} 文件），"
@@ -2526,8 +2639,123 @@ async def _chat_stream_impl(body: ChatIn, u: User, _turn) -> StreamingResponse:
         _cancelled = False     # D54：客户端断开（停止生成/断网）——不再产文档/发结束帧
         _api_usage = None      # D47a：流末尾 usage 帧（OpenAI 兼容；llama.cpp/GLM 均在最后回）
         _used_model = ""       # 实际服务的模型（备用链切换后与用户所选可能不同）
+        _deck: list[dict] = []     # D159：演示流水线的成品（规格 + 产物）；空 = 这轮没走或没成，照旧单次生成
+
+        async def _deckgen_turn():
+            """D159：演示走「规划（复杂模型）→ 按章撰写（快速模型）→ 审校 → 版式引擎」流水线，进度行随阶段更新。
+            12-03 用户拿 WorkBuddy 的 18 页对比我们的 5 页：此前一次调用出 Markdown、只会排要点，是框架问题——
+            改为分工流水线（规格见 docs/docgen-spec.md）。任何一步失败只记日志、不放成品，调用方照旧走单次生成，
+            不让用户空手。"""
+            from .. import bgtask as _bgtask
+            from .. import sbox
+            try:
+                from ..docgen import pipeline as _dg
+                from ..sandbox import load_spec, spawn_chatspec
+            except Exception as e:        # noqa: BLE001 —— docgen 包不完整 / 旧副本：流水线不启用，照旧单次生成
+                log.warning("chat 出稿流水线不可用，回退单次生成: %s", f"{type(e).__name__}: {e}"[:160])
+                return
+
+            def _prog(text: str) -> str:
+                return f"data: {json.dumps({'type': 'progress', 'text': text}, ensure_ascii=False)}\n\n"
+
+            _pa_ = _pa or {}
+            _prev = (load_spec(_pa_.get("artifact_job_id"))
+                     if (_inherit and _pa_.get("artifact_ext") == "pptx" and _pa_.get("artifact_job_id")) else None)
+            _kb_extras = [{"doc_title": r.get("doc_title"), "page_no": r.get("page_no"),
+                           "content": (r.get("content") or "")[:1500]} for r in retr["records"][:8]]
+            _state = {"text": "正在规划大纲", "t0": time.monotonic()}
+
+            # 流水线一律按系统设置的分工（复杂 / 快速）——用户手选的对话模型只作最后兜底：否则手选了本地 4B 的用户
+            # 会让规划也在 4B 上跑（12-03 隔离实例实测 2 分钟还没出大纲），而且这违背「复杂任务用复杂模型」的口径
+            _pin = (body.model or "") if not body.model_auto else ""
+
+            async def _go():
+                return await _dg.build_deck(
+                    query, username=u.username, pinned=_pin, kb_extras=_kb_extras, attach_text=(file_ctx or None),
+                    previous=_prev, feedback=(query if _prev else None), pages_hint=_pages_hint(query),
+                    progress=lambda t: _state.update(text=t), cancel=_cancel_ev)
+
+            _job = _bgtask.spawn(_go())        # 持引用（D75）：用户点停止，流水线在收尾任务里照常结束，不留悬挂协程
+            _job.add_done_callback(lambda t: t.cancelled() or t.exception())   # 断开后没人取结果：把异常取走，免得「never retrieved」告警
+            _done, _first = False, True
+            while not _done:
+                _done, _ = await asyncio.wait({_job}, timeout=1.5 if _first else 5.0)
+                _first = False
+                if not _done:
+                    yield _prog(f"{_state['text']} · 已等待 {int(time.monotonic() - _state['t0'])} 秒")
+            try:
+                _res = _job.result()
+            except asyncio.CancelledError:
+                if _cancel_ev.is_set():        # 用户点了停止：不出稿、不再调模型
+                    _deck.append({"cancelled": True})
+                    return
+                raise
+            except BaseException as e:        # noqa: BLE001 —— 流水线的错误类型由 docgen 定义，这里一律回退
+                log.warning("chat 出稿流水线失败 conv=%s user=%s: %s", conv_id, u.username,
+                            f"{type(e).__name__}: {str(e).strip()}"[:160])
+                return
+            _spec = _res.spec
+            _title = _file_title(str(_spec.get("title") or ""), _title_from_query(query) or "演示文稿")
+            _art = None
+            try:
+                for _try in range(4):         # 沙箱满员：按它给的秒数等一等再试，别让整条流水线白跑
+                    try:
+                        _art = await spawn_chatspec(u.username, _title, _spec,
+                                                    style=(_style if (_style and not _style_auto) else "business-clean"),
+                                                    wm=_wm, animate=_animate)
+                        break
+                    except sbox.SandboxBusy as e:
+                        if _try == 3:
+                            break
+                        _wait = min(30, int(getattr(e, "retry_after", 20) or 20))
+                        yield _prog(f"排版服务排队中，约 {_wait} 秒后重试")
+                        await asyncio.sleep(_wait)
+            except Exception as e:        # noqa: BLE001 —— 提交排版任务本身出错：不append，调用方回退单次生成
+                log.warning("chat 出稿流水线提交排版失败 conv=%s: %s", conv_id, f"{type(e).__name__}: {e}"[:160])
+                return
+            _deck.append({"spec": _spec, "res": _res, "art": _art, "title": _title})
+
+        if (_deckgen_on and _chain and _ppt_turn and not _ppt_any(query) and _direct is None
+                and body.scene != "data" and not (file_rows and not file_ctx) and not _cancel_ev.is_set()):
+            async for _ev in _deckgen_turn():
+                yield _ev
         try:
-            if _direct is not None:
+            if _deck and _deck[0].get("cancelled"):
+                ans = ""                      # 用户停止：不出稿、不调模型，走下面的取消收尾
+            elif _deck:
+                _d = _deck[0]
+                _doc_done = True              # 流水线这一份就是本轮的稿，末尾不再把聊天回复转成第二份
+                _auto_up = ""                 # 成稿用的是分工里的两个模型，统计行不再提「改用快速模型」
+                if _style_auto:
+                    _style = "business-clean"     # 没点名校式：流水线按「商务简约」出，产物卡 / 下一轮继承都记这一套
+                _used_tools.append("出稿流水线")
+                _st = getattr(_d["res"], "stats", None) or {}
+                _mk = _st.get("models") if isinstance(_st, dict) else None
+                _rec["used_model"] = (" + ".join(dict.fromkeys(str(v) for v in _mk.values())) if isinstance(_mk, dict) and _mk
+                                      else (body.model or cfg.user_default_model(u.username)))
+                _used_model = _rec["used_model"]
+                _iss = [str(x) for x in (getattr(_d["res"], "issues", None) or [])]
+                _note = ("有几页没按原定版式出，已按要点页排：" + "；".join(_iss[:3])) if _iss else ""
+                if _d["art"]:
+                    _tool_art = {"src": "job", "id": _d["art"]["id"], "name": _d["art"]["name"], "ext": "pptx",
+                                 "label": "生成演示文稿", "note": "", "queue_pos": _d["art"].get("queue_pos") or 0,
+                                 "style": _style, "wm": _wm, **({"animate": True} if _animate else {})}
+                    yield f"data: {json.dumps({'type': 'tool', 'label': '生成演示文稿'}, ensure_ascii=False)}\n\n"
+                    _ev = {k: v for k, v in _tool_art.items() if k != "id" and v is not None}
+                    _ev["job_id"] = _tool_art["id"]
+                    yield f"data: {json.dumps({'type': 'artifact', **_ev}, ensure_ascii=False)}\n\n"
+                else:
+                    _note = "内容已经写好，排版服务正忙、文件这回没出来——稍后说「重新出文件」即可。"
+                _by = ""
+                if isinstance(_mk, dict) and _mk.get("complex") and _mk.get("fast"):
+                    _by = f"出稿分工：{_mk['complex']} 规划大纲、{_mk['fast']} 撰写正文，平台审校排版。"
+                ans = _deck_summary(_d["spec"], _note, _by)
+                for k in range(0, len(ans), 6):
+                    chunk = ans[k:k + 6]
+                    full += chunk
+                    yield f"data: {json.dumps({'type': 'delta', 'text': chunk}, ensure_ascii=False)}\n\n"
+                    await asyncio.sleep(0.02)
+            elif _direct is not None:
                 # D151：明确的文件意图——平台直接转换 / 原地修改，不调模型（下面的落库 / 产物字段与工具链同一条路）
                 from ..fileops import FileOpsError
                 from .. import sbox
@@ -2988,6 +3216,29 @@ async def _chat_stream_impl(body: ChatIn, u: User, _turn) -> StreamingResponse:
                     _used_model = _stats.get("model", "") or _used_model
                     _rec["used_model"] = _used_model
                     _turn.truncated = _stats.get("finish_reason") == "length"
+                # D159：出稿类回答被单次输出上限截断 → 平台自动续写一次（关思考、不带工具），续上的文字并入同一条回答——
+                # 12-03 线上实锤：截断稿点了「继续输出」后被单出成第二份、文件名成了那句话。续写失败就保持「已截断」
+                if (_turn.truncated and (_ppt_turn or body.as_doc or pdf_out or (_inherit and prev_ext in ("docx", "pdf"))
+                                         or (kb_task == "gen" and _wants_writing(query)))
+                        and not _cancel_ev.is_set() and len(full.rstrip()) >= 120):
+                    _cstats: dict = {}
+                    _cmsgs = (list(_answer_msgs) if _strong else list(messages)) + [
+                        {"role": "assistant", "content": full}, {"role": "user", "content": _CONT_MSG}]
+                    yield f"data: {json.dumps({'type': 'progress', 'text': '回答达到单次输出上限，正在自动续写…'}, ensure_ascii=False)}\n\n"
+                    try:
+                        async for kind, txt in _beating(stream_chat(
+                                _cmsgs, _chain, think=False, temperature=0.2, stats=_cstats, tools=None,
+                                max_tokens=_out_room(_cmsgs), conv_id=conv_id), cancel=_cancel_ev):
+                            if kind == "wait":
+                                yield await _wait_event(txt)
+                            elif kind == "delta":
+                                full += txt
+                                yield f"data: {json.dumps({'type': 'delta', 'text': txt}, ensure_ascii=False)}\n\n"
+                        _turn.truncated = _cstats.get("finish_reason") == "length"
+                        _rec["auto_cont"] = True
+                    except Exception as _ce:    # noqa: BLE001 —— 续写失败不影响已经出来的正文
+                        log.warning("chat 自动续写失败 conv=%s: %s", conv_id, f"{type(_ce).__name__}: {_ce}"[:120])
+                        _turn.truncated = True
             else:
                 ans = (f"根据现行制度（命中 {len(retr['records'])} 条依据）：\n\n"
                        + (f"（已收到 {len(file_rows)} 份附件，模拟模式未接入真模型；"
@@ -3036,7 +3287,8 @@ async def _chat_stream_impl(body: ChatIn, u: User, _turn) -> StreamingResponse:
                 return {"timing": {k: _r.get(k) for k in _TKEYS},
                         "prompt_tokens": _r.get("prompt_tokens"), "completion_tokens": _r.get("completion_tokens"),
                         "model": _used_model, "truncated": _turn.truncated or None,
-                        "deep_from": _deep_from or None}   # D141：深度模式自动升档（原链首→强档），界面回显
+                        "deep_from": _deep_from or None,   # D141：深度模式自动升档（原链首→强档），界面回显
+                        "auto_up": _auto_up or None}       # D159：「自动」位上的出稿类请求这一轮改用了哪个模型
 
             def _stats_frame() -> str:
                 """stats 事件帧：优先用落库时那份（没落库＝空输出，才现算）。"""
@@ -3058,6 +3310,7 @@ async def _chat_stream_impl(body: ChatIn, u: User, _turn) -> StreamingResponse:
                              "charts": _charts[:2] or None,   # F-A⑦：内联图表随消息持久化
                              "model": _used_model or None,    # D137：实际服务的模型（备用链切换后会变）
                              "deep_from": _deep_from or None,  # D141：深度模式自动升档记录（历史回显）
+                             "auto_up": _auto_up or None,      # D159：出稿类请求在「自动」位上改用的模型（历史回显）
                              "truncated": True if _turn.truncated else None}   # D137：被输出上限截断
                     if _tool_art:      # 工具链出稿与直出同样落产物字段（历史回显 + 下一轮继承）
                         if _tool_art.get("src") == "file":     # D151：文件型产物（转换 / 修改 / 脚本 / D154 改格式）
@@ -3202,12 +3455,19 @@ async def _chat_stream_impl(body: ChatIn, u: User, _turn) -> StreamingResponse:
         # D156：与开头的 _ppt_turn 用同一个判定（那份还含「汇报演示」专家与「不要文件」的例外）——
         # 此前两处各写一遍条件，专家选中后按轮提示给了、产物却没出（单测抓到）
         _want_ppt = _ppt_turn
+        # D159：截断的演示稿点「继续输出」= 续写后整份重排（上一稿正文 + 续上的内容合成一份，见下面的合并）
+        if _cont_turn and prev_ext == "pptx" and _fmt in ("", "pptx"):
+            _want_ppt = True
         _want_xls = ((any(k in _q_low for k in ("excel", "xlsx", "电子表格"))
                       or (_inherit and prev_ext == "xlsx")) and _fmt in ("", "xlsx"))
         _inherit_doc = _inherit and prev_ext in ("docx", "pdf")   # 走 chatdoc 分支（pdf 已在 pdf_out 里）
-        # 产物文件名：修改类 / 换格式的短追问沿用上一份；其余取请求 doc_title 或问题前缀
-        _doc_title_v = ((prev_title if _keep_title else "")
-                        or body.doc_title.strip() or query[:24] or "对话产物")
+        # 产物文件名：修改类 / 换格式的短追问沿用上一份；其余从话里取主题（D159），再退请求 doc_title / 问题前缀。
+        # 「继续输出」那一轮一定沿用上一份的名字——12-03 线上实锤：它拿那句固定话当了文件名
+        if _cont_turn and prev_title:
+            _doc_title_v = _file_title(prev_title)
+        else:
+            _doc_title_v = _file_title((prev_title if _keep_title else "") or _title_from_query(query)
+                                       or body.doc_title.strip() or query[:24] or "对话产物")
         if _want_ppt:
             # D153：演示标题取回答首部的一级标题（「# 演示标题」）——此前封面与文件名是用户那句话的前 24 字
             _doc_title_v = _deck_title(full, _doc_title_v)
@@ -3219,6 +3479,12 @@ async def _chat_stream_impl(body: ChatIn, u: User, _turn) -> StreamingResponse:
         # D133：回答转文档前整理成文稿正文——开场白、结尾客套、引用标记、出处括注不进文件
         # （对话里原样显示，这里只管文件里的内容）
         _art_src = document_body(_art_src)
+        if _cont_turn and _pa and _pa.get("artifact_ext") in (("pptx",) if _want_ppt else ("pdf",) if pdf_out else ("docx",)):
+            # D159：「继续输出」是接着上一份写的——两段并成一份文件，不另起第二份（上一条回答的正文在会话历史里）
+            _pm = next((m for m in reversed(hist) if m.role == "assistant"), None)
+            _prev_doc = document_body(getattr(_pm, "content", "") or "") if _pm is not None else ""
+            if len(_prev_doc) >= 200 and len(_prev_doc) + len(_art_src) < 190_000:
+                _art_src = _prev_doc + "\n\n" + _art_src
         if _want_ppt:
             # D153：成稿结尾的客套反问（「请告诉我具体主题，我可以重新生成」）不进幻灯片——
             # document_body 只认「如需 …」起头的收尾，这一句不在此列

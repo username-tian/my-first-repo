@@ -73,7 +73,7 @@
         <div class="pop" :style="{ maxHeight: pop.model.max + 'px' }">
           <button type="button" class="pop-i" :class="{ sel: isAuto }" @click="$emit('pick-mode', 'auto')">
             <el-icon :size="14"><Cpu /></el-icon>
-            <span class="nm">自动<small class="d">用快速档模型，日常问题快速作答</small></span>
+            <span class="nm">自动<small class="d">日常问题用快速档；做 PPT / 写文稿自动改用出稿分工的模型</small></span>
             <el-icon v-if="isAuto" class="ok" :size="14"><Check /></el-icon>
           </button>
           <div class="pop-h">高级：指定模型</div>

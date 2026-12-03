@@ -1,7 +1,16 @@
 """文档产物工具插件（D66 迁出）：模型在对话里自主出稿（沙箱渲染 + 水印 + 审计）。"""
 import json
+import re
 
 from .registry import tool
+
+
+def _file_title(t: str) -> str:
+    """产物文件名：去掉文件名里不能有的字符与首尾标点，最多 30 字；「请紧接上一条回答…」这类交代不是标题。"""
+    t = re.sub(r"[\\/:*?\"<>|\r\n\t\x00-\x1f]+", " ", str(t or "")).strip(" 。．，,；;：:、")
+    if "请紧接" in t or "继续输出" in t:
+        return ""
+    return t[:30].rstrip("，,、和与及的了")
 
 
 @tool("gen_doc",
@@ -28,10 +37,14 @@ async def gen_doc(args: dict, ctx) -> dict:
     from ..styles import STYLE_PACKS
     doc = getattr(ctx, "doc", None) or {}   # D139：对话流注入的本轮决策（水印 / 样式 / 继承的格式与文件名）；智能任务直调为空
     _fmts = ("docx", "pdf", "xlsx", "pptx")
-    title = doc.get("title") or str(args.get("title", ""))[:40].strip() or "对话产物"
+    content = str(args.get("content", ""))[:200_000]
+    # D159：文件名优先级 = 平台本轮决定（继承上一份）> 正文首行的一级标题 > 模型给的 title。
+    # 12-03 线上实锤：模型把用户那句「请紧接上一条回答的末尾继续输出，」当成了 title，文件名就成了它
+    _mt = re.search(r"^#\s+(.+)$", content.strip(), re.M)
+    title = (doc.get("title") or _file_title(re.sub(r"[*#`]", "", _mt.group(1)) if _mt else "")
+             or _file_title(args.get("title", "")) or "对话产物")
     fmt = next((f for f in (doc.get("fmt"), args.get("fmt")) if f in _fmts), "docx")
     style = doc.get("style") or (args.get("style") if args.get("style") in STYLE_PACKS else "")
-    content = str(args.get("content", ""))[:200_000]
     wm = doc["wm"] if doc.get("wm") is not None else resolve_wm(await doc_wm_mode(), None)   # 模型不决定水印
     if fmt == "xlsx":                 # F-A：表格类内容直出 Excel（同款式样包/水印/审计）
         art = await spawn_chatxls(ctx.user.username, title, content=content, style=style, wm=wm)

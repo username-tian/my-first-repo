@@ -1021,6 +1021,55 @@ async def kb_scope_mode_set(b: KbScopeModeIn, u=Depends(require_role("sys"))):
     return {"ok": True, "mode": mode or _cp.DEFAULT, "custom": mode}
 
 
+class DocgenSettingsIn(BaseModel):
+    complex: str = ""             # D159 出稿分工：复杂任务模型（规划 / 审校），空 = 默认（账号默认模型）
+    fast: str = ""                # 快速任务模型（按章撰写），空 = 默认（注册表首项）
+    enabled: bool | None = None   # 演示流水线开关；None = 不改
+
+
+@router.get("/admin/docgen-settings")
+async def docgen_settings_get(u=Depends(require_role("sys"))):
+    """出稿分工（D159）：演示流水线开关、复杂 / 快速任务模型的当前值与默认值，options = 该账号可用的对话模型（下拉用）。
+    仅 sys。读不到 docgen 模块（旧副本）时按默认回。"""
+    names = cfg.user_model_names(u.username, "chat")
+    try:
+        from ..docgen import models as _dm
+        cur, enabled = await _dm.get_stage_models(), bool(await _dm.pipeline_enabled())
+    except Exception:
+        cur, enabled = {}, True
+    return {"enabled": enabled, "complex": cur.get("complex") or "", "fast": cur.get("fast") or "",
+            "options": names,
+            "defaults": {"complex": cfg.user_default_model(u.username), "fast": names[0] if names else ""}}
+
+
+@router.post("/admin/docgen-settings")
+async def docgen_settings_set(b: DocgenSettingsIn, u=Depends(require_role("sys"))):
+    """设置出稿分工（D159）：模型名须在该账号的对话名单内（否则 400），空 = 恢复默认；开关只管演示流水线。
+    仅 sys，写审计；下一轮提问即生效（对话流每轮读一次）。"""
+    try:
+        from ..docgen import models as _dm
+    except ImportError as e:
+        raise HTTPException(503, "出稿分工模块未就绪（docgen 包不完整），请稍后再试") from e
+    names = set(cfg.user_model_names(u.username, "chat"))
+    patch = {k: v for k, v in (("complex", (b.complex or "").strip()), ("fast", (b.fast or "").strip())) if v}
+    for k in patch:
+        if patch[k] not in names:
+            raise HTTPException(400, f"{patch[k]} 不在对话模型名单里，不能设为出稿分工模型")
+    try:
+        out = await _dm.set_stage_models(patch, names, by=u.username)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    if b.enabled is not None:
+        await _dm.set_pipeline_enabled(bool(b.enabled), by=u.username)
+        out["enabled"] = bool(b.enabled)
+    async with async_session() as s:
+        await write(s, u.username, "docgen_settings_set",
+                    f"复杂={out.get('complex') or '默认'} · 快速={out.get('fast') or '默认'} · "
+                    f"流水线={'开' if out.get('enabled', True) else '关'}")
+        await s.commit()
+    return {"ok": True, **out}
+
+
 class ModelEntryIn(BaseModel):
     name: str
     type: str = "chat"            # D21 模型目录 8 类：见 cfg.MODEL_TYPES
@@ -1408,7 +1457,7 @@ async def sys_status(u=Depends(require_role("sys"))):
     from .. import llm_client as _llm
     from .. import turnstats as _ts
     _snap = _ts.snapshot(recent=0)      # D137：对话负载摘要（在途 / 排队 / 首字分布 / 空答率 / 结束原因）
-    return {"version": "0.9.77",
+    return {"version": "0.9.78",
             "python": _sys.version.split()[0],
             "uptime_min": int((_time.time() - _START_TS) / 60),
             "db_bytes": db_bytes,

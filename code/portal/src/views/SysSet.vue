@@ -122,6 +122,33 @@
         </div>
       </div>
 
+      <!-- D159 出稿分工：做 PPT / 写文稿走「规划 → 按章撰写 → 审校 → 排版」流水线——复杂模型规划与审校、快速模型按章撰写；
+           「自动」位上的出稿类请求也改用快速模型。简单任务用快模型、复杂任务用强模型（用户 12-03 口径） -->
+      <div class="hh-card hh-card--roomy panel">
+        <div class="phd">
+          <h3>出稿分工</h3>
+          <span class="hh-hint" style="margin-top:0;flex:1;min-width:0">做 PPT / 写文稿不再是一次生成：复杂模型规划与审校、快速模型按章撰写、平台排版校对</span>
+          <el-button type="primary" size="small" :loading="dgSaving" :disabled="!dgDirty" @click="saveDocgen">保存</el-button>
+        </div>
+        <div class="frow2">
+          <el-form-item label="复杂任务模型（规划 / 审校）">
+            <el-select v-model="dg.complex" clearable placeholder="默认（账号默认模型）" style="width:100%" :disabled="!dg.loaded">
+              <el-option v-for="m in dg.options" :key="'c' + m" :value="m" :label="m" />
+            </el-select>
+          </el-form-item>
+          <el-form-item label="快速任务模型（按章撰写）">
+            <el-select v-model="dg.fast" clearable placeholder="默认（注册表首项）" style="width:100%" :disabled="!dg.loaded">
+              <el-option v-for="m in dg.options" :key="'f' + m" :value="m" :label="m" />
+            </el-select>
+          </el-form-item>
+        </div>
+        <div class="hh-hint" style="display:flex;align-items:center;gap:12px;margin-top:2px;flex-wrap:wrap">
+          <el-switch v-model="dg.enabled" :disabled="!dg.loaded" /><span>演示流水线（关＝退回「一次生成 Markdown 再排版」）</span>
+          <span>停在「自动」位做 PPT / 写文稿时，也改用快速任务模型。</span>
+          <span v-if="dg.loaded">不设时的默认：复杂 = {{ dg.defaults.complex || '（无可用模型）' }} · 快速 = {{ dg.defaults.fast || '（无可用模型）' }}</span>
+        </div>
+      </div>
+
       <!-- 添加/编辑模型（Cherry 式配置弹窗：类型目录 + 专属端点 + 参数胶囊 + 测试连接） -->
       <el-dialog v-model="mdlDlg" :title="mdlIdx >= 0 ? `编辑模型 · ${models[mdlIdx]?.name || ''}` : '添加模型'" width="580">
         <el-form label-position="top" class="mdlform" @submit.prevent>
@@ -402,7 +429,8 @@ import { ElMessage } from 'element-plus'
 import { confirmDanger } from '../ui'
 const restoring = ref(false), delBusy = ref(-1)   // 恢复数据库 / 删除模型 的进行中标志
 import { api, setDocWm as setDocWmApi, getBuiltinPrompt, setBuiltinPrompt,
-  getKbScopeMode, setKbScopeMode, getSysSandbox, setSandboxLimits, sweepSandbox } from '../api'
+  getKbScopeMode, setKbScopeMode, getSysSandbox, setSandboxLimits, sweepSandbox,
+  getDocgenSettings, setDocgenSettings } from '../api'
 import store from '../store'
 
 const tab = ref('llm')
@@ -559,6 +587,7 @@ onMounted(async () => {
   } catch (e) { /* 非 sys 忽略 */ }
   loadOps()                                    // D110：开箱引导需要 st（文档计数），进页即拉（ops 页签再点时幂等重拉）
   loadBuiltinPrompt()                          // D146：内置提示词（接口自己吞错：非 sys / 旧后端时面板留空）
+  loadDocgen()                                 // D159：出稿分工（同上，整卡不可点）
   loadScopeMode()                              // D149：选库口径（同上，非 sys 时单选不可点）
   sbTimer = setInterval(() => { if (tab.value === 'ops' && sb.value) loadSandbox() }, 10000)   // D150：运维页签上每 10 秒刷新沙箱占用
   try {
@@ -641,6 +670,32 @@ async function setScopeMode(mode) {
     scopeMode.value = scopeLoaded.value = r.mode || mode
     ElMessage.success('选库口径已保存，下一轮提问起生效')
   } catch (e) { ElMessage.error(String(e.message || e)); scopeMode.value = scopeLoaded.value } finally { scopeBusy.value = false }
+}
+
+// D159 出稿分工：complex / fast = 两个下拉的当前值；enabled = 演示流水线开关；loaded 标志 = 后端给了数据（非 sys / 旧后端时整卡不可点）；
+// snap = 已生效的那一份（与当前选择不同时「保存」可点）
+const dg = ref({ loaded: false, enabled: true, complex: '', fast: '', options: [], defaults: {} })
+const dgSnap = ref(''), dgSaving = ref(false)
+const dgKey = v => JSON.stringify([v.complex || '', v.fast || '', v.enabled !== false])
+const dgDirty = computed(() => dg.value.loaded && dgKey(dg.value) !== dgSnap.value)
+async function loadDocgen() {
+  try {
+    const r = await getDocgenSettings()
+    dg.value = { loaded: true, enabled: r.enabled !== false, complex: r.complex || '', fast: r.fast || '',
+      options: r.options || [], defaults: r.defaults || {} }
+    dgSnap.value = dgKey(dg.value)
+  } catch (e) { /* 非 sys / 旧后端：整卡不可点 */ }
+}
+async function saveDocgen() {
+  dgSaving.value = true
+  try {
+    const r = await setDocgenSettings({ complex: dg.value.complex, fast: dg.value.fast, enabled: dg.value.enabled })
+    dg.value.complex = r.complex || ''
+    dg.value.fast = r.fast || ''
+    dg.value.enabled = r.enabled !== false
+    dgSnap.value = dgKey(dg.value)
+    ElMessage.success('出稿分工已保存，下一轮提问起生效')
+  } catch (e) { ElMessage.error(String(e.message || e)) } finally { dgSaving.value = false }
 }
 
 // D150 沙箱面板：sb=接口全貌；sbForm=限额表单（与 sb.limits 同步）；SB_KINDS=四类任务的 (值, 中文名)

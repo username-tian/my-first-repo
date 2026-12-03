@@ -550,6 +550,7 @@ function statTip(m) {
   if (t.ttft_ms != null) parts.push('首字 ' + secOf(t.ttft_ms))
   if (t.decode_ms > 0) parts.push('生成 ' + secOf(t.decode_ms) + (m.stats?.completion_tokens ? '（' + m.stats.completion_tokens + ' token）' : ''))
   if (m.stats?.model) parts.push('模型 ' + m.stats.model + (m.stats.deep_from ? '（深度模式自动升档）' : ''))   // D141
+  if (m.stats?.auto_up) parts.push('出稿类请求在「自动」位上改用了快速任务模型 ' + m.stats.auto_up)   // D159
   return parts.length ? '耗时明细：' + parts.join(' · ') : '耗时明细：这一轮没有记录到分段耗时'
 }
 /** 截断后的「继续输出」：作为下一轮提问发出去（上下文里有上一条回答，模型会接着写） */
@@ -1151,6 +1152,8 @@ async function stream(question, opts = {}) {
       fileId: opts.regen ? null : (usedFiles[0]?.id ?? null),
       fileIds: opts.regen || !usedFiles.length ? null : usedFiles.map(f => f.id),
       model: modelsLive.value ? (modelSel.value || '') : '',
+      // D159：停在「自动」位（选中的就是注册表首项）时告诉服务端——出稿类请求这一轮由服务端改用出稿分工里的快速模型
+      modelAuto: modelsLive.value && !!models.value[0] && modelSel.value === models.value[0],
       docTitle: question.slice(0, 16),
       regen: !!opts.regen,
       regenQuery: opts.regenQuery || '',

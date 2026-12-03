@@ -10,6 +10,7 @@ Docker 容器化版本为规划项，见 code/deploy/docker-compose.yml（规划
 """
 import asyncio
 import datetime as dt
+import json
 import mimetypes
 import os
 import shutil
@@ -45,7 +46,7 @@ def _pdf_font() -> str:
 JOB_TYPES = {"fill": "模板填充", "watermark": "水印标",
              "convert": "格式转换", "bidcheck": "标书检查",
              "chatdoc": "对话生成文档", "chatppt": "对话生成 PPT",
-             "chatxls": "对话生成表格"}
+             "chatxls": "对话生成表格", "chatspec": "按规格生成 PPT"}
 TTL_SEC = 120  # 任务超时：到点 kill 子进程
 
 
@@ -291,6 +292,66 @@ async def spawn_chatxls(owner: str, title: str, content: str,
             t.add_done_callback(_bg_tasks.discard)
             return j.id
     return {"id": await _create_job(sjob, _create), "name": title, "ext": "xlsx", "queue_pos": _q}
+
+
+# ---------- 出稿规格（D159）：随演示产物保存的结构化规格，供「按意见重出一版」「只换版式重渲染」取用 ----------
+SPEC_DIR = os.path.join(UPLOADS, "specs")
+
+
+def spec_path(job_id: int) -> str:
+    """规格文件路径：只由任务号拼出来（不接收外部路径）。"""
+    os.makedirs(SPEC_DIR, exist_ok=True)
+    return os.path.join(SPEC_DIR, f"{int(job_id)}.json")
+
+
+def save_spec(job_id: int, spec: dict) -> str:
+    """规格落盘（先写临时文件再替换，读回不会读到半截）。"""
+    p = spec_path(job_id)
+    tmp = p + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(spec or {}, f, ensure_ascii=False)
+    os.replace(tmp, p)
+    return p
+
+
+def load_spec(job_id: int) -> dict | None:
+    """按任务号读回规格；文件不在 / 不是字典 / 解析失败一律返回 None。"""
+    try:
+        with open(spec_path(job_id), encoding="utf-8") as f:
+            data = json.load(f)
+        return data if isinstance(data, dict) else None
+    except (OSError, ValueError, TypeError):
+        return None
+
+
+async def spawn_chatspec(owner: str, title: str, spec: dict, style: str = "",
+                         wm: bool = True, animate: bool = False) -> dict:
+    """按规格 JSON 渲染演示文稿（D159 出稿流水线的最后一步，chat.py 调用）：规格先落盘，再建 chatspec 任务——
+    worker 里的版式引擎（ppt_layouts.py）按路径加载、按规格排 16 种版式。其余与 spawn_chatppt 同范式：
+    style 是样式包 id（也是版式引擎的主题 id），沙箱拒绝向上抛 SandboxBusy，由调用方决定怎么提示。"""
+    from . import sbox
+    _sty = _style_params(style)
+    sjob = await _reserve_slot(owner, f"{JOB_TYPES['chatspec']} {title[:60]}")
+    _q = sbox.position(sjob)
+
+    async def _create(sj):
+        async with async_session() as s:
+            j = DocJob(job_type="chatspec", input_name=title, owner=owner,
+                       status="running", created_at=dt.datetime.now().strftime("%H:%M"))
+            s.add(j)
+            await write(s, owner, "chat_ppt",
+                        f"{title}（按规格生成 PPT" + (f"·{style}" if style else "")
+                        + ("·动效" if animate else "") + ("" if wm else "·无水印") + "）")
+            await s.commit()
+            save_spec(j.id, spec)
+            _PENDING[j.id] = sj
+            t = asyncio.create_task(_run_job(j.id, "chatspec", title, owner,
+                                             extra={"spec": spec, "style": _sty, "wm": wm, "animate": animate,
+                                                    "theme": style or "business-clean"}, sjob=sj))
+            _bg_tasks.add(t)               # 持引用防 GC（D75）
+            t.add_done_callback(_bg_tasks.discard)
+            return j.id
+    return {"id": await _create_job(sjob, _create), "name": title, "ext": "pptx", "queue_pos": _q}
 
 
 async def recover_zombie_jobs() -> int:

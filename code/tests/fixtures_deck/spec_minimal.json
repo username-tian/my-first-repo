@@ -1,0 +1,29 @@
+{
+  "version": 1,
+  "kind": "pptx",
+  "title": "周例会纪要",
+  "chapters": [
+    {
+      "title": "本周进展",
+      "pages": [
+        {
+          "layout": "bullets",
+          "title": "三个项目按期推进",
+          "items": [
+            { "head": "甲项目", "points": ["需求评审完成"] },
+            { "head": "乙项目", "points": ["联调中"] },
+            { "head": "丙项目", "points": ["待立项"] }
+          ]
+        },
+        {
+          "layout": "cards",
+          "title": "下周两件事",
+          "items": [
+            { "head": "联调", "text": "周一完成接口联调。" },
+            { "head": "验收", "text": "周三提交验收材料。" }
+          ]
+        }
+      ]
+    }
+  ]
+}
