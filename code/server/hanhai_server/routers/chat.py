@@ -26,7 +26,7 @@ from ..auth import current_user, require_menu
 from .. import config as cfg
 from ..db import Agent, Conversation, DocJob, Message, User, async_session, engine
 from .. import llm_client as _llm
-from ..llm_client import DEFAULT_MAX_TOKENS, build_chain, strong_chain, stream_chat, complete
+from ..llm_client import DEFAULT_MAX_TOKENS, build_chain, stream_chat, complete
 from .. import turnstats
 from ..skills import PPT_ANY_RULE, PPT_ASK_RULE, SKILLS, skill_prompt
 from ..tools import ensure_ready, openai_schemas, run_tool
@@ -299,7 +299,7 @@ async def _last_work_file(conv_id: int | None, username: str, before_id: int | N
 
 
 def _file_direct_route(u: User, files, query: str):
-    """明确的文件意图（D151）：「把这个转成 PDF」「把 X 改成 Y」——平台直接做，不靠模型、不用开深度思考。
+    """明确的文件意图（D151）：「把这个转成 PDF」「把 X 改成 Y」——平台直接做，不靠模型、与工具挂不挂无关。
     只认整句就是这件事的提问，宁可不接也不误接；其余（复杂的改写、多步操作）照旧走模型 / 工具链。
     返回 None 或 {"tool", "label", "run": coroutine fn, "say": fn(result) -> str}。"""
     if not files or not query or len(query) > 200:
@@ -953,6 +953,45 @@ _ATTACH_FILE_TOOLS = ("不要检索知识库。用户要在这份文件上改动
 _TWO_ROUTE_NOTE = ("图片经视觉理解与文字识别两路独立读取，个别字符可能不一致；"
                    "金额、型号、账号等关键信息两路不一致时，请在回答中注明并提示以原图为准。")
 
+# D155：自由对话里的工具指引——本轮挂工具 / 明确不挂 / 探测轮（先不挂、由模型判断要不要）三种说法。
+# 网页端已没有「深度模式」开关，文案里不再出现「开启智能体能力」
+_TOOL_HINT_ON = "涉及本单位制度且需要依据时，先调用 kb_search 检索知识库再回答。"
+_TOOL_HINT_OFF = "涉及本单位制度且需要依据时，如实说明本轮未检索知识库，建议先选定知识库后再问。"
+_TOOL_HINT_PROBE = "涉及本单位制度且需要依据时，需要先用工具检索知识库。"
+_KB_RETRY_HINT = "可调用 kb_search 换关键词再查。"
+# 探测轮说明（追加在最后一条用户消息末尾）：模型只回「需要工具」→ 平台挂上工具把这一轮正式跑一遍；
+# 回别的 → 那就是正式回答，直接外发。依据：19 个工具的定义在 llama.cpp 模板里约 5300 token，本地 CPU 引擎
+# 冷预填 122 秒（2026-12-03 实测 4B）；不挂工具 0.84 秒。简单问答不该为用不上的工具付这笔钱
+_PROBE_NOTE = ("\n\n【工具探测】这一轮平台没有给你任何工具。请先判断：要完成本轮任务，你是否需要工具"
+               "（检索知识库 / 读文档原文 / 生成或修改文件 / 查数据）？需要 → 只输出「需要工具」这四个字；"
+               "不需要 → 直接输出完整回答，不要输出任何关于工具的说明。")
+_PROBE_HOLD = 16      # 探测轮先扣住的开头字数：够看清是不是「需要工具」，又不太拖慢直答的首字
+# 措辞是 2026-12-03 拿平台真实提示词在 4B 上比出来的（probe_wording_d155.py）：原先「必须——只回复需要工具」的写法
+# 4B 一次都不请求工具、还会编造「知识库里有差旅制度」；现在这句问法 3 个查库问题 3 次都要了工具，闲聊照常直答
+_NO_TOOL_RE = re.compile(r"\s*(?:不需要|无需|无须|不用|不必|不使用|不调用)(?:使用|调用|任何)*工具"
+                         r"(?:[，,]\s*(?:我)?(?:直接|将直接)?(?:回答|作答|输出|给出)(?:如下)?)?\s*[。.!！，,：:]?\s*")
+
+
+def _tool_request(txt: str) -> bool:
+    """探测轮的答复是不是「需要工具」：开头就是、或整句很短且提到工具；「不需要工具」是直答的回执，不算。"""
+    raw = txt or ""
+    t = raw.strip().strip("「」“”‘’\"'。.!！，,、 \n")
+    if not t or _NO_TOOL_RE.match(raw):
+        return False
+    return "工具" in t[:8] or ("工具" in t and len(t) <= _PROBE_HOLD)
+
+
+def _strip_tool_receipt(txt: str) -> str:
+    """直答开头的「不需要工具。」是协议回执，不进正文（只在开头剥一次）。"""
+    return _NO_TOOL_RE.sub("", txt or "", count=1)
+
+
+def _probe_content(content: str) -> str:
+    """探测轮的用户消息：把「先调用某工具」类的指令换成不依赖工具的说法（本轮没挂工具），再附探测说明。"""
+    for a, b in ((_TOOL_HINT_ON, _TOOL_HINT_PROBE), (_KB_RETRY_HINT, ""), (_ATTACH_FILE_TOOLS, _ATTACH_NO_TOOL)):
+        content = content.replace(a, b)
+    return content + _PROBE_NOTE
+
 
 def _attach_context(items: list) -> tuple[str, list[tuple[str, str]], list[str]]:
     """把各附件的读取结果（_read_one 的返回）拼成送给模型的附件说明，返回
@@ -1445,6 +1484,18 @@ def _explicit_fmt(query: str) -> str:
     return max(hits)[1] if hits else ""
 
 
+# D155：「点名了格式 + 要我做出来 / 转过去」的轮次——写一份 Word、做个 PPT、导出 Excel、把这份转成 PDF。这类轮
+# 一定用得上工具（自由对话里出 Word 只有出稿工具这一条路；探测轮里模型爱直接把全文贴出来，用户就拿不到文件），
+# 所以不探测、直接挂。只是提到格式（「PPT 和 Word 有什么区别」）不算
+_FILE_VERBS = _WRITE_KW + _GEN_KW + _NEW_DOC_KW + ("转成", "转换", "导出", "另存", "写成", "整理成", "排成", "做成",
+                                                 "改成", "变为", "输出", "保存为", "存成")
+
+
+def _file_turn(query: str) -> bool:
+    q = query or ""
+    return bool(_explicit_fmt(q)) and any(k in q for k in _FILE_VERBS) and not _wants_no_doc(q)
+
+
 def _wants_revise(query: str) -> bool:
     """是对上一份产物的修改意见（而非新任务 / 纯问答）。
     样式名（商务 / 科技 / 蓝色…是常用词）只用于选包，不单独触发继承：「商务差旅标准是多少」是问答，
@@ -1614,11 +1665,13 @@ class ChatIn(BaseModel):
     model: str = ""                 # 本次回答使用的模型（空=默认模型）
     regen: bool = False             # 重新生成：复用会话内最后一条提问，删除其后旧答案
     regen_query: str = ""           # 编辑重发（D68 网页版内核模式）：regen 时替换最后一条提问内容
-    think: bool = False             # 深度思考（推理模型）：True=请求上游输出思考段。D137 起默认关——
-                                    # 网页端默认本来就是关的（D126 快路径）；API 不传 think 也按关算
+    think: bool = False             # 思考段（接口调用方用）：True=请求上游输出思考段，不换模型。D137 起默认关；
+                                    # D155 起网页端没有「深度模式」开关，不再上送 think，只有 API 调用方会显式传
                                     # （评测报告 2.4：默认档 + 思考是最慢的一档，170 秒对 15 秒）
-    caps: dict = {}                 # 能力开关（D81 接真）：{t2i,i2t,vid,nav,ctx,ppt,agent: bool}
-                                    # 前端面板状态随流上送；后端消费 ctx/i2t/agent，其余决定入口显隐
+    caps: dict = {}                 # 能力开关（D81 接真）：{t2i,i2t,vid,nav,ctx,ppt,agent}
+                                    # 前端状态随流上送；后端消费 ctx/i2t/agent，其余决定入口显隐。
+                                    # agent：True / 不传＝强档直接挂工具（D66）；False＝不挂（D82）；
+                                    # "auto"＝先不挂、模型判断需要才挂（D155，网页端用）
     wm: bool | None = None          # 产物水印（D139）：仅策略 optional 时生效，None=带
     style: str | None = ""         # 产物版式（D141）：前端会话内选定的样式包 id，空=未选（走点名/继承/自动）
                                     # D141 回归：前端未选版式时上送 style=null（api.js），这里原为 `str = ""`，
@@ -1904,6 +1957,9 @@ async def _chat_stream_impl(body: ChatIn, u: User, _turn) -> StreamingResponse:
     # D139 产物意图继承：找会话上一份产物（格式 / 文件名 / 样式）。hist 带不下的（已滚动摘要）
     # 回退查库最近 40 条回答；重新生成时 hist 已截到最后一条提问之前，旧产物不会被当成「上一份」
     prev_ext = prev_title = prev_style = ""
+    # D155：会话里上一条回答用过工具 → 本轮直接挂工具、不做探测（工具版前缀在这个会话的槽上已经暖了，
+    # 插一轮无工具的探测反而要把缓存打掉重算两分钟）
+    _prev_tools = next(((m.meta or {}).get("tools") for m in reversed(hist) if m.role == "assistant"), None) or []
     _pa = next(((m.meta or {}) for m in reversed(hist) if m.role == "assistant"
                 and (m.meta or {}).get("artifact_ext")), None)
     if _pa is None and conv_id:
@@ -2031,7 +2087,8 @@ async def _chat_stream_impl(body: ChatIn, u: User, _turn) -> StreamingResponse:
     async def gen():
         _stats: dict = {}       # 本轮模型调用的回执（实际服务模型 / usage / 逐次调用计时 / 结束原因）
         _rec["stats"] = _stats
-        _deep_from = ""         # D141：深度模式自动升档记录（"原链首→强档"）；必须在此赋初值——finally 里的 _stats_payload 读它
+        _deep_from = ""         # D141 曾记录「深度模式自动升档」；D155 起开关已去掉、新回答恒为空，字段只为回显旧消息保留
+                                  # （finally 里的 _stats_payload 读它，必须在此赋初值）
         _err_code, _err_msg = "", ""
         _load = _llm.engine_load()
         from .. import sbox as _sbox
@@ -2087,25 +2144,17 @@ async def _chat_stream_impl(body: ChatIn, u: User, _turn) -> StreamingResponse:
         # 托管工具（模型自己决定何时查库/出稿）。
         _chain = build_chain(body.model, u.username)
         _strong = bool(_chain) and cfg.tier_at_least(_chain[0][0])   # D96：档位跟注册表 tier，flagship ≥ strong
-        # D141 深度模式升档：网页端「深度模式」承诺「会自己查知识库、调用工具」，那是强档待遇
-        # （_tools_on 要 _strong）。链首不在强档（快速档 4B / 未标注档位的本地 30B）时自动切到
-        # 强档链（strong_chain：注册表第一个 ≥strong 且可达的条目）；没有强档（离线机全本地且
-        # 管理员未标注）就按原链走，只记事实，不替用户挡路。deep_from 落 stats/meta 供界面回显。
-        if body.think and not _strong:
-            _sc, _sn, _sd = strong_chain(u.username)
-            if _sc and not _sd and _sn in cfg.user_model_names(u.username, "chat"):   # D20 按人开放：强档不对该账号开放就不升
-                _deep_from = (_chain[0][0] if _chain else "") + "→" + _sn
-                _chain, _strong = _sc, True
-                log.info("deep-mode upgrade user=%s %s", u.username, _deep_from)
-        # D82 智能体开关（能力面板 caps.agent）：强档托管工具改为用户可控——关＝纯
-        # 问答（不挂 tools、指令撤下工具指引，D66 松绑待遇保留）；缺省 True 维持 D66
-        # API 语义（不传 caps 的调用方与 d66/d67 套件不受影响）。本地档恒关不看此
-        # 开关（llm_client 对本地端点剥 tools 的双保险不动，4B 防幻觉体系原样）。
-        # D126 快路径走此开关而非 think 重载：网页端「深度思考」关时前端随流发
-        # caps.agent=false（10 个工具 schema 实测占提示词 87%，CPU 冷预填 64s→2s
-        # 的差距全在这）；think 只管思考段，API 语义不动（d66/d82 用 think:false
-        # 测工具链，重载会撞翻 D66 行为——第一版实锤后回退）。
-        _tools_on = _strong and (body.caps or {}).get("agent", True)
+        # D155：「深度模式」开关已去掉（用户要求：它绑死一个模型，没法指定模型）。think 只管思考段，
+        # 不再触发任何换模型；此前 D141 的自动升档（链首不在强档 → 切 strong_chain）随之删除。
+        # deep_from 只为回显旧消息保留，新回答恒为空。
+        # D82 智能体开关（能力开关 caps.agent）：强档托管工具可控——False＝纯问答（不挂 tools、
+        # 指令撤下工具指引，D66 松绑待遇保留）；不传 / True＝直接挂，维持 D66 API 语义（d66/d82
+        # 套件与 API 调用方不受影响）。
+        # D155 "auto"（网页端随流上送）：工具挂不挂由模型先判断——第一轮不挂工具问一句，模型回
+        # 「需要工具」才挂上正式跑（见下方探测轮）。本地 CPU 引擎上 19 个工具的定义冷预填要两分钟，
+        # 简单问答不该付这笔钱；而明确的出稿 / 改稿 / 改格式轮和已经用过工具的会话直接挂，不多问。
+        _agent = (body.caps or {}).get("agent", True)
+        _tools_on = _strong and _agent is not False
         # D151：挂了工具时，附件说明里「不要调用其他工具」只该拦住知识库检索（D118b 防的是放着全文去查库）——
         # 用户要在这份文件上改动时得用文件工具出文件，否则模型把改好的全文贴在对话里、用户拿不到 Word
         if _tools_on and file_ctx:
@@ -2182,12 +2231,8 @@ async def _chat_stream_impl(body: ChatIn, u: User, _turn) -> StreamingResponse:
                 # 常识问题可按库外知识简答并标注（D66）；strict 只说明库内没有。身份类问题（D146）不在此列
                 base_instr = _KB_NO_BASIS_INSTR[_scope]
             else:
-                # D82：智能体关闭时不挂工具，指令里的工具指引同步撤下（否则模型被要求
-                # 调用一个本轮不存在的工具），改为如实告知需选库或开智能体。
-                _tool_hint = ("涉及本单位制度且需要依据时，先调用 kb_search 检索知识库再回答。"
-                              if _tools_on else
-                              "涉及本单位制度且需要依据时，如实说明本轮未启用知识库检索，"
-                              "请选定知识库或开启智能体能力后再问。")
+                # D82：不挂工具时指令里的工具指引同步撤下（否则模型被要求调用一个本轮不存在的工具）
+                _tool_hint = _TOOL_HINT_ON if _tools_on else _TOOL_HINT_OFF
                 if skill_sys or persona:
                     # D153：技能 / 专家在场——按轮指令不再写「你是瀚海明微平台的 AI 助手」（与 system 里的
                     # 角色设定互相打架，尾部指令离输出更近、本地模型就照它办），改为按所选设定交付；防幻觉底线保留
@@ -2228,7 +2273,7 @@ async def _chat_stream_impl(body: ChatIn, u: User, _turn) -> StreamingResponse:
                 # D149：先依据引用作答；引用没覆盖的一般性常识可标注「库外参考」补充，本单位的具体制度 /
                 # 数字 / 条款不得凭库外知识作答；引用与问题无关时先说明库内没有（此前不要求声明，
                 # d40 Q2：半相关引用下模型直接按常识给了年会节目单）。strict 口径只依据库内作答
-                base_instr = _KB_QA_INSTR[_scope] + ("可调用 kb_search 换关键词再查。" if _tools_on else "")
+                base_instr = _KB_QA_INSTR[_scope] + (_KB_RETRY_HINT if _tools_on else "")
             else:
                 # 2026-11-14 过度拒答修复（巡检 P1，3/3 复现）：原「引用无关不得使用，直接
                 # 回答不知道」让 4B 对 0.5x 半相关引用（如「报销材料」×《财务报销管理细则》
@@ -2575,7 +2620,71 @@ async def _chat_stream_impl(body: ChatIn, u: User, _turn) -> StreamingResponse:
                             local=_ctx_local, ctx_tokens=_ctx_cap)
                         _toolctx_budget = _ctx_budget - _mixed_tokens(
                             json.dumps(_tool_schemas or [], ensure_ascii=False))
-                        for _round in range(8):
+                        # D155 探测轮：网页端（caps.agent="auto"）先不挂工具问一句。明确的出稿 / 改稿 / 改格式轮、
+                        # 点名了格式的文件请求和上一轮用过工具的会话不探测，直接挂
+                        _probe = (_tools_on and _agent == "auto"
+                                  and not (_fmt_only or _inherit or body.as_doc or pdf_out or _file_turn(query))
+                                  and not _prev_tools)
+                        _probe_hit = False
+                        if _probe:
+                            _pmsgs = list(_msgs)
+                            _pmsgs[-1] = {"role": "user", "content": _probe_content(_pmsgs[-1]["content"])}
+                            _phold, _live = "", False
+                            # 探测轮自己的收流开关：判定「需要工具」或用户点了停止都置位（_beating 只认一个事件，
+                            # 由一个旁观协程把 _cancel_ev 转接过来）——走它现成的取消通道，上游连接确定性关闭
+                            _probe_ev = asyncio.Event()
+
+                            async def _probe_link() -> None:
+                                await _cancel_ev.wait()
+                                _probe_ev.set()
+
+                            _link = asyncio.ensure_future(_probe_link())
+                            try:
+                                async for kind, txt in _beating(stream_chat(
+                                        _pmsgs, _chain, think=body.think, temperature=_temp, stats=_stats, tools=None,
+                                        max_tokens=_out_room(_pmsgs), conv_id=conv_id), cancel=_probe_ev):
+                                    if kind == "wait":
+                                        yield await _wait_event(txt)
+                                    elif kind == "delta":
+                                        if _live:      # 已判定是正式回答：直通
+                                            full += txt
+                                            yield f"data: {json.dumps({'type': 'delta', 'text': txt}, ensure_ascii=False)}\n\n"
+                                            continue
+                                        _phold += txt  # 先扣住开头：看清是不是「需要工具」
+                                        if _tool_request(_phold):
+                                            _probe_hit = True
+                                            _probe_ev.set()
+                                            continue
+                                        if len(_phold) > _PROBE_HOLD:
+                                            _live = True
+                                            _phold = _strip_tool_receipt(_phold)   # 开头的「不需要工具。」是回执，不进正文
+                                            full += _phold
+                                            if _phold:
+                                                yield f"data: {json.dumps({'type': 'delta', 'text': _phold}, ensure_ascii=False)}\n\n"
+                                            _phold = ""
+                                    elif kind == "think":
+                                        yield f"data: {json.dumps({'type': 'think', 'text': txt}, ensure_ascii=False)}\n\n"
+                                    else:   # switch：降级提示透传但不计入回答正文
+                                        yield f"data: {json.dumps({'type': 'delta', 'text': txt}, ensure_ascii=False)}\n\n"
+                            finally:
+                                _link.cancel()
+                            if not _probe_hit and not _cancel_ev.is_set() and _phold:   # 短答（没过扣留线）整句就是正式回答
+                                _phold = _strip_tool_receipt(_phold)
+                                full += _phold
+                                if _phold:
+                                    yield f"data: {json.dumps({'type': 'delta', 'text': _phold}, ensure_ascii=False)}\n\n"
+                                _phold = ""
+                            _probe_answered = bool(_probe and not _probe_hit and full.strip())   # 探测轮即正式回答
+                            log.info("chat tools-probe conv=%s user=%s -> %s", conv_id, u.username,
+                                     "tools" if (_probe and not _probe_answered) else "direct")
+                        else:
+                            _probe_answered = False
+                        _answer_msgs = _pmsgs if _probe_answered else messages   # 实际产出回答的那套消息（追问建议续写用）
+                        if _probe_answered:
+                            # 本轮没挂过工具：回答后的追问建议请求也不带工具表——D128 的建议请求靠「与主请求同一前缀」
+                            # 命中引擎缓存，探测轮是无工具前缀，带上工具表就是另一套前缀（隔离实例实测 4B 上白等 2 分钟）
+                            _tool_schemas = None
+                        for _round in range(0 if _probe_answered else 8):
                             if _cancel_ev.is_set():     # D140 用户停止：不再发下一轮模型请求
                                 break
                             if _round == 5:
@@ -2643,8 +2752,11 @@ async def _chat_stream_impl(body: ChatIn, u: User, _turn) -> StreamingResponse:
                                     # 按最高分判等于一律拦截（同下方自动出稿 F10 修法）。
                                     _kb_weak = ((kb_task == "summary" and not _cites_seen)
                                                 or (kb_task == "gen" and _best_basis(_cites_seen) < 0.05))
+                                    # D155：这道门只管「依库」任务（选了库 / 全库检索）。没选库的自由对话没有库可依——
+                                    # 用户点名要写的东西照出（隔离实例实测：自由对话里「写一份通知，生成 Word」被拦成
+                                    # 「出稿拦截」，模型转而查库、最后回一段「抱歉没能生成文档」，此前深度模式下同样如此）
                                     if (c.get("name") == "gen_doc" and not file_ctx
-                                            and not (body.as_doc or pdf_out)
+                                            and not (body.as_doc or pdf_out) and body.kb_ids != []
                                             and kb_task in ("summary", "gen") and _kb_weak):
                                         _out = {"label": "出稿拦截",
                                                 "result": '{"error": "检索依据不足（无实质相关'
@@ -3063,6 +3175,10 @@ async def _chat_stream_impl(body: ChatIn, u: User, _turn) -> StreamingResponse:
         # 通知」因库里没有相关制度而不出稿）。
         if body.as_doc or pdf_out or _inherit_doc or file_ctx:
             _no_basis = False
+        elif kb_task == "gen" and body.kb_ids == []:
+            # D155：自由对话（没选库）里没有「库内依据」可讲——用户要平台替他写的东西照出文件；
+            # 讲解类问句（「通知怎么写」）不算。依库起草仍按下面的依据分判
+            _no_basis = not _wants_writing(query)
         elif kb_task == "gen":
             _no_basis = _best_basis(_cites_seen) < 0.05
         else:
@@ -3178,7 +3294,7 @@ async def _chat_stream_impl(body: ChatIn, u: User, _turn) -> StreamingResponse:
                         _sug = await complete(
                             ([{"role": "user", "content": f"{_sp}\n\n问：{query[:400]}\n\n答：{full[:1000]}"}]
                              if not _same else
-                             messages + [{"role": "assistant", "content": full[:1500]}])
+                             _answer_msgs + [{"role": "assistant", "content": full[:1500]}])
                             + ([] if not _same else [{"role": "user", "content": _sp}]),
                             _sug_chain, think=False, max_tokens=200, stats=_sg_stats,
                             tools=_tool_schemas if _same else None,   # 同一引擎：与主请求同一工具表，前缀逐 token 一致才命中缓存（D128）

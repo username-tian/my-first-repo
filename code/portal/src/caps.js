@@ -14,7 +14,8 @@ export const CAP_DEF = {
   ctx: true,       // 已废弃（D127）：压缩改手动按钮（POST /chat/convs/{id}/ctx/compress，
                    // 摘要落库可撤销），后端不再消费此键；保留仅为旧客户端兼容
   ppt: true,       // PPT 制作：导出 PPT 按钮显隐
-  agent: true      // 智能体：强档模型自主工具，本地档位不生效
+  agent: true      // 智能体：强档模型自主工具，本地档位不生效。对话页上送时覆盖为 'auto'
+                   // （D155：先不挂工具、模型判断需要才挂——网页端已没有深度模式开关）
 }
 
 const caps = ref({ ...CAP_DEF })

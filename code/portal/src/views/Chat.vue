@@ -27,7 +27,7 @@
         <PromptBox ref="heroBox" v-model="q" variant="hero" :disabled="busy || ctxBusy" :busy="busy"
                    :kbs="kbOptions" :kb-sels="kbSels" :skills="skills" :skill-sel="skillSel" :assistant-name="assistantName"
                    :attach-names="attachNames" :models="models" :model-sel="modelSel" :fast-model="models[0] || ''"
-                   :think-on="thinkOn" :models-live="modelsLive" :wm-on="wmOn" :wm-optional="wmOptional" :sandbox="sandbox"
+                   :models-live="modelsLive" :wm-on="wmOn" :wm-optional="wmOptional" :sandbox="sandbox"
                    @send="send" @stop="stopGen" @attach="attachInput?.click()" @toggle-kb="toggleKb" @set-kbs="setKbs"
                    @pick-skill="v => skillSel = v" @clear-skill="skillSel = ''" @clear-assistant="clearAssistant"
                    @remove-attach="removeAttach" @open-attach="openAttach" @pick-mode="pickMode" @pick-model="pickModel" @toggle-wm="toggleWm" />
@@ -236,7 +236,7 @@
                        :disabled="ctxBusy" :busy="busy"
                        :kbs="kbOptions" :kb-sels="kbSels" :skills="skills" :skill-sel="skillSel" :assistant-name="assistantName"
                        :attach-names="attachNames" :models="models" :model-sel="modelSel" :fast-model="models[0] || ''"
-                       :think-on="thinkOn" :models-live="modelsLive" :wm-on="wmOn" :wm-optional="wmOptional" :sandbox="sandbox"
+                       :models-live="modelsLive" :wm-on="wmOn" :wm-optional="wmOptional" :sandbox="sandbox"
                        @send="send" @stop="stopGen" @attach="attachInput?.click()" @toggle-kb="toggleKb" @set-kbs="setKbs"
                        @pick-skill="v => skillSel = v" @clear-skill="skillSel = ''" @clear-assistant="clearAssistant"
                        @remove-attach="clearAttach(false)" @open-attach="openAttach" @pick-mode="pickMode" @pick-model="pickModel" @toggle-wm="toggleWm" />
@@ -446,17 +446,23 @@ function removeAttach(i) {
   ElMessage.info(`已移除附件《${f.name}》`)
 }
 
-// ---------- 模型：自动（快速档）/ 深度思考 / 高级指定 ----------
-const models = ref([]), modelSel = ref(''), modelsLive = ref(false), modelsAgent = ref([])
-/** 深度档（D141）＝服务端强档名单里对当前账号开放、且不是快速档（ms[0]）的第一个——管理员标注的
- *  30B/旗舰都在内（快速档 4B 也可能被标 strong，要跳过）；名单为空时退注册表第二项。
- *  服务端深度模式还有兜底升档，这里只管胶囊显示与联动 */
-const deepModel = computed(() => {
-  const ms = models.value
-  return modelsAgent.value.find(n => ms.includes(n) && n !== ms[0]) || ms[1] || ''
+// ---------- 模型：自动（快速档）/ 高级指定 ----------
+// D155：「深度模式」开关已去掉（用户要求）——它开着就换成固定的强档模型，没法指定模型。
+// 要不要用工具（查知识库 / 读原文 / 出文件 / 改文件）不再让用户选：随流上送 caps.agent='auto'，
+// 服务端先不挂工具问一句，模型判断需要才挂上正式跑（19 个工具的定义在本地 CPU 引擎上冷预填要两分钟，
+// 简单问答不该等）。think 也不再上送（接口调用方才用）。
+const models = ref([]), modelSel = ref(''), modelsLive = ref(false)
+/** 手选记忆（D125）：切过就记住，下次进对话页直接用；停在快速档（＝「自动」）不记 */
+watch(modelSel, v => {
+  if (!modelsLive.value) return
+  if (v && v !== models.value[0]) localStorage.setItem('hh_model', v)
+  else localStorage.removeItem('hh_model')
 })
-// 深度模式（原「深度思考」）默认关（D125：问 1+1 直出，要深答再开）；开启＝强档模型 + 思考段 + 知识库/工具编排
-const thinkOn = ref(localStorage.getItem('hh_think') === '1')
+function pickMode(mo) {
+  // 菜单里只剩「自动」：回到快速档模型（上面的 watch 会顺带清掉手选记忆）
+  if (mo === 'auto') modelSel.value = models.value[0] || ''
+}
+function pickModel(m) { modelSel.value = m }
 // 文档水印（D139）：系统策略 optional 时输入框出现「水印」胶囊；开关按账号记在本地，默认开（涉密基线）
 const wmOn = ref(true)
 const wmOptional = computed(() => store.user?.doc_wm === 'optional')
@@ -476,19 +482,6 @@ function artNote(a) {
   if (a?.wm === false) parts.push('无水印')
   return parts.join(' · ')
 }
-/** 手选记忆（D125）：切过就记住，下次进对话页直接用 */
-watch(modelSel, v => { if (v && modelsLive.value) localStorage.setItem('hh_model', v) })
-function pickMode(mo) {
-  const ms = models.value, on = mo === 'deep'
-  thinkOn.value = on
-  localStorage.setItem('hh_think', on ? '1' : '0')
-  // 深度模式联动模型：开→快速档升深度档（deepModel＝强档名单首个），关→深度档回快速档；只动「联动位」，手选的其它模型不打扰
-  // （D141 服务端兜底：深度模式下链首不在强档会自动升到强档链，stats.deep_from 回显「自动升档」）
-  const dm = deepModel.value
-  if (on && modelSel.value === ms[0] && dm) modelSel.value = dm
-  else if (!on && modelSel.value === dm && ms[0]) modelSel.value = ms[0]
-}
-function pickModel(m) { modelSel.value = m }
 
 /** 草稿跨页保留（D125）：未发送的输入/附件/上下文选择存 sessionStorage，回来原样找回 */
 const DRAFT_KEY = 'hh_chat_draft'
@@ -577,7 +570,6 @@ async function loadSelectors() {
   try {
     const m = await api('/api/llm/models', { silent: true })
     models.value = m.models
-    modelsAgent.value = Array.isArray(m.agent) ? m.agent : []   // D66/D96 强档名单（≥strong）；D141 深度模式联动用
     // 默认＝注册表第一项（快速档）；用户上次手选优先（hh_model 记忆）
     const saved = localStorage.getItem('hh_model')
     modelSel.value = (saved && m.models.includes(saved)) ? saved : (m.models[0] || m.default)
@@ -1153,13 +1145,12 @@ async function stream(question, opts = {}) {
       regen: !!opts.regen,
       regenQuery: opts.regenQuery || '',
       pendingId,   // D140 幂等键
-      think: thinkOn.value,
       style: convStyle.value || null,   // D141：任务内选定的版式（null=未选，服务端自动判）
       // 文档水印（D139）：只有系统策略 optional 时用户才有话语权；否则 null 交给策略
       wm: wmOptional.value ? wmOn.value : null,
-      // 深度思考关＝不挂智能体工具（10 个工具 schema 占提示词 87%，冷预填 64s→2s 全在这）；
-      // 开＝深度档全能力（工具+思考）。走 D82 现成 caps.agent 开关，think 本身只管思考段
-      caps: { ...caps.value, agent: thinkOn.value }
+      // 工具（查知识库 / 读原文 / 出文件 / 改文件）要不要挂由模型先判断（D155）：agent='auto' → 服务端第一轮不挂工具，
+      // 模型回「需要工具」才挂上正式跑。此前深度模式关＝agent=false（完全不挂）、开＝true（恒挂，冷预填两分钟）
+      caps: { ...caps.value, agent: 'auto' }
     })
     // 用户点了停止、读循环被 cancel 后正常收尾（reader.cancel 不抛错，走不到下面的 catch）：服务端把这一轮
     // 按 cancelled 落盘，界面如实标「已停止 · 回答不完整」——此前被当成「连接提前结束」报错
@@ -1333,6 +1324,7 @@ watch(() => route.query.conv, v => {
 watch(() => store.newTick, () => { if (route.name === 'chat') newChat() })
 
 onMounted(async () => {
+  localStorage.removeItem('hh_think')   // D155：深度模式开关已去掉，清掉旧版留下的状态
   await store.loadConvs()
   await loadSelectors()
   try { stylePacks.value = (await api('/api/styles', { silent: true })).styles || [] } catch (e) { /* 空目录=默认版式 */ }

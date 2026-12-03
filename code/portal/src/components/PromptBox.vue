@@ -59,27 +59,22 @@
         </div>
       </el-popover>
 
-      <!-- 模型：自动（默认）/ 深度模式 / 高级指定 -->
+      <!-- 模型：自动（默认）/ 高级指定（D155：「深度模式」开关已去掉——它绑死一个模型；要不要用工具由模型自己判断） -->
       <el-popover :placement="variant === 'hero' ? 'bottom-end' : 'top-end'" :width="304" trigger="click" popper-class="hh-pbpop">
         <template #reference>
           <button class="hh-pillbtn" type="button" :disabled="!modelsLive"
-                  :title="modelsLive ? '自动：日常问题快速作答；复杂问题可切到深度模式（强档模型 + 知识库 + 工具）' : '推理服务未接入，请联系系统管理员'">
-            <el-icon :size="14"><component :is="thinkOn ? MagicStick : Cpu" /></el-icon>{{ modelLabel }}<el-icon class="car" :size="12"><ArrowDown /></el-icon>
+                  :title="modelsLive ? '模型：自动用快速档，也可以指定；查知识库、出文件、改文件这些事平台会按需要自动调用工具，不用手动切换' : '推理服务未接入，请联系系统管理员'">
+            <el-icon :size="14"><Cpu /></el-icon>{{ modelLabel }}<el-icon class="car" :size="12"><ArrowDown /></el-icon>
           </button>
         </template>
         <div class="pop">
           <button type="button" class="pop-i" :class="{ sel: isAuto }" @click="$emit('pick-mode', 'auto')">
             <el-icon :size="14"><Cpu /></el-icon>
-            <span class="nm">自动<small class="d">日常问题快速作答</small></span>
+            <span class="nm">自动<small class="d">用快速档模型，日常问题快速作答</small></span>
             <el-icon v-if="isAuto" class="ok" :size="14"><Check /></el-icon>
           </button>
-          <button type="button" class="pop-i" :class="{ sel: thinkOn }" @click="$emit('pick-mode', 'deep')">
-            <el-icon :size="14"><MagicStick /></el-icon>
-            <span class="nm">深度模式<small class="d">复杂问题更准：强档模型 + 思考段，会自己查知识库、调用工具，首答较慢</small></span>
-            <el-icon v-if="thinkOn" class="ok" :size="14"><Check /></el-icon>
-          </button>
           <div class="pop-h">高级：指定模型</div>
-          <button v-for="m in models" :key="m" type="button" class="pop-i mono" :class="{ sel: !thinkOn && !isAuto && modelSel === m }"
+          <button v-for="m in models" :key="m" type="button" class="pop-i mono" :class="{ sel: !isAuto && modelSel === m }"
                   @click="$emit('pick-model', m)">
             <span class="nm">{{ m }}</span><span v-if="m === fastModel" class="tag">快速</span>
           </button>
@@ -113,7 +108,7 @@
 <script setup>
 /** 输入框（2026-11-24 工作台改版；取代原 CtxAdd「＋」弹层）：首页大输入框（hero）与任务页
  *  底部输入条（inline）共用一个组件——一句话描述任务 + ＋附件 + 知识范围 + 模型（自动 /
- *  深度思考 / 高级指定）+ 发送/停止。行首「/」调用技能、「@」选知识库。
+ *  高级指定）+ 发送/停止。行首「/」调用技能、「@」选知识库。
  *  纯受控组件：业务状态全部留在父级（Chat.vue 单一数据源），这里只回传意图。
  *  口径提醒：「知识范围：未选择」＝不检索直接回答（后端 kb_ids=[]）；选了库才会带出处。 */
 import { computed, nextTick, reactive, ref, watch } from 'vue'
@@ -136,7 +131,6 @@ const props = defineProps({
   models: { type: Array, default: () => [] },
   modelSel: { type: String, default: '' },
   fastModel: { type: String, default: '' },              // 注册表首项（快速档）＝「自动」位
-  thinkOn: { type: Boolean, default: false },
   modelsLive: { type: Boolean, default: false },
   wmOn: { type: Boolean, default: true },                // D139：文档水印开关状态（父级按账号持久化）
   wmOptional: { type: Boolean, default: false },         // 系统策略 optional 时才显示水印胶囊
@@ -182,12 +176,10 @@ const scopeLabel = computed(() => {
 })
 const allOn = computed(() => props.kbs.length > 0 && props.kbSels.length === props.kbs.length)
 
-/** 「自动」＝快速档且未开深度模式；深度模式开启时胶囊直接显示「深度模式」（D141 改名：
- *  它不只是「多想一段」，而是强档模型 + 思考段 + 知识库/工具编排的整套待遇） */
-const isAuto = computed(() => props.modelsLive && !props.thinkOn &&
-  (!props.modelSel || props.modelSel === props.fastModel))
+/** 「自动」＝停在快速档模型上；指定了别的模型就显示模型名（D155：深度模式开关已去掉，不再有「深度模式」这个显示态） */
+const isAuto = computed(() => props.modelsLive && (!props.modelSel || props.modelSel === props.fastModel))
 const modelLabel = computed(() => !props.modelsLive ? '未接入'
-  : props.thinkOn ? '深度模式' : isAuto.value ? '自动' : props.modelSel)
+  : isAuto.value ? '自动' : props.modelSel)
 
 // ---------- 联想菜单（/ 技能、@ 知识库）----------
 const menu = reactive({ open: false, kind: 'skill', start: 0, idx: 0, items: [] })

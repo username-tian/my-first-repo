@@ -479,53 +479,231 @@ def test_tool_final_round_wait_frames_are_not_emitted_as_delta_text(env, monkeyp
     assert not any(str(e["text"]).strip().isdigit() for e in texts)      # 秒数不得混进正文
 
 
-# ---------- D141 深度模式升档：深度模式承诺「会自己查知识库、调用工具」＝强档待遇 ----------
+# ---------- D155：深度模式开关去掉——think 不换模型；网页端工具改为「模型先判断」 ----------
 
-def test_deep_mode_upgrades_non_strong_chain(env, monkeypatch):
-    """think=true 且链首不在强档（快速档 4B / 管理员未标注的本地 30B）→ 自动切 strong_chain（≥strong 且对该账号
-    开放），stats/meta 落 deep_from="原链首→强档"；不开深度模式、或没有可用强档（离线全本地未标注 / 强档不对
-    该账号开放）→ 原链照走、deep_from 为空——不替用户挡路。"""
+def test_think_flag_never_switches_model(env, monkeypatch):
+    """D141 的自动升档已删除（用户要求去掉深度模式开关：它绑死一个模型）：think=true 且链首不在强档 →
+    仍是用户选的模型，不挂工具，deep_from 为空；强档链首 + think=true → 链不变、按 caps.agent 挂工具。"""
     fast = [("q-fast", "http://127.0.0.1:9/v1", "", {"max_tokens": 512})]
     strong = [("q-strong", "http://127.0.0.1:9/v1", "", {"max_tokens": 512})]
-    box = {"strong": strong, "allowed": ["q-fast", "q-strong"]}
     monkeypatch.setattr(chat.cfg, "tier_at_least", lambda name: name == "q-strong")
-    monkeypatch.setattr(chat.cfg, "user_model_names", lambda *a, **k: box["allowed"])
+    monkeypatch.setattr(chat.cfg, "user_model_names", lambda *a, **k: ["q-fast", "q-strong"])
     monkeypatch.setattr(chat, "build_chain", lambda want="", username="": strong if want == "q-strong" else fast)
-    monkeypatch.setattr(chat, "strong_chain", lambda username="": (box["strong"], "q-strong", False))
+    assert not hasattr(chat, "strong_chain"), "D155 起深度模式不再升档换模型"
     seen = []
 
     async def fake_stream(msgs, chain, **kw):                                   # 记下真正交给模型的链
-        seen.append({"msgs": msgs, "chain": chain, "kw": kw})
+        seen.append({"chain": chain, "kw": kw})
         st_ = kw.get("stats")
         if st_ is not None:
             st_["model"] = "fake"
             set_finish("stop")(st_)
         yield ("delta", "回答")
     monkeypatch.setattr(chat, "stream_chat", fake_stream)
-    st, _, evs = ask(env, {"query": "帮我分析一下这份材料的要点", "think": True, "caps": {"agent": True, "i2t": False}})
-    assert st == 200
-    assert seen[0]["chain"][0][0] == "q-strong"                                 # 链首已换成强档
-    assert seen[0]["kw"].get("tools")                                           # 强档待遇：工具挂上（caps.agent=true）
+    st, _, evs = ask(env, {"query": "帮我分析一下这份材料的要点", "model": "q-fast", "think": True,
+                           "caps": {"agent": True, "i2t": False}})
+    assert st == 200 and seen[0]["chain"][0][0] == "q-fast"                      # 不升档：还是选的那个模型
+    assert not seen[0]["kw"].get("tools")                                         # 非强档照旧不挂工具
     stats = next(e for e in evs if e.get("type") == "stats")
-    assert stats["deep_from"] == "q-fast→q-strong" and stats["model"] == "fake"
-    st, hist = get(env, env["toks"]["u1"], f"/api/chat/history/{conv_of(evs)}")
+    assert stats.get("deep_from") is None
+    seen.clear()
+    st, _, evs = ask(env, {"query": "帮我分析一下这份材料的要点", "model": "q-strong", "think": True,
+                           "caps": {"agent": True, "i2t": False}})
+    assert st == 200 and seen[0]["chain"][0][0] == "q-strong" and seen[0]["kw"].get("tools")
+    assert next(e for e in evs if e.get("type") == "stats").get("deep_from") is None
+
+
+def deltas(evs):
+    return "".join(e["text"] for e in evs if e.get("type") == "delta")
+
+
+def last_user(msgs):
+    return next(m["content"] for m in reversed(msgs) if m["role"] == "user")
+
+
+def test_web_auto_tools_probes_before_attaching(env, monkeypatch):
+    """网页端 caps.agent="auto"：第一轮不挂工具、末尾带探测说明；模型回「需要工具」→ 正式轮挂上工具、
+    提示词回到带工具的说法；「需要工具」四个字不进回答正文、不落库。"""
+    monkeypatch.setattr(chat.cfg, "tier_at_least", lambda name: True)      # 强档带工具
+    env["scripts"].append([set_finish("stop"), ("delta", "需要"), ("delta", "工具")])   # 探测轮（标签被分片也要认得）
+    env["scripts"].append([("tool", [{"id": "c1", "name": "list_kbs", "arguments": "{}"}]), set_finish("tool_calls")])
+    env["scripts"].append([set_finish("stop"), ("delta", "最终正文。")])
+    st, _, evs = ask(env, {"query": "看看有哪些知识库", "kb_ids": [], "caps": {"agent": "auto", "i2t": False}})
     assert st == 200
-    assert hist["messages"][-1]["meta"]["deep_from"] == "q-fast→q-strong"       # 历史回显
-    seen.clear()
-    st, _, evs = ask(env, {"query": "帮我分析一下这份材料的要点", "caps": {"agent": True, "i2t": False}})
-    assert st == 200 and seen[0]["chain"][0][0] == "q-fast"                      # 不开深度模式：原链
-    assert next(e for e in evs if e.get("type") == "stats").get("deep_from") is None
-    seen.clear()
-    box["allowed"] = ["q-fast"]                                                  # 强档不对该账号开放（D20）
-    st, _, evs = ask(env, {"query": "帮我分析一下这份材料的要点", "think": True, "caps": {"agent": True, "i2t": False}})
-    assert st == 200 and seen[0]["chain"][0][0] == "q-fast"                      # 不升档，照走
-    assert next(e for e in evs if e.get("type") == "stats").get("deep_from") is None
-    seen.clear()
-    box["allowed"] = ["q-fast", "q-strong"]
-    monkeypatch.setattr(chat, "strong_chain", lambda username="": ([], "", True))   # 没有可达强档
-    st, _, evs = ask(env, {"query": "帮我分析一下这份材料的要点", "think": True, "caps": {"agent": True, "i2t": False}})
-    assert st == 200 and seen[0]["chain"][0][0] == "q-fast"
-    assert "tools" not in seen[0]["kw"]                                          # 非强档照旧不挂工具
+    probe, work = env["calls"][0], env["calls"][1]
+    assert probe["kw"].get("tools") is None                                   # 探测轮不挂工具
+    pu = last_user(probe["msgs"])
+    assert chat._PROBE_NOTE in pu and chat._TOOL_HINT_PROBE in pu
+    assert chat._TOOL_HINT_ON not in pu                                       # 「先调用 kb_search」不出现在没挂工具的那轮
+    assert work["kw"].get("tools")                                            # 模型要了工具 → 正式轮挂上
+    wu = last_user(work["msgs"])
+    assert chat._PROBE_NOTE not in wu and chat._TOOL_HINT_ON in wu
+    assert "需要工具" not in deltas(evs) and "最终正文" in deltas(evs)
+    assert any(e.get("type") == "tool" for e in evs)
+    st, hist = get(env, env["toks"]["u1"], f"/api/chat/history/{conv_of(evs)}")
+    assert st == 200 and "需要工具" not in hist["messages"][-1]["content"]
+    assert hist["messages"][-1]["meta"]["tools"] == ["list_kbs"]
+
+
+def test_web_auto_tools_direct_answer_streams_once(env, monkeypatch):
+    """探测轮模型直接作答（没提工具）→ 这就是正式回答：只调一次模型、全程不挂工具；扣留的开头在判定后
+    原样放出（长答过扣留线即直通，短答整句放出），正文一字不差。"""
+    monkeypatch.setattr(chat.cfg, "tier_at_least", lambda name: True)
+    ans = "这是一段直接给出的完整回答，按平台要求没有调用任何工具就把事情说清楚了。"
+    env["scripts"].append([set_finish("stop"), ("delta", ans[:6]), ("delta", ans[6:20]), ("delta", ans[20:])])
+    st, _, evs = ask(env, {"query": "写一句话介绍自己", "kb_ids": [], "caps": {"agent": "auto", "i2t": False}})
+    assert st == 200 and len(env["calls"]) == 1 and env["calls"][0]["kw"].get("tools") is None
+    assert deltas(evs) == ans
+    st, _, evs = ask(env, {"query": "1+1 等于几？只回答数字", "kb_ids": [], "caps": {"agent": "auto", "i2t": False}})
+    assert st == 200 and deltas(evs) == "默认回答" and env["calls"][-1]["kw"].get("tools") is None
+
+
+def test_web_auto_tools_skips_probe_when_tools_are_expected(env, monkeypatch):
+    """明确的出稿轮（as_doc）和会话里上一条回答用过工具 → 不探测、直接挂工具（工具版前缀已经暖了，
+    插一轮无工具的探测反而要重算两分钟）。"""
+    monkeypatch.setattr(chat.cfg, "tier_at_least", lambda name: True)
+    env["scripts"].append([("tool", [{"id": "c1", "name": "list_kbs", "arguments": "{}"}]), set_finish("tool_calls")])
+    env["scripts"].append([set_finish("stop"), ("delta", "上一轮用过工具的回答。")])
+    st, _, evs = ask(env, {"query": "看看有哪些知识库", "kb_ids": [], "caps": {"agent": True, "i2t": False}})
+    conv = conv_of(evs)
+    assert st == 200 and len(env["calls"]) == 2
+    env["scripts"].append([set_finish("stop"), ("delta", "这一轮直接带工具回答。")])
+    st, _, evs = ask(env, {"query": "那第二个库里有什么", "kb_ids": [], "conv_id": conv,
+                           "caps": {"agent": "auto", "i2t": False}})
+    assert st == 200
+    sticky = env["calls"][2]                                                  # 第二轮的第一次调用
+    assert sticky["kw"].get("tools") and chat._PROBE_NOTE not in last_user(sticky["msgs"])
+    assert "直接带工具" in deltas(evs)
+    n = len(env["calls"])
+    env["scripts"].append([set_finish("stop"), ("delta", "按你的要求出的稿。")])
+    st, _, evs = ask(env, {"query": "把上面的内容整理成一份说明", "kb_ids": [], "as_doc": True,
+                           "caps": {"agent": "auto", "i2t": False}})
+    assert st == 200 and len(env["calls"]) == n + 1, (st, str(evs)[:300])
+    explicit = env["calls"][n]                                                # 第三轮（新会话）的第一次调用
+    assert st == 200 and explicit["kw"].get("tools") and chat._PROBE_NOTE not in last_user(explicit["msgs"])
+
+
+def test_tool_request_and_probe_wording():
+    """判定「需要工具」：开头就是、或整句很短且提到工具；「不需要工具」是直答的回执（4B 实测会先写这一句），
+    不算请求、也不进正文；正常回答（哪怕提到工具二字）不算。探测轮提示词把「先调用某工具」的说法换掉，并附探测说明。"""
+    assert chat._tool_request("需要工具") and chat._tool_request("「需要工具」。")
+    assert chat._tool_request("**需要工具**") and chat._tool_request("好的，我需要调用工具。")
+    assert chat._tool_request("我需要使用工具来检索知识库。")
+    assert not chat._tool_request("不需要工具") and not chat._tool_request("不需要工具。\n\n关于做好年终安全检查工作的通知")
+    assert not chat._tool_request("无需使用任何工具，直接回答：\n\n正文")
+    assert not chat._tool_request("根据制度规定，差旅住宿标准按职级分为三档。")
+    assert not chat._tool_request("") and not chat._tool_request("42")
+    assert chat._strip_tool_receipt("不需要工具。\n\n正文第一句。") == "正文第一句。"
+    assert chat._strip_tool_receipt("无需使用任何工具，直接回答：\n\n正文") == "正文"
+    assert chat._strip_tool_receipt("需要工具的用法说明") == "需要工具的用法说明"   # 只剥「不…工具」回执
+    assert chat._strip_tool_receipt("正文里提到工具") == "正文里提到工具"
+    src = f"问题：我们单位请假要提前几天？{chat._TAIL_MARK}本轮为自由对话。{chat._TOOL_HINT_ON}"
+    out = chat._probe_content(src)
+    assert chat._TOOL_HINT_ON not in out and chat._TOOL_HINT_PROBE in out and out.endswith(chat._PROBE_NOTE)
+    assert chat._PROBE_NOTE not in src                                        # 原提示词不被改动
+
+
+def test_web_auto_tools_direct_answer_drops_tool_receipt(env, monkeypatch):
+    """4B 实测：直答开头先写「不需要工具。」——回执不进正文、不落库。"""
+    monkeypatch.setattr(chat.cfg, "tier_at_least", lambda name: True)
+    monkeypatch.setattr(chat, "_SUGGEST_ON", False)                          # 追问建议见下一个用例
+    env["scripts"].append([("delta", "不需要工具。\n\n这是"), ("delta", "正式回答的内容，一句话说完。")])
+    st, _, evs = ask(env, {"query": "我们单位请假要提前几天？", "kb_ids": [], "caps": {"agent": "auto", "i2t": False}})
+    assert st == 200 and len(env["calls"]) == 1 and env["calls"][0]["kw"].get("tools") is None
+    assert deltas(evs) == "这是正式回答的内容，一句话说完。"
+    st, hist = get(env, env["toks"]["u1"], f"/api/chat/history/{conv_of(evs)}")
+    assert st == 200 and "工具" not in hist["messages"][-1]["content"]
+
+
+def test_followup_suggestion_follows_the_answer_prefix(env, monkeypatch):
+    """探测轮直接作答后，追问建议的续写请求不带工具表、续的是探测轮那套消息（D128：与主请求同一前缀才命中
+    引擎缓存；隔离实例实测带上工具表就是另一套前缀，4B 上白等 2 分钟）。"""
+    monkeypatch.setattr(chat.cfg, "tier_at_least", lambda name: True)
+
+    async def idle(*a, **k):
+        return True
+    monkeypatch.setattr(chat._llm, "wait_idle", idle)
+    monkeypatch.setattr(chat, "_summary_chain", lambda chain, username: list(chain))
+    sug = {}
+
+    async def fake_complete(msgs, chain, **kw):
+        sug["tools"] = kw.get("tools")
+        sug["prefix_user"] = [m["content"] for m in msgs if m["role"] == "user"][-2]
+        return "还需要提前多久？\n过期怎么办？\n要附证明吗？"
+    monkeypatch.setattr(chat, "complete", fake_complete)
+    ans = "不需要工具。\n\n" + "这是正式回答的内容，" * 4
+    env["scripts"].append([set_finish("stop"), ("delta", ans[:10]), ("delta", ans[10:])])
+    st, _, evs = ask(env, {"query": "我们单位请假要提前几天？", "kb_ids": [], "caps": {"agent": "auto", "i2t": False}})
+    assert st == 200 and sug["tools"] is None and chat._PROBE_NOTE in sug["prefix_user"]
+    assert next(e for e in evs if e.get("type") == "suggest")["items"][0] == "还需要提前多久？"
+
+
+def test_file_turn_detection():
+    """点名了格式 + 要我做出来 / 转过去 → 文件轮，直接挂工具不探测；只是提到格式不算。"""
+    assert chat._file_turn("帮我写一份关于做好年终安全检查工作的通知，生成 Word 文档给我。")
+    assert chat._file_turn("做一个关于安全生产的PPT，5页") and chat._file_turn("帮我做个 PPT")
+    assert chat._file_turn("把这份材料导出成 Excel") and chat._file_turn("把这个转成 PDF")
+    assert chat._file_turn("把 PPT 要点写成 Word 总结")
+    assert not chat._file_turn("PPT 和 Word 有什么区别") and not chat._file_turn("Word 是什么格式")
+    assert not chat._file_turn("用一句话介绍一下你自己") and not chat._file_turn("")
+    assert not chat._file_turn("写一份 Word 文档就行，不用出文件")            # 明说不要文件
+
+
+def test_web_auto_tools_skips_probe_for_file_turn(env, monkeypatch):
+    """自由对话里点名要 Word：第一轮就挂工具（隔离实例实测：探测轮里模型爱直接把全文贴出来，用户拿不到文件）。"""
+    monkeypatch.setattr(chat.cfg, "tier_at_least", lambda name: True)
+    env["scripts"].append([set_finish("stop"), ("delta", "文件已经生成。")])
+    st, _, evs = ask(env, {"query": "帮我写一份关于做好年终安全检查工作的通知，生成 Word 文档给我", "kb_ids": [],
+                           "caps": {"agent": "auto", "i2t": False}})
+    assert st == 200 and len(env["calls"]) == 1 and env["calls"][0]["kw"].get("tools")
+    assert chat._PROBE_NOTE not in last_user(env["calls"][0]["msgs"])
+
+
+def test_free_chat_writing_is_not_blocked_by_kb_basis_gate(env, monkeypatch):
+    """D155：「依库弱依据」的出稿拦截只管选了库的起草。没选库的自由对话里用户点名要写的东西——模型调出稿工具
+    照执行（隔离实例实测此前被拦成「出稿拦截」，最后回「抱歉没能生成文档」）；选了库、库里没依据时照拦。"""
+    monkeypatch.setattr(chat.cfg, "tier_at_least", lambda name: True)
+    calls = []
+
+    async def fake_run_tool(name, args, ctx, **kw):
+        calls.append(name)
+        return {"label": "出稿", "result": json.dumps({"job": {"id": 77, "name": "通知.docx", "ext": "docx"}})}
+    monkeypatch.setattr(chat, "run_tool", fake_run_tool)
+    args = json.dumps({"title": "关于做好年终安全检查工作的通知", "content": "# 关于做好年终安全检查工作的通知\n\n正文", "fmt": "docx"})
+    for kb_ids, intercepted in (([], False), ([1], True)):
+        calls.clear()
+        env["scripts"].append([("tool", [{"id": "c1", "name": "gen_doc", "arguments": args}]), set_finish("tool_calls")])
+        env["scripts"].append([set_finish("stop"), ("delta", "最终回答。")])
+        st, _, evs = ask(env, {"query": "帮我写一份关于做好年终安全检查工作的通知", "kb_ids": kb_ids,
+                               "caps": {"agent": True, "i2t": False}})
+        labels = [e.get("label") for e in evs if e.get("type") == "tool"]
+        assert st == 200
+        assert ("出稿拦截" in labels) is intercepted, (kb_ids, labels)
+        # 自由对话会在后台预跑一次 kb_search（D107 投机检索），这里只看出稿工具有没有真的执行
+        assert ("gen_doc" in calls) is (not intercepted), (kb_ids, calls)
+
+
+def test_free_chat_writing_answer_becomes_a_document(env, monkeypatch):
+    """没选库、模型直接把通知写成文字（没调工具）：平台照出 Word；讲解类问句（「通知怎么写」）不出。"""
+    from hanhai_server import sandbox
+    monkeypatch.setattr(chat.cfg, "tier_at_least", lambda name: True)
+    spawned = []
+
+    async def fake_doc(user, title, content, fmt="docx", **kw):
+        spawned.append((title, len(content), fmt))
+        return {"id": 5, "name": "通知.docx", "ext": "docx"}
+    monkeypatch.setattr(sandbox, "spawn_chatdoc", fake_doc)
+    doc = "# 关于做好年终安全检查工作的通知\n\n各单位、各部门：\n\n" + "为切实做好年终安全检查工作，现就有关事项通知如下。\n" * 6
+    env["scripts"].append([set_finish("stop"), ("delta", doc)])
+    st, _, evs = ask(env, {"query": "帮我写一份关于做好年终安全检查工作的通知", "kb_ids": [],
+                           "caps": {"agent": False, "i2t": False}})
+    assert st == 200 and len(spawned) == 1 and spawned[0][2] == "docx"
+    assert any(e.get("type") == "artifact" and e.get("job_id") == 5 for e in evs)
+    spawned.clear()
+    env["scripts"].append([set_finish("stop"), ("delta", "通知一般由标题、主送机关、正文、落款四部分组成，" * 6)])
+    st, _, evs = ask(env, {"query": "帮我写一份通知的格式说明，讲讲通知怎么写", "kb_ids": [],
+                           "caps": {"agent": False, "i2t": False}})
+    assert st == 200 and not spawned and not any(e.get("type") == "artifact" for e in evs)
 
 
 def test_stream_accepts_null_style(env):
