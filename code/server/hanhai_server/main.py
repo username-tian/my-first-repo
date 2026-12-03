@@ -23,7 +23,7 @@ from .routers import (account, admin, agent_tasks, agents, audit, bid, chat, cod
                       memory, nav, research,
                       sched, screen, social)
 from .routers import sbox as sbox_api
-from . import sandbox, security, skills
+from . import experts, sandbox, security, skills
 
 
 @asynccontextmanager
@@ -81,6 +81,9 @@ async def lifespan(app: FastAPI):
             "ALTER TABLE messages ADD COLUMN parent_id INTEGER",
             # D152 批量入库任务区分「按库重建切片索引」
             "ALTER TABLE kb_ingest_jobs ADD COLUMN kind VARCHAR(16) DEFAULT 'ingest'",
+            # D156 自建专家 / 技能绑定知识库（id 列表 + 用途：basis 依据 / ref 参考）
+            "ALTER TABLE agents ADD COLUMN kb_ids JSON",
+            "ALTER TABLE agents ADD COLUMN kb_mode VARCHAR(16) DEFAULT 'ref'",
         ):
             # D81 修正：每条 DDL 独立事务——PG 下同事务首个报错（列已存在）会中止
             # 整个事务并把 create_all 的新表一并回滚（gen_jobs 消失事故的根因）
@@ -202,7 +205,7 @@ async def lifespan(app: FastAPI):
     await engine.dispose()
 
 
-APP_VERSION = "0.9.75"   # 版本号单一来源：FastAPI() 与 /healthz 共用（升版时与 admin.py /status、portal/package.json 一并改）
+APP_VERSION = "0.9.76"   # 版本号单一来源：FastAPI() 与 /healthz 共用（升版时与 admin.py /status、portal/package.json 一并改）
 
 
 def docs_urls(dev: bool) -> dict:
@@ -228,6 +231,7 @@ app.include_router(security.router)
 app.include_router(social.router)
 app.include_router(account.router)
 app.include_router(skills.router)
+app.include_router(experts.router)    # D156 内置专家卡片（/api/experts，提示词不下发）
 app.include_router(screen.router)
 app.include_router(sbox_api.router)
 app.include_router(sched.router)

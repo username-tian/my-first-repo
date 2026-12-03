@@ -236,6 +236,10 @@ class Agent(Base):
     pub_status: Mapped[str] = mapped_column(String(16), default="private")
     org_id: Mapped[int] = mapped_column(Integer, default=0)
     model: Mapped[str] = mapped_column(String(64), default="")     # 绑定的对话模型（空=用户自选）
+    # D156：绑定的知识库——用这个专家 / 技能时对话自动在这些库里检索。kb_mode：basis=依据（库内没有就明说、
+    # 出稿要有依据，等同用户选了库）/ ref=参考（检索到的内容当写作素材，没检索到也照常完成）
+    kb_ids: Mapped[list] = mapped_column(JSON, default=list)
+    kb_mode: Mapped[str] = mapped_column(String(16), default="ref")
     ts: Mapped[str] = mapped_column(String(32), default="")
 
 

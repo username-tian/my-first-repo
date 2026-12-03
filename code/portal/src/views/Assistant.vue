@@ -13,16 +13,24 @@
       <button :class="{ on: tab === 'skill' }" @click="switchTab('skill')">技能</button>
     </div>
 
-    <!-- 内置：说明 + 示例；「用这个专家/技能」只把示例填进输入框，不直接发送 -->
+    <!-- 内置：说明 + 示例；「用这个专家/技能」只把示例填进输入框，不直接发送。
+         D156：内置专家的卡片来自后端（/api/experts，与首页入口同一份文案），共 10 个 -->
     <h3 class="sec">内置 · 全员可用</h3>
     <div class="grid">
       <template v-if="tab === 'assistant'">
-        <div v-for="(v, k) in builtinScenes" :key="k" class="hh-card hh-card--snug card">
-          <div class="nm">{{ v.label }}<el-tag size="small" type="info" effect="plain">内置</el-tag></div>
-          <div class="d">{{ v.desc }}</div>
-          <div v-if="v.example" class="ex">示例：{{ v.example }}</div>
+        <div v-for="e in builtinExperts" :key="e.key" class="hh-card hh-card--snug card" :class="{ home: e.home }">
+          <div class="nm">
+            <el-icon :size="16" class="eicon"><component :is="EXPERT_ICON[e.key] || MagicStick" /></el-icon>
+            {{ e.name }}<el-tag size="small" type="info" effect="plain">内置</el-tag>
+            <el-tag v-if="e.home" size="small" type="success" effect="plain">首页入口</el-tag>
+            <el-tag v-if="e.needKb" size="small" type="warning" effect="plain">需要知识库</el-tag>
+          </div>
+          <div class="d">{{ e.desc }}</div>
+          <div v-if="e.chips?.length" class="chipsrow">
+            <span v-for="c in e.chips" :key="c" class="chip">{{ c }}</span>
+          </div>
           <div class="ops">
-            <el-button size="small" type="primary" plain @click="useBuiltin('assistant', k, v.example)">用这个专家</el-button>
+            <el-button size="small" type="primary" plain @click="useBuiltin('assistant', e.key, e.example)">用这个专家</el-button>
           </div>
         </div>
       </template>
@@ -49,6 +57,11 @@
           <el-tag v-if="a.mine" size="small" :type="PUB_ST[a.pub_status]?.t || 'info'">{{ PUB_ST[a.pub_status]?.l || a.pub_status }}</el-tag>
         </div>
         <div class="d">{{ a.desc || '（没有填写说明）' }}</div>
+        <!-- D156：绑定的知识库（只回显我看得见的库名）与用途 -->
+        <div v-if="a.kb_names?.length" class="chipsrow" :title="KB_MODES[a.kb_mode]?.tip">
+          <span class="chip kb">知识库 · {{ KB_MODES[a.kb_mode]?.label || '参考' }}</span>
+          <span v-for="n in a.kb_names" :key="n" class="chip">{{ n }}</span>
+        </div>
         <div v-if="a.chips?.length" class="chipsrow">
           <span v-for="c in a.chips" :key="c" class="chip">{{ c }}</span>
         </div>
@@ -58,6 +71,7 @@
             <el-button link size="small" @click="openShare(a)">共享</el-button>
             <el-button v-if="a.pub_status !== 'published'" link size="small" @click="openPublish(a)">发布</el-button>
             <el-button link size="small" @click="openEdit(a)">编辑</el-button>
+            <el-button link size="small" title="导出为专家包（zip），可拷到别的环境导入" @click="exportAgent(a)">导出</el-button>
             <el-button link size="small" type="danger" :loading="delBusy === a.id" @click="del(a)">删除</el-button>
           </template>
           <span v-else-if="a.shared_to_me" class="ronly">来自好友共享</span>
@@ -84,11 +98,17 @@
           <div v-if="draftErr" class="hh-hint derr">{{ draftErr }}</div>
         </el-form-item>
         <el-form-item label="名称"><el-input v-model="form.name" maxlength="32" placeholder="如：会议纪要助手" /></el-form-item>
-        <el-form-item label="说明"><el-input v-model="form.desc" maxlength="120" placeholder="一句话说明它做什么（会显示给使用的人）" /></el-form-item>
+        <el-form-item label="说明"><el-input v-model="form.desc" maxlength="120" placeholder="一句话说明：做什么、什么时候用它（会显示给使用的人）" /></el-form-item>
         <el-form-item label="提示词">
-          <el-input v-model="form.prompt" type="textarea" :rows="6" maxlength="4000" show-word-limit
-                    :placeholder="tab === 'assistant' ? '角色要求，如：你是会议纪要助手，负责从讨论中提取议定事项、责任人与时限…' : '做事的要求，如：把讨论内容整理成纪要，列出议定事项、责任人与时限…'" />
-          <div class="hh-hint">10-4000 字；使用时会作为背后的要求，只对使用它的人生效</div>
+          <div class="pwrap">
+            <el-input v-model="form.prompt" type="textarea" :rows="10" maxlength="4000" show-word-limit
+                      :placeholder="tab === 'assistant' ? '按【角色】【适用】【工作方法】【输出】【知识、依据与边界】【自检】六段写；不会写就点「按模板填写」或上面「帮我填写」' : '做事的要求，如：把讨论内容整理成纪要，列出议定事项、责任人与时限…'" />
+            <div class="pops">
+              <el-button link size="small" :disabled="!!form.prompt.trim()" :title="form.prompt.trim() ? '输入框里已有内容；清空后才能套模板' : ''"
+                         @click="fillTemplate">按模板填写</el-button>
+              <span class="hh-hint">10-4000 字；使用时会作为背后的要求，只对使用它的人生效</span>
+            </div>
+          </div>
         </el-form-item>
         <el-form-item v-if="tab === 'assistant'" label="建议问题">
           <el-input v-model="form.chipsText" type="textarea" :rows="2" placeholder="每行一条，最多 5 条（回答后会作为可点的追问）" />
@@ -99,6 +119,19 @@
             <el-option v-for="m in chatModels" :key="m" :value="m" :label="m" />
           </el-select>
           <div class="hh-hint">绑定后，用这个专家时固定使用该模型</div>
+        </el-form-item>
+        <!-- D156：绑定知识库——用这个专家 / 技能时，对话自动在这些库里找 -->
+        <el-form-item label="绑定知识库">
+          <div class="kbwrap">
+            <el-select v-model="form.kb_ids" multiple filterable collapse-tags collapse-tags-tooltip :max-collapse-tags="3"
+                       placeholder="不绑定（对话里自己选知识库）" style="width:100%" :loading="kbLoading">
+              <el-option v-for="k in kbOptions" :key="k.id" :value="k.id" :label="k.tag ? `${k.name}（${k.tag}）` : k.name" />
+            </el-select>
+            <el-radio-group v-model="form.kb_mode" class="kbmode" :disabled="!form.kb_ids.length">
+              <el-radio v-for="(m, k) in KB_MODES" :key="k" :value="k">{{ m.label }}</el-radio>
+            </el-radio-group>
+            <div class="hh-hint">{{ form.kb_ids.length ? (KB_MODES[form.kb_mode]?.tip || '') : '最多绑定 10 个你自己看得见的库；分享给别人时，对方看不到的库不生效' }}</div>
+          </div>
         </el-form-item>
       </el-form>
       <template #footer>
@@ -156,10 +189,11 @@
  *  生命周期与知识库一致：自建 → 共享给好友（只读）→ 发布（组长内容审 → 保密审）。 */
 import { computed, onMounted, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
+import { MagicStick } from '@element-plus/icons-vue'
 import { useRoute, useRouter } from 'vue-router'
 import { api, fetchT, getToken } from '../api'
 import { confirmDanger } from '../ui'
-import { SCENES, SKILL_EXAMPLE } from '../scenes'
+import { SKILL_EXAMPLE, EXPERT_ICON, KB_MODES, PROMPT_TEMPLATES } from '../scenes'
 import store from '../store'
 
 const router = useRouter()
@@ -172,8 +206,8 @@ const PUB_ST = {
   published: { l: '已发布', t: 'success' },
   rejected: { l: '未通过', t: 'danger' }
 }
-// 内置专家 = 场景表里没有标记 hidden 的（文案在 scenes.js，与首页入口同一份）
-const builtinScenes = Object.fromEntries(Object.entries(SCENES).filter(([, v]) => !v.hidden))
+// 内置专家卡片：后端 /api/experts（experts.py 是唯一维护处），与首页入口同一份文案
+const builtinExperts = computed(() => store.experts)
 
 /** 页签跟路由走：侧栏「专家」「技能」两个入口共用本页（?tab=expert|skill），切换只改路由，这里同步加载 */
 const tab = ref(route.query.tab === 'skill' ? 'skill' : 'assistant')
@@ -185,9 +219,29 @@ function switchTab(k) { router.replace({ query: { ...route.query, tab: k === 'sk
 
 const customs = ref([]), builtinSkills = ref([])
 const dlg = ref(false), saving = ref(false), editing = ref(null)
-const form = ref({ name: '', desc: '', prompt: '', chipsText: '', model: '' })
+function blankForm() {
+  return { name: '', desc: '', prompt: '', chipsText: '', model: '', kb_ids: [], kb_mode: 'ref' }
+}
+const form = ref(blankForm())
 const draftNeed = ref(''), drafting = ref(false), draftErr = ref('')
 const zipEl = ref(), importing = ref(false)
+// D156：可绑定的知识库（与对话页的知识库选择器同一口径：我的 / 共享 / 公开 / 部门 / 组织）
+const kbOptions = ref([]), kbLoading = ref(false)
+async function loadKbs() {
+  kbLoading.value = true
+  try {
+    const kbs = await api('/api/kb/spaces', { silent: true })
+    kbOptions.value = (Array.isArray(kbs) ? kbs : []).map(k => ({
+      id: k.id, name: k.name,
+      tag: k.mine ? '我的' : k.shared_to_me ? '共享' : (k.scope === 'global' ? '公开' : k.scope === 'dept' ? '部门' : '组织')
+    }))
+  } catch (e) { kbOptions.value = [] } finally { kbLoading.value = false }
+}
+function fillTemplate() {
+  if (form.value.prompt.trim()) return
+  form.value.prompt = PROMPT_TEMPLATES[tab.value]
+  ElMessage.info('已套用模板，把括号里的内容换成你的即可')
+}
 
 /** 导入技能包（D39）：解析 zip 内 SKILL.md → 回填表单，确认后再创建（发布仍走审批） */
 async function doImportSkill(e) {
@@ -206,17 +260,23 @@ async function doImportSkill(e) {
     form.value.name = j.name
     form.value.desc = j.desc
     form.value.prompt = j.prompt
+    if (j.chips?.length) form.value.chipsText = j.chips.join('\n')
+    // D156：目录式专家包（manifest.json + SOUL.md）按「专家」建；页签在「技能」上时切过去
+    if (j.packaged && tab.value !== 'assistant') {
+      router.replace({ query: { ...route.query, tab: 'expert' } })
+      ElMessage.info('这是专家包，已按「专家」填写')
+    }
     ElMessage.success(`已导入 ${j.name}（${j.files} 个文件），请检查后创建`)
   } catch (err) { draftErr.value = String(err.message || err) }
   finally { importing.value = false }
 }
 
-/** 自动起草（D38）：一句话需求 → 回填名称/说明/提示词，改完再创建 */
+/** 自动起草（D38；D156 按内置专家 / 技能的六段骨架写）：一句话需求 → 回填名称/说明/提示词，改完再创建 */
 async function aiDraft() {
   if (draftNeed.value.trim().length < 4 || drafting.value) return
   drafting.value = true; draftErr.value = ''
   try {
-    const r = await api('/api/agents/draft', { method: 'POST', body: { desc: draftNeed.value.trim() } })
+    const r = await api('/api/agents/draft', { method: 'POST', body: { desc: draftNeed.value.trim(), kind: tab.value } })
     if (!r.live) throw new Error(r.error || '自动填写暂时用不了，请手动填写')
     if (r.name) form.value.name = r.name
     if (r.desc) form.value.desc = r.desc
@@ -249,18 +309,49 @@ async function loadBuiltin() {
 
 function openCreate() {
   editing.value = null
-  form.value = { name: '', desc: '', prompt: '', chipsText: '', model: '' }
+  form.value = blankForm()
   api('/api/llm/models').then(r => { chatModels.value = r.models || [] }).catch(() => {})
+  loadKbs()
   dlg.value = true
 }
 
-function openEdit(a) {
+/** D156：编辑时从单条详情接口取回提示词与绑定（提示词此前不随列表下发——防拖库——导致改个名字都得重打一遍提示词） */
+async function openEdit(a) {
   editing.value = a
-  // 提示词不随列表下发（防拖库），编辑时需重新填写
-  form.value = { name: a.name, desc: a.desc || '', prompt: '', chipsText: (a.chips || []).join('\n'), model: a.model || '' }
+  form.value = { name: a.name, desc: a.desc || '', prompt: '', chipsText: (a.chips || []).join('\n'),
+    model: a.model || '', kb_ids: [...(a.kb_ids || [])], kb_mode: a.kb_mode || 'ref' }
   api('/api/llm/models').then(r => { chatModels.value = r.models || [] }).catch(() => {})
-  ElMessage.info('出于安全考虑，提示词不随列表显示：编辑时请重新填写（10-4000 字）')
+  loadKbs()
   dlg.value = true
+  try {
+    const d = await api(`/api/agents/${a.id}`, { silent: true })
+    if (editing.value?.id !== a.id) return            // 用户已经关掉 / 切到别的表单
+    if (d.prompt === undefined) throw new Error('仅创建者可编辑')
+    form.value.prompt = d.prompt
+    form.value.kb_ids = [...(d.kb_ids || [])]
+    form.value.kb_mode = d.kb_mode || 'ref'
+  } catch (e) {
+    ElMessage.info('提示词没能取回：请在保存前重新填写（10-4000 字），否则保存会把原提示词覆盖掉')
+  }
+}
+
+/** D156：导出专家包（zip）——拷到别的环境用「导入技能包」读回 */
+async function exportAgent(a) {
+  try {
+    const r = await fetchT(`/api/agents/${a.id}/export`, { headers: { Authorization: 'Bearer ' + getToken() } })
+    if (!r.ok) {
+      let msg = '导出失败'
+      try { msg = (await r.json()).detail || msg } catch (e) { /* 非 JSON 错误体 */ }
+      throw new Error(msg)
+    }
+    const url = URL.createObjectURL(await r.blob())
+    const el = document.createElement('a')
+    el.href = url
+    el.download = `${a.name}-专家包.zip`
+    el.click()
+    setTimeout(() => URL.revokeObjectURL(url), 5000)
+    ElMessage.success(`已导出「${a.name}」的专家包；绑定的知识库不会随包走，导入后需重新绑定`)
+  } catch (e) { ElMessage.error(String(e.message || e)) }
 }
 
 function parseChips() {
@@ -272,12 +363,13 @@ async function submit() {
   if (!f.name.trim() || f.prompt.trim().length < 10) { ElMessage.warning('名称必填，提示词至少 10 字'); return }
   saving.value = true
   try {
+    const kb = { kb_ids: (f.kb_ids || []).slice(0, 10), kb_mode: f.kb_ids.length ? (f.kb_mode || 'ref') : 'ref' }
     if (editing.value) {
       const r = await api(`/api/agents/${editing.value.id}/update`, {
         method: 'POST',
         body: { name: f.name.trim(), desc: f.desc.trim(), prompt: f.prompt.trim(),
                 chips: tab.value === 'assistant' ? parseChips() : [],
-                model: tab.value === 'assistant' ? (f.model || '') : '' }
+                model: tab.value === 'assistant' ? (f.model || '') : '', ...kb }
       })
       ElMessage.success(r.unpublished ? '已保存；因为改的是已发布的内容，需要重新提交审批后才会再次发布' : '已保存')
     } else {
@@ -285,7 +377,7 @@ async function submit() {
         method: 'POST',
         body: { kind: tab.value, name: f.name.trim(), desc: f.desc.trim(),
                 prompt: f.prompt.trim(), chips: tab.value === 'assistant' ? parseChips() : [],
-                model: tab.value === 'assistant' ? (f.model || '') : '' }
+                model: tab.value === 'assistant' ? (f.model || '') : '', ...kb }
       })
       ElMessage.success(`已创建「${f.name.trim()}」，点「用这个${KIND_CN[tab.value]}」就能用`)
     }
@@ -364,7 +456,7 @@ async function del(a) {
   } catch (e) { ElMessage.error(String(e.message || e)) } finally { delBusy.value = 0 }
 }
 
-onMounted(() => { load(); loadBuiltin() })
+onMounted(() => { store.loadExperts(); load(); loadBuiltin(); loadKbs() })
 </script>
 <style scoped>
 .sec { font-size: 13px; font-weight: 600; color: var(--hh-text2); margin: 14px 0 10px; }
@@ -383,4 +475,11 @@ onMounted(() => { load(); loadBuiltin() })
 .aidraft { display: flex; gap: 8px; width: 100%; }
 .aidraft .el-input { flex: 1; }
 .derr { color: var(--el-color-danger); }
+/* D156：专家卡图标 / 提示词下的小操作 / 知识库绑定 */
+.eicon { color: var(--el-color-primary); flex: none; }
+.card.home { border-color: var(--el-color-success-light-5); }
+.chip.kb { color: var(--el-color-primary); background: var(--el-color-primary-light-9); }
+.pwrap, .kbwrap { width: 100%; display: flex; flex-direction: column; gap: 4px; }
+.pops { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+.kbmode { margin-top: 2px; }
 </style>

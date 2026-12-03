@@ -13,6 +13,14 @@ const store = reactive({
   convs: [],            // /api/chat/history 原始列表（新→旧）
   convId: null,         // 当前打开的任务；侧栏据此高亮、「新建任务」据此判断是否在首页
   newTick: 0,           // 侧栏「新建任务」信号：已在 /chat 时 Chat.vue 监听它回到新任务页
+  // ---------- 内置专家卡片（D156）：文案在后端 experts.py 维护一份，这里缓存一次（首页入口 / 专家页 / 气泡回显共用）----------
+  experts: [],
+  async loadExperts() {
+    if (this.experts.length) return this.experts
+    try { this.experts = await api('/api/experts', { silent: true }) } catch (e) { /* 取不到就先不显示内置专家 */ }
+    return this.experts
+  },
+  expertOf(key) { return this.experts.find(e => e.key === key) || null },
   async loadConvs() {
     try { this.convs = await api('/api/chat/history', { silent: true }) } catch (e) { /* 离线沿用旧列表 */ }
     return this.convs

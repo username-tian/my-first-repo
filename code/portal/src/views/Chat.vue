@@ -330,7 +330,7 @@ import { api, chatStream, chatCancel, uploadFile, downloadArtifact, toDoc, toPpt
 import { ATTACH_EXTS, acceptOf, splitFiles, rejectText } from '../upload'
 import store from '../store'
 import { useCaps } from '../caps'
-import { SCENES, SKILL_ICON, SKILL_EXAMPLE } from '../scenes'
+import { SKILL_ICON, SKILL_EXAMPLE, EXPERT_ICON } from '../scenes'
 import PromptBox from '../components/PromptBox.vue'
 
 marked.setOptions({ breaks: true })
@@ -363,14 +363,22 @@ const proEntries = computed(() => [
   { key: 'genvid', t: '视频制作', d: '一句话生成短视频' }
 ].filter(p => hasMenu(p.key)).map(p => ({ ...p, path: '/' + p.key, icon: PRO_ICONS[p.key] })))
 /** 日常办公入口：内置技能在前，我的专家在后，最多 7 个（其余到「更多」）。
- *  D153：内置专家（制度检索 / 公文校核 / 故障诊断）也占这 7 个位置——D84 加了三个产物技能后 8 个内置技能
- *  把位置占满，三个内置专家在首页再也不出现（只能从侧栏「专家」页进）；技能按 HOME_SKILL_ORDER 的优先级留位 */
-const HOME_SKILL_ORDER = ['pptmake', 'gwdraft', 'zdwenda', 'jyjiyao', 'shuju', 'biaoshu', 'pdfchenggao', 'sanfang']
+ *  D153：内置专家也占这 7 个位置——D84 加了三个产物技能后 8 个内置技能把位置占满，三个内置专家在首页
+ *  再也不出现（只能从侧栏「专家」页进）；技能按 HOME_SKILL_ORDER 的优先级留位。
+ *  D156：内置专家的卡片来自后端（store.experts，共 10 个），首页只放标了 home 的那几个；自建专家绑定了知识库的，
+ *  入口说明里带一句 */
+const HOME_SKILL_ORDER = ['pptmake', 'gwdraft', 'zdwenda', 'jyjiyao', 'shuju', 'zongjie', 'fangan', 'biaoshu',
+  'xinxigao', 'pdfchenggao', 'sanfang']
 const officeEntries = computed(() => {
-  const experts = Object.entries(SCENES).filter(([k]) => k.startsWith('expert_'))
-    .map(([k, v]) => ({ key: 'a' + k, type: 'assistant', value: k, name: v.label, ...v }))
-  const mine = customAssistants.value.slice(0, 2).map(a => ({ key: 'a' + a.id, type: 'assistant', value: 'agent:' + a.id,
-    name: a.name, desc: a.desc || '我创建的专家', example: a.chips?.[0] || '' }))
+  const experts = store.experts.filter(e => e.home).map(e => ({ key: 'a' + e.key, type: 'assistant', value: e.key,
+    name: e.name, desc: e.desc, example: e.example, needKb: e.needKb, icon: EXPERT_ICON[e.key] || MagicStick }))
+  const mine = customAssistants.value.slice(0, 2).map(a => {
+    // 绑定的库里只预选当前账号看得见的（别人共享的专家可能绑了我看不到的库，后端同样会跳过）
+    const kbIds = (a.kb_ids || []).filter(id => kbOptions.value.some(k => k.id === id))
+    return { key: 'a' + a.id, type: 'assistant', value: 'agent:' + a.id, name: a.name,
+      desc: (a.desc || '我创建的专家') + (kbIds.length ? ` · 已绑定知识库：${(a.kb_names || []).join('、')}` : ''),
+      example: a.chips?.[0] || '', kbIds }
+  })
   const room = Math.max(0, 7 - mine.length - experts.length)
   const sk = [...skills.value].filter(s => s.builtin)
     .sort((x, y) => HOME_SKILL_ORDER.indexOf(x.key) - HOME_SKILL_ORDER.indexOf(y.key)).slice(0, room).map(s => ({
@@ -378,11 +386,12 @@ const officeEntries = computed(() => {
       example: SKILL_EXAMPLE[s.key] || s.desc, needKb: s.key === 'zdwenda' }))
   return [...sk, ...mine, ...experts].map(c => ({ ...c, icon: c.icon || SKILL_ICON[c.skill] || MagicStick }))
 })
-/** 点入口：选好技能/专家（要依据的顺手带上知识库），把示例填进输入框——不直接发送 */
+/** 点入口：选好技能/专家（要依据的顺手带上知识库；自建专家绑了库的预选它的库），把示例填进输入框——不直接发送 */
 function useEntry(c) {
   if (c.type === 'skill') skillSel.value = c.skill
   else scene.value = c.value
   if (c.needKb && !kbSels.value.length) setKbs(kbOptions.value.map(k => k.id))
+  if (c.kbIds?.length && !kbSels.value.length) setKbs(c.kbIds)
   hintSkip = true
   q.value = c.example || ''
   hint.value = '已帮你填好示例，可以修改；按回车或点发送才开始'
@@ -418,7 +427,7 @@ function roleChips(m) {
   const sc = String(m.scene || '')
   const isExpert = sc.startsWith('expert_') || sc.startsWith('agent:')
   const ex = sc.startsWith('agent:')
-    ? customAssistants.value.find(a => 'agent:' + a.id === sc)?.name : SCENES[sc]?.label
+    ? customAssistants.value.find(a => 'agent:' + a.id === sc)?.name : store.expertOf(sc)?.name
   if (isExpert && ex) out.push(`专家 · ${ex}`)
   return out
 }
@@ -427,7 +436,7 @@ const customAssistant = computed(() =>
     ? customAssistants.value.find(a => 'agent:' + a.id === scene.value)
     : null)
 const assistantName = computed(() => scene.value.startsWith('expert_')
-  ? SCENES[scene.value].label
+  ? (store.expertOf(scene.value)?.name || '')
   : customAssistant.value ? customAssistant.value.name : '')
 const currentTitle = computed(() => store.convs.find(h => h.id === curId.value)?.title || '新任务')
 
@@ -558,6 +567,7 @@ function errText(e) {
 }
 
 async function loadSelectors() {
+  await store.loadExperts()      // D156：内置专家卡片（首页入口 / 气泡回显用）
   try { skills.value = await api('/api/skills', { silent: true }) } catch (e) { /* */ }
   try { customAssistants.value = await api('/api/agents?kind=assistant', { silent: true }) } catch (e) { /* */ }
   try {
@@ -1338,8 +1348,12 @@ onMounted(async () => {
   if (!(cv > 0) && !rq) restoreDraft()
   if (qk > 0 && kbOptions.value.some(k => k.id === qk)) kbSels.value = [qk]
   const a = route.query.assistant
-  if (a && (SCENES[a] || String(a).startsWith('agent:'))) scene.value = a
-  if (SCENES[scene.value]?.needKb && !kbSels.value.length) setKbs(kbOptions.value.map(k => k.id))
+  if (a && (store.expertOf(a) || String(a).startsWith('agent:'))) scene.value = a
+  if (store.expertOf(scene.value)?.needKb && !kbSels.value.length) setKbs(kbOptions.value.map(k => k.id))
+  // D156：从「专家」页点进来的是绑定了知识库的自建专家 → 预选它的库（看得见的那部分），省得再手选
+  const bound = customAssistants.value.find(x => 'agent:' + x.id === scene.value)?.kb_ids || []
+  const boundVisible = bound.filter(id => kbOptions.value.some(k => k.id === id))
+  if (boundVisible.length && !kbSels.value.length) setKbs(boundVisible)
   if (route.query.skill) skillSel.value = String(route.query.skill)
   // 侧栏 / 工作台直达：带 conv 打开该任务本身
   if (cv > 0) { await openConv(cv); return }
