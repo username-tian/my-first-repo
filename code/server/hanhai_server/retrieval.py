@@ -373,10 +373,7 @@ async def _rerank_scores(query: str, docs: list[str]) -> list[float | None] | No
     """本地重排：注册表 type=rerank 条目（D21 目录预留类型）→ llama.cpp /v1/rerank
     （bge-reranker-v2-m3，--reranking 起的 8084）。未配置/不可达 → None（融合序兜底）。
     D147：返回与 docs 等长的列表——送引擎的前 n 片是重排分，预算外的尾片为 None（见 _rerank_plan）。"""
-    e = next((m for m in cfg.LLM_MODEL_ENTRIES
-              if m.get("type") == "rerank" and m.get("enabled", True)
-              and cfg.llm_target(m.get("name", ""))[0]
-              and not cfg.model_blocked_offline(m)), None)
+    e = _rerank_entry()
     if e is None or not docs:
         return None
     base = cfg.llm_target(e["name"])[0].rstrip("/")
@@ -431,6 +428,150 @@ async def _vec_topk_sql(s: AsyncSession, qv: np.ndarray, vis: set[int],
         {"qv": lit, "vis": list(vis), "n": n})).all()
     # SELECT 列序是 (id, sim)——这里翻转为调用方约定的 (sim, chunk_id)
     return [(float(sim), cid) for cid, sim in rows]
+
+
+# ---------- D161 没有专用模型时的强化（HANHAI_RETR_LEXBOOST=auto|norank|off） ----------
+# 没有向量模型时库里只有伪向量（seed.pseudo_vec：字符二元组哈希词袋）；没有重排模型时融合序就是终序。
+# 这种形态下原来有三处吃亏：① 伪向量查询串里的问句套话与标点（「是多少」「请问」「？」）只会稀释相关片的
+# 余弦，对话的相关性闸门（2048 维 0.075）因此挡掉一部分真命中；② BM25 把标题路径（上下文行）与正文
+# 同等对待，问的正是某一节时不占优；③ 两路等权 RRF 的并列名次被噪声大的伪向量那一路带偏，短而空的片
+# （只有标题的图片说明）压过真正写了内容的片。
+# 强化全是确定性的字符串 / 计数运算，不调模型、不联网（实测每问 1-3 ms）：
+#   ① 伪向量的查询串去套话；② BM25F（标题路径 ×3、正文 ×1）；③ 确定性的「迷你重排」：IDF 加权的词项覆盖
+#   （BM25F 分）、与问句的公共子串（邻近 / 短语）、标题路径命中、问句意图（问数量 → 表格行 / 带单位的数字，
+#   问做法 → 分步列表）。候选是两路各自的前 N（词法腿取两倍），不再按 RRF 截断。
+# 生效范围：没配重排模型，且（auto）这一批切片的向量全是伪向量——配了专用向量 / 重排模型时原路径不变。
+#   norank = 只要没配重排模型就强化（真向量 + 无重排）；off = 永不。
+# 记录的结构不变：score 仍是向量余弦（闸门口径不变），scorer 仍是 vec / bm25。
+_PSEUDO_DIM = 2048                       # seed.EMBED_DIM：伪向量的维度
+_PSEUDO_B64 = 4 * ((_PSEUDO_DIM * 4 + 2) // 3)   # 2048 维 float32 的 base64 长度（10924）
+_LEX_MIN = 0.12                          # 迷你重排分至少这么多，余弦 ≤ 0.02 的片才留下（纯词法命中的相关片）
+_CTX_WEIGHT = 3.0                        # BM25F：标题路径（上下文行）的词频权重
+_RUN_CAP = 8                             # 一个公共子串最多按几个字计
+_VEC_TRUST = 0.3                         # norank + 真向量：语义相似度在终序里占的分量
+_Q_NOISE = re.compile(                   # 问句套话与标点（只去这些：动词性的功能词可能正是正文用词，不动）
+    r"请问|告诉我|介绍一下|查一下|是多少|是什么|是什么样的|是怎样|有哪些|有没有|可不可以|怎么样|怎么办|"
+    r"怎么|怎样|如何|哪些|哪个|多少|什么|是否|能否|[\x22\x27？?！!。，,、；;：:（）()《》【】\s“”‘’]")
+_Q_QUANT = re.compile(r"多少|几|金额|标准|限额|比例|费率|额度|单价|价格|费用|时限|期限|多久|多长|多大|几次|几天|几人")
+_Q_HOW = re.compile(r"如何|步骤|流程|怎么办|怎样|怎么|程序|手续")
+_METRIC = re.compile(r"\d+(?:\.\d+)?\s*(?:元|万元|亿元|%|％|天|日|个月|年|小时|公里|千米|人|次|岁|页|份|倍|个工作日)"
+                     r"|^\|.*\d", re.M)
+_STEP = re.compile(r"第[一二三四五六七八九十\d]+步|步骤|流程|[①-⑳]|^[（(]?[一二三四五六七八九十\d]+[)）、.．]"
+                   r"|^\d+[.、．]", re.M)
+_lex_cache: dict[int, tuple] = {}        # chunk.id → (哈希, 正文词数, 正文词频, 标题路径词数, 标题路径词频)
+
+
+def _rerank_entry():
+    """注册表里可用的重排条目（type=rerank、启用、有端点、未被离线模式拦）；没有返回 None。"""
+    return next((m for m in cfg.LLM_MODEL_ENTRIES
+                 if m.get("type") == "rerank" and m.get("enabled", True)
+                 and cfg.llm_target(m.get("name", ""))[0]
+                 and not cfg.model_blocked_offline(m)), None)
+
+
+def _lexboost_policy() -> str:
+    return (os.environ.get("HANHAI_RETR_LEXBOOST") or "auto").strip().lower()
+
+
+def _pseudo_vecs(rows) -> bool:
+    """这批切片的向量是不是全是伪向量（2048 维）；空集不算。按 base64 的长度认（维度定了长度就定了），
+    不逐片解码——大库每一问都过这里。"""
+    if not rows:
+        return False
+    return all(len(ch.embedding or "") == _PSEUDO_B64 for ch, _doc in rows)
+
+
+def _lexboost_on(rows) -> bool:
+    """这一问走不走强化路径：没配重排模型，且（auto）这批切片全是伪向量；norank 只要没配重排模型。"""
+    pol = _lexboost_policy()
+    if pol == "off" or _rerank_entry() is not None:
+        return False
+    return _pseudo_vecs(rows) if pol != "norank" else bool(rows)
+
+
+def _q_clean(query: str) -> str:
+    """问句套话与标点去掉；去空了用原句。"""
+    s = _Q_NOISE.sub("", query or "")
+    return s if len(s) >= 2 else (query or "").strip()
+
+
+def _runs(q: str, text: str) -> list[int]:
+    """问串 q 与 text 的公共子串（至少两个字）：从左到右贪心取最长，重叠的只算一次。返回各段长度。"""
+    out, i, n = [], 0, len(q)
+    while i < n - 1:
+        if q[i:i + 2] in text:
+            j = i + 2
+            while j < n and q[i:j + 1] in text:
+                j += 1
+            out.append(min(j - i, _RUN_CAP))
+            i = j
+        else:
+            i += 1
+    return out
+
+
+def _tf_of(text: str) -> dict:
+    tf: dict = {}
+    for w in _bm25_tokens(text):
+        w = sys.intern(w)
+        tf[w] = tf.get(w, 0) + 1
+    return tf
+
+
+def _lex_rank(query: str, rows: list, top_n: int) -> list[tuple]:
+    """强化路径的词法腿：BM25F（标题路径的词频 ×_CTX_WEIGHT、正文 ×1，文档长度同样加权），
+    文档频率按本次可见切片统计。返回 [(分, ch, doc)]，只取前 top_n。"""
+    if len(_lex_cache) > _TF_CACHE_MAX:
+        _lex_cache.clear()
+    qs = list(dict.fromkeys(_bm25_tokens(_q_clean(query))))
+    if not qs or not rows:
+        return []
+    n_docs = len(rows)
+    df: dict[str, int] = {w: 0 for w in qs}
+    docs, total = [], 0
+    for ch, doc in rows:
+        ctx, body = (getattr(ch, "ctx", "") or "").strip(), ch.content or ""
+        key = (hash(ctx), hash(body))             # 与 _tf_cache 同一道保险：切片重切 / 删除后主键可能复用
+        item = _lex_cache.get(ch.id)
+        if item is None or item[0] != key:
+            tb, tc = _tf_of(body), _tf_of(ctx)
+            item = (key, sum(tb.values()), tb, sum(tc.values()), tc)
+            _lex_cache[ch.id] = item
+        docs.append((ch, doc, item))
+        total += item[1] + _CTX_WEIGHT * item[3]
+        for w in qs:
+            if w in item[2] or w in item[4]:
+                df[w] += 1
+    avgdl = total / n_docs or 1.0
+    out = []
+    for ch, doc, (_k, dl_b, tb, dl_c, tc) in docs:
+        sc = 0.0
+        for w in qs:
+            f = tb.get(w, 0) + _CTX_WEIGHT * tc.get(w, 0)
+            if not f:
+                continue
+            idf = (n_docs - df[w] + 0.5) / (df[w] + 0.5)
+            sc += (idf + 1) * f * (_BM25_K1 + 1) / (
+                f + _BM25_K1 * (1 - _BM25_B + _BM25_B * (dl_b + _CTX_WEIGHT * dl_c) / avgdl))
+        if sc > 0:
+            out.append((sc, ch, doc))
+    out.sort(key=lambda x: -x[0])
+    return out[:top_n]
+
+
+def _mini(query: str, clean: str, ctx: str, body: str, bm: float, bm_max: float) -> float:
+    """确定性的迷你重排分（越大越相关）：IDF 加权的词项覆盖（BM25F 分按候选里最高的归一）、与问句的公共子串
+    （越长越像整句命中：按长度平方计）、标题路径命中、问句意图与版面的对应。"""
+    n = max(len(clean), 2)
+    runs = _runs(clean, body + "\n" + ctx)
+    phrase = min(1.0, sum(r * r for r in runs) / float(n * n))
+    head = min(1.0, sum(_runs(clean, ctx)) / float(n)) if ctx else 0.0
+    intent = 0.0
+    if _Q_QUANT.search(query) and _METRIC.search(body):
+        intent += 1.0                                   # 问数量 / 标准：表格行、带单位的数字更像答案所在
+    if _Q_HOW.search(query) and _STEP.search(body):
+        intent += 1.0                                   # 问做法：分步列表更像答案所在
+    return (0.50 * phrase + 0.25 * (bm / bm_max if bm_max > 0 else 0.0) + 0.15 * head + 0.10 * intent)
 
 
 # ---------- A1 查询改写（多轮指代消解） ----------
@@ -543,6 +684,9 @@ class RetrContext:
     records: list[dict] = field(default_factory=list)    # 终序
     elapsed_ms: int = 0
     narrow: bool = False       # D152：走了大库窄候选路径（压测 / 诊断用）
+    pseudo: bool = False       # D161：这一批切片的向量全是伪向量（没有专用向量模型）
+    lexical: bool = False      # D161：走了无专用模型的强化路径（迷你重排）
+    mode: str = ""             # D161：这一问实际走的路径（hybrid+rerank / hybrid / hybrid+boost / lexical / lexical+boost / wide）
 
     def as_dict(self) -> dict:
         """/api/retrieval 响应体：{records, elapsed_ms}；追问改写生效时多一个 rewrite（实际检索串）。"""
@@ -563,6 +707,7 @@ class Retriever:
         if q.wide:
             # D40 归纳宽取样：按文档平衡取样即终序，不走融合/重排
             ctx.records = _rank_wide(ctx.query, ctx.rows, qvs=ctx.qvs)
+            ctx.mode = "wide"
         else:
             await self.fuse(ctx)
             await self.rerank(ctx)
@@ -667,6 +812,10 @@ class Retriever:
         vec_cand（D80 SQL 向量腿）传入时替代 Python 余弦循环；融合/闸门阈值不因候选来源变化。"""
         q, rows, qvs = ctx.q, ctx.rows, ctx.qvs
         n_cand = max(q.top_k * 3, 12)
+        ctx.pseudo = _pseudo_vecs(rows)
+        if _lexboost_on(rows):
+            self.fuse_lex(ctx, n_cand)                  # D161：没有专用模型 → 强化路径
+            return
         if qvs is None:
             qvs = {2048: np.frombuffer(base64.b64decode(pseudo_vec(ctx.query)), dtype=np.float32)}
         vec: list[tuple] = []
@@ -691,6 +840,52 @@ class Retriever:
             fused.setdefault(ch.id, [0.0, ch, doc, cos_all.get(ch.id, 0.0)])[0] += 1.0 / (60 + rank + 1)
         ctx.order = sorted(fused.values(), key=lambda x: -x[0])[:n_cand]
 
+    def fuse_lex(self, ctx: RetrContext, n_cand: int) -> None:
+        """阶段 3' · D161 强化路径：向量腿 ∪ 词法腿（BM25F，取两倍候选）→ 迷你重排定终序。
+        ctx.order 的头一个元素是迷你重排分（原路径这里是 RRF 分），其余同原路径：向量分是按原查询算的余弦
+        （闸门看的就是它）。"""
+        rows, qvs = ctx.rows, ctx.qvs
+        if not qvs:
+            qvs = {_PSEUDO_DIM: np.frombuffer(base64.b64decode(pseudo_vec(ctx.query)), dtype=np.float32)}
+        pseudo = _pseudo_vecs(rows)
+        clean = _q_clean(ctx.query)
+        vec: list[tuple] = []
+        if ctx.vec_cand is not None:
+            vec = [(sc, ch, doc) for sc, ch, doc in ctx.vec_cand]
+        else:
+            for ch, doc in rows:
+                v = np.frombuffer(base64.b64decode(ch.embedding), dtype=np.float32)
+                qv = qvs.get(len(v))
+                if qv is not None:
+                    vec.append((_cos(qv, v), ch, doc))
+        vec.sort(key=lambda x: -x[0])
+        cos_all = {ch.id: sc for sc, ch, _doc in vec}
+        top = vec[:n_cand * 3]
+        if pseudo:
+            # 去了套话的问句只用来重排前 3 倍候选的名次：全库逐片多算一次余弦，大库上每问要多花一百多毫秒；
+            # 终序反正由迷你重排定，向量腿只管候选
+            qv = np.frombuffer(base64.b64decode(pseudo_vec(clean)), dtype=np.float32)
+            top = sorted(((_cos(qv, np.frombuffer(base64.b64decode(ch.embedding), dtype=np.float32)), ch, doc)
+                          for _sc, ch, doc in top), key=lambda x: -x[0])
+        cands: dict[int, list] = {}             # chunk.id → [融合分, ch, doc, 向量分, BM25F 分]
+        for rank, (_rc, ch, doc) in enumerate(top[:n_cand]):
+            cands.setdefault(ch.id, [0.0, ch, doc, cos_all.get(ch.id, 0.0), 0.0])[0] += 1.0 / (60 + rank + 1)
+        for rank, (sc, ch, doc) in enumerate(_lex_rank(ctx.query, rows, 2 * n_cand)):
+            it = cands.setdefault(ch.id, [0.0, ch, doc, cos_all.get(ch.id, 0.0), 0.0])
+            it[0] += 1.0 / (60 + rank + 1)
+            it[4] = sc
+        bm_max = max((it[4] for it in cands.values()), default=0.0)
+        v_max = max((it[3] for it in cands.values()), default=0.0)
+        order = []
+        for rrf, ch, doc, vsc, bm in cands.values():
+            m = _mini(ctx.query, clean, (getattr(ch, "ctx", "") or ""), ch.content or "", bm, bm_max)
+            if not pseudo and v_max > 0:
+                m += _VEC_TRUST * vsc / v_max     # norank + 真向量：语义相似度也算一份
+            order.append((m, ch, doc, vsc, rrf))
+        order.sort(key=lambda x: (-x[0], -x[4], -x[3]))
+        ctx.order = [it[:4] for it in order]
+        ctx.lexical = True
+
     async def rerank(self, ctx: RetrContext) -> None:
         """阶段 4 · 重排模型精排；不可用则融合序即终序（向量分 > 0.02 才保留，供闸门分档）。
         D147：只精排预算内的前段；预算外的尾段按融合序接在后段，口径同回落。"""
@@ -705,9 +900,11 @@ class Retriever:
                     for sc, it in zip(rs, order) if sc is None and it[3] > 0.02]
         else:
             for _r, ch, doc, vsc in order:
-                if vsc > 0.02:
+                if vsc > 0.02 or (ctx.lexical and _r >= _LEX_MIN):     # D161：强化路径下词法证据够强的片也留下
                     out.append((round(vsc, 4), "vec" if vsc else "bm25", ch, doc))
         ctx.ranked = out
+        rr = rs is not None and any(sc is not None for sc in rs)
+        ctx.mode = ("lexical" if ctx.pseudo else "hybrid") + ("+rerank" if rr else "+boost" if ctx.lexical else "")
 
     async def expand(self, ctx: RetrContext, s: AsyncSession) -> None:
         """阶段 5 · 邻片扩展（D157）。排第一的命中够强（重排分 ≥ _NB_MIN）时，把它在同一篇文档里的前后片
@@ -756,3 +953,36 @@ async def retrieve(q: RetrQuery, u: User) -> dict:
         await audit_write(s, u.username, "retrieval", f"query={q.query[:32]}", extra)
         await s.commit()
         return ctx.as_dict()
+
+
+async def retrieval_mode(s: AsyncSession | None = None) -> dict:
+    """当前部署的检索档位（系统设置 / 知识库页显示用；不给会话时自己开一个）。只看配置与库里现有的向量，
+    不探测端点可达性：
+    {"mode": "hybrid+rerank" | "hybrid" | "lexical", "vectors": "true" | "pseudo" | "mixed" | "none",
+     "embed_model": 向量模型名（没配为空串）, "rerank": 是否配了重排, "rerank_model": 重排模型名,
+     "boost": 强化是否生效, "policy": auto | norank | off}
+    vectors 取最近入库的 200 片：全是伪向量 = pseudo；不含伪向量 = true；两者都有 = mixed（过渡期：
+    新入库的已是真向量）。只取向量的 base64 长度（维度定了长度就定了），不把向量读出来。"""
+    if s is None:
+        async with async_session() as s:
+            return await retrieval_mode(s)
+    pol = _lexboost_policy()
+    pol = pol if pol in ("auto", "norank", "off") else "auto"
+    emb = next((m for m in cfg.LLM_MODEL_ENTRIES
+                if m.get("type") == "embedding" and m.get("enabled", True)), None)
+    rr = _rerank_entry()
+    lengths = {n for (n,) in (await s.execute(
+        select(func.length(Chunk.embedding)).order_by(Chunk.id.desc()).limit(200))).all() if n}
+    if not lengths:
+        vectors = "none"
+    elif lengths == {_PSEUDO_B64}:
+        vectors = "pseudo"
+    else:
+        vectors = "mixed" if _PSEUDO_B64 in lengths else "true"
+    has_true = vectors in ("true", "mixed")
+    boost = rr is None and pol != "off" and (vectors == "pseudo" or (pol == "norank" and vectors != "none"))
+    mode = "hybrid" if (has_true or (vectors == "none" and emb is not None)) else "lexical"
+    if has_true and rr is not None:
+        mode = "hybrid+rerank"
+    return {"mode": mode, "vectors": vectors, "embed_model": (emb or {}).get("name", ""),
+            "rerank": rr is not None, "rerank_model": (rr or {}).get("name", ""), "boost": boost, "policy": pol}

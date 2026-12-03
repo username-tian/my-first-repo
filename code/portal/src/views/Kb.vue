@@ -10,6 +10,10 @@
         <el-button size="small" @click="openUpload">添加内容</el-button>
       </span>
     </h2>
+    <!-- D161：检索档位——库里是伪向量（没有专用向量模型）时说明白；与系统设置页的「知识库检索」卡同一口径 -->
+    <div v-if="retr && retr.vectors === 'pseudo'" class="hh-hint" style="margin:0 0 10px">
+      当前没有专用向量模型，{{ retr.rerank ? '候选按字面匹配、由重排模型精排' : '检索按字面匹配' }}{{ retr.boost ? '（已启用无模型强化）' : '' }}：问法贴近原文时最准；配置向量模型后对条目「重新解析」即可按语义检索
+    </div>
 
     <!-- 库空间 -->
     <div class="spaces">
@@ -84,6 +88,9 @@
             <el-icon class="kt" :size="15"><component :is="KIND_ICON[row.kind]" /></el-icon>
             <span class="ttitle click" title="点击预览解析内容" @click="previewDoc(row)">{{ row.title }}</span>
             <span v-if="row.kind === 'link' && row.meta?.url" class="lurl" @click.stop>内网链接</span>
+            <!-- D161：扫描件没识别完（超过识别的张数 / 时长上限）——正文开头有同样的声明 -->
+            <span v-if="row.meta?.parse?.partial" class="lurl"
+                  :title="`扫描件只识别了前 ${row.meta.parse.partial.done} 页（共 ${row.meta.parse.partial.total} 页），其余页未识别；拆分成几个文件分次上传可以全部入库`">部分识别 {{ row.meta.parse.partial.done }}/{{ row.meta.parse.partial.total }} 页</span>
           </template>
         </el-table-column>
         <el-table-column prop="kind" label="类型" width="84">
@@ -351,6 +358,7 @@ const sel = ref([]), exporting = ref(false), exDlg = ref(false), exports = ref([
 // 个人库 / 共享 / 发布
 const kbDlg = ref(false), kbBusy = ref(false), kbForm = ref({ name: '', embed_model: '' }), kbFiles = ref([])
 const embedModels = ref([])
+const retr = ref(null)                 // D161：检索档位（/api/llm/models?type=embedding 顺带带回；库里是伪向量时页顶提示）
 const shareDlg = ref(false), shareKb = ref(null), shares = ref([]), shareTarget = ref('')
 const pubDlg = ref(false), pubKb = ref(null), pubForm = ref({ target: 'org', org_id: null })
 const friends = ref([]), teams = ref([])
@@ -378,6 +386,7 @@ const myTeams = computed(() => teams.value.filter(t => t.members.includes(user.v
 
 async function loadAll() {
   spaces.value = await api('/api/kb/spaces')
+  api('/api/llm/models?type=embedding', { silent: true }).then(r => { retr.value = r.retrieval_mode || null }).catch(() => {})
   if (cur.value && !spaces.value.find(s => s.id === cur.value)) cur.value = null
   if (!cur.value && spaces.value.length) cur.value = spaces.value[0].id
   if (cur.value) await load(cur.value)

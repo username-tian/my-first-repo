@@ -300,6 +300,9 @@ def test_fuse_keeps_true_cosine_for_bm25_only_hits(monkeypatch):
     rare[1], rare[20] = 0.3, 1.0
     rows.append((_Chunk(13, rare, "沪〔2023〕12号"), None))
     monkeypatch.setattr(R, "_bm25_rank", lambda query, rows_, n: [(9.0, rows_[12][0], None), (1.0, rows_[0][0], None)])
+    # D161：伪向量 + 没配重排时默认走强化路径（词法腿换成 BM25F，这个替身不生效）——这里量的是原路径的 D157 口径；
+    # 强化路径下纯词法命中的保留见 test_retrieval_lexboost.py
+    monkeypatch.setenv("HANHAI_RETR_LEXBOOST", "off")
     ctx = R.RetrContext(q=R.RetrQuery(query="沪〔2023〕12号", top_k=4), u=None, rows=rows, qvs={2048: qv})
     run_async(R.Retriever().fuse(ctx))
     by_id = {it[1].id: it for it in ctx.order}

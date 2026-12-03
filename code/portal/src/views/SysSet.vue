@@ -277,6 +277,12 @@
           <div class="v">{{ st.chat.inflight }} 在答 · {{ st.chat.queue }} 排队</div>
           <div class="z" :title="finishTip(st.chat.finished)">首字中位 {{ fmtMs(st.chat.ttft_ms?.p50) }} · P95 {{ fmtMs(st.chat.ttft_ms?.p95) }} · 空答 {{ fmtPct(st.chat.empty_rate) }}</div>
         </div>
+        <!-- 知识库检索（D161）：库里现有向量是真是伪、有没有配重排、无专用模型的强化是否生效——只看配置与现有向量，不探测端点 -->
+        <div v-if="st.retrieval" class="hh-card card" :class="st.retrieval.vectors === 'pseudo' ? 'warn' : 'ok'">
+          <div class="lb">知识库检索</div>
+          <div class="v">{{ RETR_MODE[st.retrieval.mode] || st.retrieval.mode }}</div>
+          <div class="z">{{ RETR_VEC[st.retrieval.vectors] || st.retrieval.vectors }} · {{ st.retrieval.rerank ? '有重排' : '无重排' }} · {{ st.retrieval.boost ? '无模型强化已生效' : '原路径' }}<template v-if="st.retrieval.policy !== 'auto'">（{{ st.retrieval.policy }}）</template></div>
+        </div>
       </div>
       <!-- D150 沙箱：出文件 / 格式转换 / 运行代码共用的执行池——几人在用、谁在用、限额、清扫、隔离等级 -->
       <div v-if="sb" class="hh-card hh-card--roomy panel">
@@ -458,6 +464,8 @@ const TYPE_GROUPS = [
   { id: 'pipe', label: '知识检索流水线（系统调用，用户无需选择）' }
 ]
 const TIER_LABEL = { standard: '标准', strong: '强', flagship: '旗舰' }   // D96 能力档徽标（仅已标注时显示）
+const RETR_MODE = { 'hybrid+rerank': '语义 + 词面 + 重排', hybrid: '语义 + 词面', lexical: '仅词面（伪向量）' }   // D161 知识库检索档位
+const RETR_VEC = { true: '真向量', pseudo: '伪向量（没配向量模型）', mixed: '真伪向量混存（待重建向量）', none: '库里还没有切片' }
 const isExternalUrl = computed(() => {
   const u = (mdl.value.base_url || '').trim()
   return !!u && !u.includes('127.0.0.1') && !u.includes('localhost')

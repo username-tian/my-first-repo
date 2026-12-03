@@ -1205,7 +1205,8 @@ async def llm_models(type: str = "chat", u=Depends(current_user)):
         type = "chat"
     ms = cfg.user_model_names(u.username, type)
     if type != "chat":
-        return {"models": ms, "default": ms[0] if ms else ""}
+        from ..retrieval import retrieval_mode     # D161：知识库页的检索档位（伪向量时页顶提示「按词面匹配」）
+        return {"models": ms, "default": ms[0] if ms else "", "retrieval_mode": await retrieval_mode()}
     if not cfg.LLM_BASE_URL and not any(
             m.get("base_url") for m in cfg.LLM_MODEL_ENTRIES
             if m.get("type") == "chat" and m.get("enabled", True)):
@@ -1490,8 +1491,10 @@ async def sys_status(u=Depends(require_role("sys"))):
         db_bytes = _os.path.getsize(DB_PATH) if _os.path.exists(DB_PATH) else 0
     from .. import llm_client as _llm
     from .. import turnstats as _ts
+    from ..retrieval import retrieval_mode as _rm
     _snap = _ts.snapshot(recent=0)      # D137：对话负载摘要（在途 / 排队 / 首字分布 / 空答率 / 结束原因）
-    return {"version": "0.9.79",
+    return {"version": "0.9.80",
+            "retrieval": await _rm(),   # D161：检索档位（向量真 / 伪 / 混、有无重排、强化是否生效）
             "python": _sys.version.split()[0],
             "uptime_min": int((_time.time() - _START_TS) / 60),
             "db_bytes": db_bytes,

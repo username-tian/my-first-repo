@@ -557,6 +557,11 @@ def _drop_repeated_edges(pages: list[str]) -> tuple[list[str], int]:
 _BLANK_PAGE_CHARS = 20      # 整页不足这么多字（只剩页码 / 日期戳）就算没有文字层：扫描页
 
 
+def _partial_note(p: dict) -> str:
+    """扫描件没识别完（张数 / 时长封顶）时写在正文开头的声明（D161）：不悄悄丢页。"""
+    return f"【扫描件只识别了前 {int(p.get('done', 0))} 页（共 {int(p.get('total', 0))} 页），其余页未识别】"
+
+
 def pdf_to_text(path: str, strong: bool | None = None, data: bytes | None = None) -> tuple[str, dict]:
     """PDF → 带标记的正文。返回 (文本, 统计)。先取全篇的字（定全篇正文字号），再逐页排版。
     strong=None 按 pdfplumber 是否可导入自动选后端；测试可强制 False 走弱后端。
@@ -583,12 +588,15 @@ def pdf_to_text(path: str, strong: bool | None = None, data: bytes | None = None
             raw.append((_words_pypdf(page), float(page.mediabox.height), [], []))
     blank = [i for i, (words, *_rest) in enumerate(raw, 1) if sum(len(w.text) for w in words) < _BLANK_PAGE_CHARS]
     ocr_pages: dict[int, list[str]] = {}
+    partial: dict = {}
     if blank:
         from . import kbparse_ocr
-        got, _left = kbparse_ocr.pages(path, ".pdf", data, only=blank)     # 只识别没有文字层的页上的图
+        got, left = kbparse_ocr.pages(path, ".pdf", data, only=blank)      # 只识别没有文字层的页上的图
         for p in got:
             if p is not None and p.marked:
                 ocr_pages.setdefault(p.page_no, []).append(p.marked)
+        if left:                                   # 识别没做完：记下来，正文开头写明
+            partial = {"done": len(got), "total": len(got) + left}
     ocr_secs = time.monotonic() - t0
     sizes: Counter = Counter()
     for words, _h, _r, _c in raw:
@@ -606,6 +614,9 @@ def pdf_to_text(path: str, strong: bool | None = None, data: bytes | None = None
         info["backend"] += "+ocr"
     info["pages"] = len(pages)
     info["tables"] = sum(1 for t in pages for ln in t.split("\n") if ln.startswith("| --- |"))
+    if partial:
+        pages.insert(0, _partial_note(partial))
+        info["partial"] = partial
     texts, dropped = _drop_repeated_edges(pages)
     return "\n\n".join(x for x in texts if x), {**info, "headings": sum(t.count("\n#") + t.startswith("#") for t in pages),
                                                 "dropped_hf": dropped}
@@ -637,11 +648,12 @@ def docx_to_text(path: str, data: bytes | None = None) -> tuple[str, dict]:
 
     # D161：扫描件（文字层相对图片张数太薄）——图片逐张识别 + 版面；取法与 formats.images.docx_images 同一先后
     rec: list = []
+    left = 0                                     # 没识别的图片张数（超过 ocr 的张数 / 时长上限）
     n_chars = sum(len(p.text) for p in doc.paragraphs) + sum(len(c.text) for t in doc.tables for r in t.rows
                                                              for c in r.cells)
     if _ocr.is_thin("字" * n_chars, ".docx", path, data):     # 与对话附件同一口径：文字量不足「图片张数 × 200 字」才识别
         from . import kbparse_ocr
-        rec, _left = kbparse_ocr.pages(path, ".docx", data)
+        rec, left = kbparse_ocr.pages(path, ".docx", data)
     seen: set = set()                       # 取过的图片部件：同一张图多处引用只算一次（序号才对得上）
     emitted: set = set()
 
@@ -767,6 +779,9 @@ def docx_to_text(path: str, data: bytes | None = None) -> tuple[str, dict]:
         info["backend"] += "+ocr"                  # 表格 / 标题数按版面识别的结果记（图片里没有 Word 的表格对象）
         info["tables"] += sum(p.tables for p in rec if p is not None)
         info["headings"] += sum(p.headings for p in rec if p is not None)
+    if left:                                     # 识别没做完：正文开头写明
+        info["partial"] = {"done": len(rec), "total": len(rec) + left}
+        out.insert(0, _partial_note(info["partial"]))
     return "\n\n".join(out), info
 
 

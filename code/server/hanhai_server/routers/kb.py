@@ -111,8 +111,11 @@ def _parse_summary(info: dict | None) -> dict:
     info = info or {}
     if info.get("skip"):
         return {"skip": info["skip"], "why": str(info.get("why", ""))[:120]}
-    return {"backend": info.get("backend", ""), "tables": int(info.get("tables", 0)),
-            "headings": int(info.get("headings", 0)), "pages": int(info.get("pages", 0))}
+    out = {"backend": info.get("backend", ""), "tables": int(info.get("tables", 0)),
+           "headings": int(info.get("headings", 0)), "pages": int(info.get("pages", 0))}
+    if info.get("partial"):                 # D161：扫描件没识别完（张数 / 时长封顶）——前端据此标「部分识别」
+        out["partial"] = {"done": int(info["partial"].get("done", 0)), "total": int(info["partial"].get("total", 0))}
+    return out
 
 
 def _is_structured(meta: dict | None) -> bool:
@@ -428,14 +431,18 @@ async def _ingest_bytes(s, kb, name: str, data: bytes, results: list, new_chunks
     new_chunks.extend(new_rows)
     for nc in new_rows:
         s.add(nc)
+    # 入库后的提醒：向量化降级（库配了真向量模型但本次调用失败/超时，暂以伪向量入库）；
+    # 扫描件没识别完（D161：超过张数 / 时长上限，正文开头有同样的声明）
+    _warns = (["向量化端点超时或不可用，已暂以词袋伪向量入库（语义检索质量下降）；请稍后对该条目「重解析」换成真向量"]
+              if _einfo.get("mode") == "fallback" else [])
+    if parse.get("partial"):
+        _warns.append(f"扫描件只识别了前 {parse['partial']['done']} 页（共 {parse['partial']['total']} 页），"
+                      "其余页未识别；请拆分成几个文件分次上传")
     results.append({"filename": name, "ok": True, "title": title,
                     "doc_id": doc.id, "chunks": len(new_rows),
                     **({"parse": {"tables": parse.get("tables", 0), "headings": parse.get("headings", 0)}}
                        if _is_structured(doc.meta) else {}),
-                    # 向量化降级明示：库配了真向量模型但本次调用失败/超时，暂以伪向量入库
-                    **({"warn": "向量化端点超时或不可用，已暂以词袋伪向量入库（语义检索"
-                                "质量下降）；请稍后对该条目「重解析」换成真向量"}
-                       if _einfo.get("mode") == "fallback" else {})})
+                    **({"warn": "；".join(_warns)} if _warns else {})})
 
 
 async def _run_ingest_job(job_id: int, kb_id: int, username: str,
