@@ -75,9 +75,12 @@ async def export_logs(username: str = "", action: str = "", days: int = 0,
 
 @router.get("/audit/verify")
 async def verify(u=Depends(require_role("audit"))):
+    """哈希链校验：{ok, checked, signed_from, first_bad_id, first_bad_reason, total, broken}。
+    链被改 / 被删 / 被插、或签名起点标记不可信时，first_bad_* 指到第一条坏记录；
+    total / broken 是旧字段，保留给既有调用方。"""
     async with async_session() as s:
         res = await verify_chain(s)
-        await write(s, u.username, "audit_verify",
-                    f"ok={res['ok']} total={res['total']}")
+        bad = "" if res["ok"] else f" first_bad=#{res['first_bad_id']}"
+        await write(s, u.username, "audit_verify", f"ok={res['ok']} total={res['total']}{bad}")
         await s.commit()
         return res

@@ -35,6 +35,8 @@ import time
 from collections import Counter
 from dataclasses import dataclass, field
 
+from . import ocr as _ocr
+
 try:
     import pdfplumber
 except Exception:  # noqa: BLE001
@@ -453,103 +455,79 @@ def _layout_page(words: list[_W], height: float, page_no: int, ruled: list[tuple
         flows = [left, right]
     blocks: list[tuple[float, int, str]] = []      # (top, 栏序, 文本块)
     for fi, fl in enumerate(flows):
-        if not fl:
-            continue
-        long_lines = [ln for ln in fl if len(ln.text) >= 25]
-        right_edge = max((ln.x1 for ln in long_lines), default=max(ln.x1 for ln in fl))
-        left = Counter(round(ln.x0) for ln in fl if len(ln.text) >= 25).most_common(1)
-        left = left[0][0] if left else min(ln.x0 for ln in fl)
-        used = [False] * len(fl)
-        fblocks: list[tuple[float, str]] = []
-        # ① 框线表格（强后端给的外框）：框里的行全部拿走
-        for x0, top, x1, bottom in ruled:
-            inside = [k for k, ln in enumerate(fl) if not used[k] and ln.x0 >= x0 - 3 and ln.x1 <= x1 + 3
-                      and ln.top >= top - 3 and ln.bottom <= bottom + 3]
-            if len(inside) >= 2:
-                fblocks.append((top, _table_md([fl[k] for k in inside])))
-                for k in inside:
-                    used[k] = True
-        # ② 对齐式表格
-        rest_idx = [k for k, ln in enumerate(fl) if not used[k]]
-        for a, b in _tabular_runs([fl[k] for k in rest_idx], em):
-            ks = rest_idx[a:b]
-            fblocks.append((fl[ks[0]].top, _table_md([fl[k] for k in ks])))
-            for k in ks:
-                used[k] = True
-        # ③ 其余行：页脚孤行 / 标题 / 段落
-        live = [k for k, ln in enumerate(fl) if not used[k]]
-        # 本页的行距（相邻行 top 差里较小的一半的中位数）：段间距明显大于它
-        tops = [fl[k].top for k in live]
-        pitches = sorted(b - a for a, b in zip(tops, tops[1:]) if 0 < b - a < 5 * em)
-        pitch = statistics.median(pitches[:max(1, len(pitches) // 2)]) if pitches else 1.6 * em
-        pos = 0
-        while pos < len(live):
-            k = live[pos]
-            ln = fl[k]
-            pos += 1
-            if _footer_like(ln, fl[live[pos - 2]] if pos >= 2 else None, height, em, len(live)):
-                continue
-            lvl = _head_level(ln, body, page_no == 1 and ln.top < 0.35 * height)
-            if lvl == 1 and page_no != 1:
-                lvl = 2                                   # 「#」只留给文档标题（第 1 页顶部那个最大的字）
-            if lvl:
-                fblocks.append((ln.top, "#" * lvl + " " + ln.text.strip()))
-                continue
-            txt = ln.text
-            while pos < len(live):
-                nx = fl[live[pos]]
-                if _new_paragraph(ln, nx, pitch, em, left, right_edge, body) \
-                        or _footer_like(nx, ln, height, em, len(live)):
-                    break
-                txt = _glue(txt, nx.text)
-                pos += 1
-                ln = nx
-            fblocks.append((fl[k].top, txt))
-        blocks += [(top, fi, b) for top, b in sorted(fblocks, key=lambda x: x[0])]
+        blocks += [(top, fi, b) for top, b in _layout_flow(fl, height, page_no, ruled, body)]
     text = "\n\n".join(b for _t, _f, b in blocks)
     return (f"【第{page_no}页】\n\n" if text else "") + text
+
+
+def _layout_flow(fl: list[_Line], height: float, page_no: int, ruled: list[tuple],
+                 body: float) -> list[tuple[float, str]]:
+    """一栏文字 → [(top, 文本块)]：框线表格 → 对齐式（无框线）表格 → 页脚孤行 / 标题 / 段落。
+    D161 起单独成函数：扫描件的版面识别（kbparse_ocr）把自己的识别框按同一口径聚成行、分好栏之后，
+    每一栏也走这里出段落与标题——PDF 文字与识别框共用同一套段落 / 无框线表格的判定。"""
+    em = body or 10.0
+    if not fl:
+        return []
+    long_lines = [ln for ln in fl if len(ln.text) >= 25]
+    right_edge = max((ln.x1 for ln in long_lines), default=max(ln.x1 for ln in fl))
+    left = Counter(round(ln.x0) for ln in fl if len(ln.text) >= 25).most_common(1)
+    left = left[0][0] if left else min(ln.x0 for ln in fl)
+    used = [False] * len(fl)
+    fblocks: list[tuple[float, str]] = []
+    # ① 框线表格（强后端给的外框）：框里的行全部拿走
+    for x0, top, x1, bottom in ruled:
+        inside = [k for k, ln in enumerate(fl) if not used[k] and ln.x0 >= x0 - 3 and ln.x1 <= x1 + 3
+                  and ln.top >= top - 3 and ln.bottom <= bottom + 3]
+        if len(inside) >= 2:
+            fblocks.append((top, _table_md([fl[k] for k in inside])))
+            for k in inside:
+                used[k] = True
+    # ② 对齐式表格
+    rest_idx = [k for k, ln in enumerate(fl) if not used[k]]
+    for a, b in _tabular_runs([fl[k] for k in rest_idx], em):
+        ks = rest_idx[a:b]
+        fblocks.append((fl[ks[0]].top, _table_md([fl[k] for k in ks])))
+        for k in ks:
+            used[k] = True
+    # ③ 其余行：页脚孤行 / 标题 / 段落
+    live = [k for k, ln in enumerate(fl) if not used[k]]
+    # 本页的行距（相邻行 top 差里较小的一半的中位数）：段间距明显大于它
+    tops = [fl[k].top for k in live]
+    pitches = sorted(b - a for a, b in zip(tops, tops[1:]) if 0 < b - a < 5 * em)
+    pitch = statistics.median(pitches[:max(1, len(pitches) // 2)]) if pitches else 1.6 * em
+    pos = 0
+    while pos < len(live):
+        k = live[pos]
+        ln = fl[k]
+        pos += 1
+        if _footer_like(ln, fl[live[pos - 2]] if pos >= 2 else None, height, em, len(live)):
+            continue
+        lvl = _head_level(ln, body, page_no == 1 and ln.top < 0.35 * height)
+        if lvl == 1 and page_no != 1:
+            lvl = 2                                   # 「#」只留给文档标题（第 1 页顶部那个最大的字）
+        if lvl:
+            fblocks.append((ln.top, "#" * lvl + " " + ln.text.strip()))
+            continue
+        txt = ln.text
+        while pos < len(live):
+            nx = fl[live[pos]]
+            if _new_paragraph(ln, nx, pitch, em, left, right_edge, body) \
+                    or _footer_like(nx, ln, height, em, len(live)):
+                break
+            txt = _glue(txt, nx.text)
+            pos += 1
+            ln = nx
+        fblocks.append((fl[k].top, txt))
+    return sorted(fblocks, key=lambda x: x[0])
 
 
 def _norm_hf(s: str) -> str:
     return re.sub(r"[\d\s\-—–/年月日第页共]+", "", s)[:40]
 
 
-def pdf_to_text(path: str, strong: bool | None = None) -> tuple[str, dict]:
-    """PDF → 带标记的正文。返回 (文本, 统计)。先取全篇的字（定全篇正文字号），再逐页排版。
-    strong=None 按 pdfplumber 是否可导入自动选后端；测试可强制 False 走弱后端。
-    超过页数 / 时间上限抛 TimeoutError，由 extract_structured 转成回落原因。"""
-    use_strong = (pdfplumber is not None) if strong is None else bool(strong and pdfplumber is not None)
-    info: dict = {"backend": "pdfplumber" if use_strong else "pypdf"}
-    t0 = time.monotonic()
-    raw: list[tuple[list[_W], float, list, list]] = []
-    if use_strong:
-        with pdfplumber.open(path) as pdf:
-            if len(pdf.pages) > MAX_PAGES:
-                raise TimeoutError(f"页数 {len(pdf.pages)} 超过 {MAX_PAGES}，不做版面解析")
-            for page in pdf.pages:
-                raw.append((_words_pdfplumber(page), float(page.height or 0), _ruled_tables(page), list(page.chars)))
-    else:
-        from pypdf import PdfReader
-        rd = PdfReader(path)
-        if rd.is_encrypted and not rd.decrypt(""):
-            raise ValueError("PDF 带密码保护，读不出内容：请解除密码后再上传")
-        if len(rd.pages) > MAX_PAGES:
-            raise TimeoutError(f"页数 {len(rd.pages)} 超过 {MAX_PAGES}，不做版面解析")
-        for page in rd.pages:
-            raw.append((_words_pypdf(page), float(page.mediabox.height), [], []))
-    sizes: Counter = Counter()
-    for words, _h, _r, _c in raw:
-        for w in words:
-            sizes[round(w.size)] += len(w.text)
-    body = float(sizes.most_common(1)[0][0]) if sizes else 10.0
-    pages = []
-    for i, (words, height, ruled, chars) in enumerate(raw, 1):
-        pages.append(_layout_page(words, height, i, ruled, body, chars))
-        if time.monotonic() - t0 > TIME_BUDGET:
-            raise TimeoutError(f"版面解析超过 {TIME_BUDGET:.0f} 秒（已到第 {i} 页），不做版面解析")
-    info["pages"] = len(pages)
-    info["tables"] = sum(1 for t in pages for ln in t.split("\n") if ln.startswith("| --- |"))
-    # 跨页滤页眉页脚：每页首尾的短行，去掉数字后在 ≥ 一半的页里重复出现
+def _drop_repeated_edges(pages: list[str]) -> tuple[list[str], int]:
+    """跨页滤页眉页脚：每页首尾的短行，去掉数字后在 ≥ 一半的页里重复出现就删；标题行 / 表格行不当页眉页脚。
+    返回 (各页正文, 滤掉的不同页眉页脚的种数)。数字版 PDF 与扫描件（kbparse_ocr）共用。"""
     head_foot: Counter = Counter()
     edges = []
     for t in pages:
@@ -573,20 +551,79 @@ def pdf_to_text(path: str, strong: bool | None = None) -> tuple[str, dict]:
                 and _norm_hf(body_ls[-1]) in drop:
             body_ls.pop()
         texts.append("\n".join(([mark] if mark and body_ls else []) + body_ls).strip())
+    return texts, len(drop)
+
+
+_BLANK_PAGE_CHARS = 20      # 整页不足这么多字（只剩页码 / 日期戳）就算没有文字层：扫描页
+
+
+def pdf_to_text(path: str, strong: bool | None = None, data: bytes | None = None) -> tuple[str, dict]:
+    """PDF → 带标记的正文。返回 (文本, 统计)。先取全篇的字（定全篇正文字号），再逐页排版。
+    strong=None 按 pdfplumber 是否可导入自动选后端；测试可强制 False 走弱后端。
+    D161：没有文字层的页（扫描页）把页面上的图片识别一遍、做版面（kbparse_ocr），页序不变。
+    超过页数 / 时间上限抛 TimeoutError，由 extract_structured 转成回落原因（识别花的时间不计入版面解析的时限）。"""
+    use_strong = (pdfplumber is not None) if strong is None else bool(strong and pdfplumber is not None)
+    info: dict = {"backend": "pdfplumber" if use_strong else "pypdf"}
+    t0 = time.monotonic()
+    raw: list[tuple[list[_W], float, list, list]] = []
+    if use_strong:
+        with pdfplumber.open(path) as pdf:
+            if len(pdf.pages) > MAX_PAGES:
+                raise TimeoutError(f"页数 {len(pdf.pages)} 超过 {MAX_PAGES}，不做版面解析")
+            for page in pdf.pages:
+                raw.append((_words_pdfplumber(page), float(page.height or 0), _ruled_tables(page), list(page.chars)))
+    else:
+        from pypdf import PdfReader
+        rd = PdfReader(path)
+        if rd.is_encrypted and not rd.decrypt(""):
+            raise ValueError("PDF 带密码保护，读不出内容：请解除密码后再上传")
+        if len(rd.pages) > MAX_PAGES:
+            raise TimeoutError(f"页数 {len(rd.pages)} 超过 {MAX_PAGES}，不做版面解析")
+        for page in rd.pages:
+            raw.append((_words_pypdf(page), float(page.mediabox.height), [], []))
+    blank = [i for i, (words, *_rest) in enumerate(raw, 1) if sum(len(w.text) for w in words) < _BLANK_PAGE_CHARS]
+    ocr_pages: dict[int, list[str]] = {}
+    if blank:
+        from . import kbparse_ocr
+        got, _left = kbparse_ocr.pages(path, ".pdf", data, only=blank)     # 只识别没有文字层的页上的图
+        for p in got:
+            if p is not None and p.marked:
+                ocr_pages.setdefault(p.page_no, []).append(p.marked)
+    ocr_secs = time.monotonic() - t0
+    sizes: Counter = Counter()
+    for words, _h, _r, _c in raw:
+        for w in words:
+            sizes[round(w.size)] += len(w.text)
+    body = float(sizes.most_common(1)[0][0]) if sizes else 10.0
+    pages = []
+    for i, (words, height, ruled, chars) in enumerate(raw, 1):
+        # 扫描页：版面识别的结果自带「【第N页】」；这一页识别不出字就退回文字层那几个字
+        pages.append("\n\n".join(ocr_pages[i]) if i in blank and ocr_pages.get(i)
+                    else _layout_page(words, height, i, ruled, body, chars))
+        if time.monotonic() - t0 - ocr_secs > TIME_BUDGET:
+            raise TimeoutError(f"版面解析超过 {TIME_BUDGET:.0f} 秒（已到第 {i} 页），不做版面解析")
+    if ocr_pages:
+        info["backend"] += "+ocr"
+    info["pages"] = len(pages)
+    info["tables"] = sum(1 for t in pages for ln in t.split("\n") if ln.startswith("| --- |"))
+    texts, dropped = _drop_repeated_edges(pages)
     return "\n\n".join(x for x in texts if x), {**info, "headings": sum(t.count("\n#") + t.startswith("#") for t in pages),
-                                                "dropped_hf": len(drop)}
+                                                "dropped_hf": dropped}
 
 
-def docx_to_text(path: str) -> tuple[str, dict]:
+def docx_to_text(path: str, data: bytes | None = None) -> tuple[str, dict]:
     """Word → 带标记的正文：按文档顺序走段落与表格（表格不再被挪到全文末尾），
     「标题」样式 → #，「标题 N / Heading N / 大纲级别 N」→ # 重复 N+1 次（# 只留给文档标题），
     没有样式信息的段落按编号形态认（第X章 / 一、/（一））；表格 → pipe 表（合并单元格去重）；
-    页眉页脚只在末尾出现一次。"""
+    页眉页脚只在末尾出现一次。
+    D161：文字层薄的文档（封面打字、正文是扫描页）把图片逐张识别、做版面（kbparse_ocr），按图片在文档里的
+    先后插在原位；文字层够厚的文档不花识别的工夫（配图不是正文）。"""
     from docx import Document
     from docx.oxml.ns import qn
     from docx.table import Table
     from docx.text.paragraph import Paragraph
 
+    from .formats import images as _img
     doc = Document(path)
     out: list[str] = []
     info: dict = {"backend": "docx", "tables": 0, "headings": 0}
@@ -597,6 +634,31 @@ def docx_to_text(path: str) -> tuple[str, dict]:
         if pending is not None:
             out.append(pending)
             pending = None
+
+    # D161：扫描件（文字层相对图片张数太薄）——图片逐张识别 + 版面；取法与 formats.images.docx_images 同一先后
+    rec: list = []
+    n_chars = sum(len(p.text) for p in doc.paragraphs) + sum(len(c.text) for t in doc.tables for r in t.rows
+                                                             for c in r.cells)
+    if _ocr.is_thin("字" * n_chars, ".docx", path, data):     # 与对话附件同一口径：文字量不足「图片张数 × 200 字」才识别
+        from . import kbparse_ocr
+        rec, _left = kbparse_ocr.pages(path, ".docx", data)
+    seen: set = set()                       # 取过的图片部件：同一张图多处引用只算一次（序号才对得上）
+    emitted: set = set()
+
+    def picture(p) -> list:
+        """这个段落里的图片（按先后）对应的页结果。"""
+        got = []
+        for node in p._p.iter():
+            rid = node.get(_img._R_EMBED) if node.tag == _img._A_BLIP else (
+                node.get(_img._R_ID) if node.tag == _img._V_IMAGEDATA else None)
+            part = p.part.related_parts.get(rid) if rid else None
+            if part is None or str(part.partname) in seen:
+                continue
+            seen.add(str(part.partname))
+            page = next((x for x in rec if x.no == len(seen)), None)
+            if page is not None and (page.marked or page.plain.strip()):
+                got.append(page)
+        return got
 
     def para_level(p) -> int:
         name = (p.style.name if p.style is not None else "") or ""
@@ -623,11 +685,11 @@ def docx_to_text(path: str) -> tuple[str, dict]:
         parts = [p.text.strip() for p in cell.paragraphs if p.text.strip()]
         for tb in cell.tables:                         # 嵌套表：按行拍平进单元格
             for row in tb.rows:
-                seen, cells = set(), []
+                seen_c, cells = set(), []
                 for c in row.cells:
-                    if id(c._tc) in seen:
+                    if id(c._tc) in seen_c:
                         continue
-                    seen.add(id(c._tc))
+                    seen_c.add(id(c._tc))
                     cells.append(c.text.strip())
                 if any(cells):
                     parts.append(" / ".join(cells))
@@ -636,12 +698,12 @@ def docx_to_text(path: str) -> tuple[str, dict]:
     def table_md(tb) -> str:
         grid = []
         for row in tb.rows:
-            seen, cells = set(), []
+            seen_c, cells = set(), []
             for c in row.cells:                       # row.cells 按网格列给：合并单元格在跨的每列重复出现
-                if id(c._tc) in seen:
+                if id(c._tc) in seen_c:
                     cells.append("")                  # 被合并覆盖的网格列留空占位：后面的列不错位
                     continue
-                seen.add(id(c._tc))
+                seen_c.add(id(c._tc))
                 cells.append(cell_text(c))
             if any(cells):
                 grid.append(cells)
@@ -662,6 +724,11 @@ def docx_to_text(path: str) -> tuple[str, dict]:
     for el in doc.element.body.iterchildren():
         if el.tag == qn("w:p"):
             p = Paragraph(el, doc)
+            if rec:
+                for page in picture(p):
+                    flush_pending()
+                    out.append(page.marked or f"（图片{page.no}）{page.plain}")
+                    emitted.add(page.no)
             t = p.text.strip()
             if not t:
                 continue
@@ -682,6 +749,9 @@ def docx_to_text(path: str) -> tuple[str, dict]:
             if md:
                 out.append(md)
     flush_pending()
+    for page in rec:                                  # 正文里没取到的：页眉页脚里的图片（有的扫描件把整页放在页眉里）
+        if page.no not in emitted and (page.marked or page.plain.strip()):
+            out.append(page.marked or f"（图片{page.no}）{page.plain}")
     hf = []
     for sec in doc.sections:
         for kind, part in (("页眉", sec.header), ("页脚", sec.footer)):
@@ -693,6 +763,10 @@ def docx_to_text(path: str) -> tuple[str, dict]:
                 hf.append(f"（{kind}）{t}")
     if hf:
         out.append(" ".join(dict.fromkeys(hf)))
+    if rec:
+        info["backend"] += "+ocr"                  # 表格 / 标题数按版面识别的结果记（图片里没有 Word 的表格对象）
+        info["tables"] += sum(p.tables for p in rec if p is not None)
+        info["headings"] += sum(p.headings for p in rec if p is not None)
     return "\n\n".join(out), info
 
 
@@ -700,10 +774,12 @@ STRUCT_EXTS = (".pdf", ".docx")
 
 
 def extract_structured(path: str, data: bytes) -> tuple[str | None, dict]:
-    """知识库入库入口：PDF / Word 做版面解析。返回 (带标记的正文, 统计)；不支持或失败返回 (None, {"skip": 原因})。
+    """知识库入库入口：PDF / Word / 位图做版面解析。返回 (带标记的正文, 统计)；不支持或失败返回 (None, {"skip": 原因})。
     按文件头认真实类型（改过扩展名的照常解析，与 textproc 的纯文字层同一口径）——只有对话附件那套解析
     （extract_text_detail）纯文字层之外，知识库入库多走这一遍；对话附件不用它（附件原文要原样给模型 / 重新
-    出稿，不能带 # 与表格标记）。"""
+    出稿，不能带 # 与表格标记）。
+    D161：扫描件也走这里——PDF 没有文字层的页、Word 文字层薄时的图片、直接上传的位图，都做识别 + 版面
+    （kbparse_ocr）；调用方（routers/kb.py）拿它和纯文字层比有效字数，够七成才采用，切片才有标题路径。"""
     from . import formats as _fmt
     real = ""
     try:
@@ -712,11 +788,18 @@ def extract_structured(path: str, data: bytes) -> tuple[str | None, dict]:
             real = _fmt.zip_doc_kind(path)
     except Exception:  # noqa: BLE001
         real = ""
-    if real not in ("pdf", "docx"):
-        return None, {"skip": "type"}
     t0 = time.monotonic()
     try:
-        text, info = pdf_to_text(path) if real == "pdf" else docx_to_text(path)
+        if real == "pdf":
+            text, info = pdf_to_text(path, data=data)
+        elif real == "docx":
+            text, info = docx_to_text(path, data)
+        else:
+            from . import kbparse_ocr
+            kind = kbparse_ocr.image_kind(data)
+            if not kind:
+                return None, {"skip": "type"}
+            text, info = kbparse_ocr.marked(kbparse_ocr.pages(path, kind, data)[0])
     except TimeoutError as e:
         return None, {"skip": "limit", "why": str(e)}
     except Exception as e:  # noqa: BLE001

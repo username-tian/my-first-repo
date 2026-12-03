@@ -744,7 +744,7 @@ def test_build_deck_progress_order_and_concurrency_cap(monkeypatch):
     kinds = [re.match(r"规划大纲|撰写第 (\d)/5 章|审校", s).group(0).split("：")[0] for s in seen]
     assert kinds[0] == "规划大纲" and kinds[1] == "规划大纲" and kinds[-1] == "审校"
     assert [k for k in kinds if k.startswith("撰写第")] == [f"撰写第 {i}/5 章" for i in range(1, 6)]
-    assert kinds.index(writes := "撰写第 1/5 章") > 1 and kinds.index("审校") > kinds.index("撰写第 5/5 章")
+    assert kinds.index("撰写第 1/5 章") > 1 and kinds.index("审校") > kinds.index("撰写第 5/5 章")
     # 成稿
     assert not schema.rework_issues(res.issues) and len(res.spec["chapters"]) == 5
     spec = schema.DeckSpec.model_validate(res.spec)                     # 规格可直接送渲染

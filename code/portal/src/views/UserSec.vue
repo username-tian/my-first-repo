@@ -12,7 +12,7 @@
     <!-- Tab 1：用户与账号 -->
     <div v-if="tab === 'users'">
       <h2 class="hh-page-head">用户管理
-        <span class="hh-sub">启停/角色/建删/重置立即生效并写审计 · 不能操作自己 · 三员账号不由界面创建与变更（部署初始化设定）</span>
+        <span class="hh-sub">启停/角色/建删/重置立即生效并写审计 · 不能操作自己 · 三员账号不由界面创建与变更（部署初始化设定）· 重置口令后对方下次登录须先设置新口令</span>
         <el-button type="primary" size="small" class="hh-ops" @click="dlg = 'create'; form = blank()">＋ 新建用户</el-button>
       </h2>
       <el-table :data="rows" v-loading="loading">
@@ -20,17 +20,20 @@
         <el-table-column prop="display_name" label="姓名" width="100" />
         <el-table-column label="部门" width="110"><template #default="{ row }">{{ row.dept || '无部门' }}</template></el-table-column>
         <el-table-column prop="role_label" label="角色" min-width="170" />
-        <el-table-column label="状态" width="80">
+        <el-table-column label="状态" width="130">
           <template #default="{ row }">
-            <el-switch :model-value="row.status === 'active'"
+            <!-- reset / disabled_reset：重置过口令的账号，登录后须先设置新口令（启停不丢这个标记） -->
+            <el-switch :model-value="row.status === 'active' || row.status === 'reset'"
+                       :aria-label="`${row.username} 的启用状态`"
                        :disabled="row.username === me || isAdminRow(row)" @change="v => toggle(row, v)" />
+            <span v-if="mustChange(row)" class="mc" title="口令被重置：该账号下次登录后须先设置新口令">待改密</span>
           </template>
         </el-table-column>
         <el-table-column label="操作" width="150">
           <template #default="{ row }">
             <!-- D93 三员互不侵犯：管理账号行操作禁用（后端同拦）——三员身份不由界面变更 -->
             <el-button link size="small" type="primary" :disabled="row.username === me || isAdminRow(row)"
-                       :title="isAdminRow(row) ? '管理账号（三员）不由界面变更' : ''" @click="openReset(row)">重置密码</el-button>
+                       :title="isAdminRow(row) ? '管理账号（三员）不由界面变更' : '重置后该账号下次登录须先设置新口令'" @click="openReset(row)">重置口令</el-button>
             <el-button link size="small" type="danger" :disabled="row.username === me || isAdminRow(row)"
                        :title="isAdminRow(row) ? '管理账号（三员）不由界面变更' : ''" @click="del(row)">删除</el-button>
           </template>
@@ -144,12 +147,12 @@
       </template>
     </el-dialog>
 
-    <!-- 重置密码 -->
-    <el-dialog v-model="showReset" :title="`重置密码 · ${resetTarget?.display_name || ''}`" width="400">
+    <!-- 重置口令：重置后对方拿这里设的口令登录，只能先改成自己的口令，改完才能使用业务功能 -->
+    <el-dialog v-model="showReset" :title="`重置口令 · ${resetTarget?.display_name || ''}`" width="420">
       <el-form label-width="76px">
-        <el-form-item label="新密码"><el-input v-model="resetPwd" type="password" show-password placeholder="至少 8 位且含数字" /></el-form-item>
+        <el-form-item label="临时口令"><el-input v-model="resetPwd" type="password" show-password placeholder="至少 8 位且含数字" /></el-form-item>
       </el-form>
-      <div class="hh-hint">重置后该用户全部旧会话即时失效</div>
+      <div class="hh-hint">重置后该用户全部旧会话即时失效；对方用这个口令登录后，必须先设置自己的新口令</div>
       <template #footer>
         <el-button @click="showReset = false">取消</el-button>
         <el-button type="primary" :loading="saving" @click="doReset">确认重置</el-button>
@@ -158,8 +161,9 @@
   </div>
 </template>
 <script setup>
-/** 用户与安全（保密管理员）：用户启停/角色/重置密码/删除、开户申请审批（通过即建号）、
- *  会话与账号策略（D57 并发会话上限 + 不活跃停用）。操作立即生效并写审计，不能操作自己。 */
+/** 用户与安全（保密管理员）：用户启停/角色/重置口令/删除、开户申请审批（通过即建号）、
+ *  会话与账号策略（D57 并发会话上限 + 不活跃停用）。操作立即生效并写审计，不能操作自己。
+ *  重置过的账号在这里显示为「待改密」：对方下次登录只能先设置新口令（后端 status=reset）。 */
 import { computed, onMounted, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { confirmDanger } from '../ui'
@@ -176,6 +180,8 @@ const apTarget = ref(null), apForm = ref({ role: 'user', password: '' })
 const me = computed(() => store.user?.username)
 /** D93 三员互不侵犯：管理账号（sec/audit/sys）行操作禁用——三员身份不由界面变更 */
 const isAdminRow = (row) => ['sec', 'audit', 'sys'].includes(row.role)
+/** 待改密：口令被重置过（reset=在用 / disabled_reset=已停用），登录后须先设置新口令 */
+const mustChange = (row) => row.status === 'reset' || row.status === 'disabled_reset'
 const showCreate = computed({ get: () => dlg.value === 'create', set: v => { if (!v) dlg.value = null } })
 const showReset = computed({ get: () => !!resetTarget.value, set: v => { if (!v) resetTarget.value = null } })
 const showApprove = computed({ get: () => !!apTarget.value, set: v => { if (!v) apTarget.value = null } })
@@ -207,8 +213,9 @@ async function loadReqs() { reqLoading.value = true; try { reqs.value = await ap
 
 async function toggle(row, v) {
   try {
-    await api('/api/admin/users/patch', { method: 'POST', body: { username: row.username, active: v } })
-    ElMessage.success(v ? '已启用' : '已停用')
+    const r = await api('/api/admin/users/patch', { method: 'POST', body: { username: row.username, active: v } })
+    // 启用一个「待改密」的账号，后端仍回 reset：如实告知它还不能正常使用
+    ElMessage.success(r.status === 'reset' ? '已启用：该账号下次登录后须先设置新口令' : (v ? '已启用' : '已停用'))
     await load()
   } catch (e) { ElMessage.error(String(e.message || e)) }
 }
@@ -259,12 +266,14 @@ async function rejectReq(row) {
 function openReset(row) { resetTarget.value = row; resetPwd.value = '' }
 
 async function doReset() {
-  if (!resetPwd.value) { ElMessage.warning('请输入新密码'); return }
+  if (!resetPwd.value) { ElMessage.warning('请输入临时口令'); return }
   saving.value = true
   try {
     const r = await api('/api/admin/users/reset_pwd', { method: 'POST', body: { username: resetTarget.value.username, new_password: resetPwd.value } })
     ElMessage.success(r.msg || '已重置')
+    resetPwd.value = ''
     resetTarget.value = null
+    await load()
   } catch (e) { ElMessage.error(String(e.message || e)) } finally { saving.value = false }
 }
 
@@ -293,6 +302,7 @@ onMounted(() => {
 .badge { display: inline-block; min-width: 16px; height: 16px; line-height: 16px; border-radius: 999px; background: #d92d20; color: #fff; font-size: 10px; padding: 0 4px; margin-left: 4px; }
 .hh-hint { margin-left: 76px; }   /* 弹窗内与 76px 标签宽对齐 */
 .hby { font-size: 11px; color: var(--hh-text3); }
+.mc { margin-left: 8px; padding: 1px 7px; border-radius: 999px; background: rgba(var(--hh-primary-rgb), .09); color: var(--hh-primary); font-size: 11px; white-space: nowrap; }
 .panel.policy { background: var(--hh-surface); border: 1px solid var(--hh-border); border-radius: 9px; padding: 20px 22px 14px; max-width: 720px; }
 .phint { font-size: 11.5px; color: var(--hh-text3); margin-left: 12px; }
 .pfoot { display: flex; align-items: center; justify-content: space-between; border-top: 1px solid var(--hh-border); padding-top: 12px; margin-top: 4px; }

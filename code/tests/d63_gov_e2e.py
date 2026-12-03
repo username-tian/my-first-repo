@@ -12,6 +12,7 @@ import urllib.error
 import urllib.request
 
 BASE = os.environ.get("BASE", "http://127.0.0.1:8000")     # D129：环境变量化，可指向隔离实例
+import _creds as creds  # 测试口令集中取数（口令字面量已清零，见 _creds.py）
 DB = r"E:\hanhai\code\server\hanhai.db"
 OK, FAIL = [], []
 TAG = "t63gov"
@@ -58,7 +59,8 @@ def check(name, cond, extra=""):
 TOKENS = {}
 
 
-def login(user, pwd="hanhai123"):
+def login(user, pwd=None):
+    pwd = creds.seed_pwd(user) if pwd is None else pwd
     for i in range(3):
         st, r = call("POST", "/api/auth/login", {"username": user, "password": pwd})
         # 500/503 多为并行压测下 SQLite 锁竞争（busy_timeout 5s 被长事务顶穿），瞬态：
@@ -72,7 +74,7 @@ def login(user, pwd="hanhai123"):
     return r
 
 
-def call_as(user, m, p, b=None, pwd="hanhai123", raw=False):
+def call_as(user, m, p, b=None, pwd=None, raw=False):
     """带登记表调用：401 自动重登一次；连接失败由 call 内部 12s 重试。"""
     st, r = None, None
     for _ in range(2):
@@ -146,12 +148,12 @@ def sec_a():
     check("A4 弱初始密码审批 400", st == 400, (st, r))
     # 通过路径
     st, r = call_as("zhaomin", "POST", f"/api/account-requests/{rid}/verdict",
-                    {"approve": True, "role": "user", "password": "hanhai1234"})
+                    {"approve": True, "role": "user", "password": creds.created_pwd()})
     check("A5 sec 审批通过（status=approved）", st == 200 and r.get("status") == "approved", (st, r))
-    lg = login(f"{TAG}_a", "hanhai1234")
+    lg = login(f"{TAG}_a", creds.created_pwd())
     check("A6 开通新号可登录", bool(lg.get("token")), lg)
     st, r = call_as("zhaomin", "POST", f"/api/account-requests/{rid}/verdict",
-                    {"approve": True, "role": "user", "password": "hanhai1234"})
+                    {"approve": True, "role": "user", "password": creds.created_pwd()})
     check("A7 已处理单再审批 404", st == 404, (st, r))
 
     # 拒绝路径
@@ -169,7 +171,7 @@ def sec_a():
         check("A9 sec 拒绝（status=rejected）",
               st == 200 and r.get("status") == "rejected", (st, r))
     st, r = call("POST", "/api/auth/login",
-                 {"username": f"{TAG}_b", "password": "hanhai1234"})
+                 {"username": f"{TAG}_b", "password": creds.created_pwd()})
     check("A10 被拒用户名未开通（登录 401）", st == 401, (st, r))
     st, rows = call_as("zhaomin", "GET", "/api/account-requests")
     done = [x for x in rows if x["username"] in (f"{TAG}_a", f"{TAG}_b")]
@@ -266,7 +268,7 @@ def sec_b():
     # 遗留 pending 单由 _clean 的 approvals 清理兜底，不再依赖二号 sec 收尾
     st, r = call_as("zhaomin", "POST", "/api/admin/users",
                     {"username": f"{TAG}_s2", "display_name": "二号保密员",
-                     "dept": "D63测试处", "role": "sec", "password": "hanhai1234"})
+                     "dept": "D63测试处", "role": "sec", "password": creds.created_pwd()})
     check("B15 建二号 sec → 403（D93 三员不由界面创建）", st == 403, (st, r))
     st, r = call_as("zhaomin", "POST", "/api/kb/spaces", {"name": "D63自审验证库"})
     kb4 = r.get("id")
@@ -318,10 +320,10 @@ def sec_c():
 
     # 审计员只读：治理写操作全 403
     tries = [
-        ("POST", "/api/admin/users", {"username": "hax", "display_name": "x", "role": "user", "password": "hanhai1234"}),
+        ("POST", "/api/admin/users", {"username": "hax", "display_name": "x", "role": "user", "password": creds.created_pwd()}),
         ("POST", "/api/roleperm/menus", {"role": "user", "menus": ["chat"]}),
         ("POST", "/api/org/teams", {"name": "审计越权组", "owner": "wang"}),
-        ("POST", "/api/account-requests/1/verdict", {"approve": True, "password": "hanhai12345"}),
+        ("POST", "/api/account-requests/1/verdict", {"approve": True, "password": creds.rotated_pwd()}),
         ("POST", "/api/admin/users/patch", {"username": "zhang", "active": False}),
         ("POST", "/api/llm/config", {"base_url": "http://x", "models": []}),
     ]
@@ -378,19 +380,19 @@ def sec_e():
 
     st, r = call_as("zhaomin", "POST", "/api/admin/users",
                     {"username": f"{TAG}_e", "display_name": "临时用户E",
-                     "dept": "D63测试处", "role": "user", "password": "hanhai1234"})
+                     "dept": "D63测试处", "role": "user", "password": creds.created_pwd()})
     check("E3 sec 建临时用户（挂部门）", st == 200, (st, r))
     st, rows = call_as("zhaomin", "GET", "/api/admin/users")
     ue = [x for x in rows if x["username"] == f"{TAG}_e"]
     check("E3b 列表回显部门", ue and ue[0]["dept"] == "D63测试处", ue)
-    login(f"{TAG}_e", "hanhai1234")
+    login(f"{TAG}_e", creds.created_pwd())
     check("E4 临时用户可登录", bool(TOKENS.get(f"{TAG}_e")))
 
     st, r = call_as("zhaomin", "POST", "/api/admin/users/patch",
                     {"username": f"{TAG}_e", "active": False})
     check("E5 停用账号", st == 200 and r.get("status") == "disabled", (st, r))
     st, r = call("POST", "/api/auth/login",
-                 {"username": f"{TAG}_e", "password": "hanhai1234"})
+                 {"username": f"{TAG}_e", "password": creds.created_pwd()})
     check("E5b 停用后登录 403", st == 403, (st, r))
     st, r = call("GET", "/api/me", t=TOKENS.get(f"{TAG}_e"))
     check("E5c 停用后旧会话即时失效", st == 403, (st, r))
@@ -398,22 +400,22 @@ def sec_e():
 
     st, r = call_as("zhaomin", "POST", "/api/admin/users/patch",
                     {"username": f"{TAG}_e", "active": True})
-    lg = login(f"{TAG}_e", "hanhai1234")
+    lg = login(f"{TAG}_e", creds.created_pwd())
     check("E6 启用后可再登录", st == 200 and bool(lg.get("token")), (st, lg))
 
     st, r = call_as("zhaomin", "POST", "/api/admin/users/reset_pwd",
-                    {"username": f"{TAG}_e", "new_password": "hanhai12345"})
+                    {"username": f"{TAG}_e", "new_password": creds.rotated_pwd()})
     check("E7 重置密码", st == 200, (st, r))
     st, r = call("POST", "/api/auth/login",
-                 {"username": f"{TAG}_e", "password": "hanhai1234"})
+                 {"username": f"{TAG}_e", "password": creds.created_pwd()})
     check("E7b 旧密码登录 401", st == 401, (st, r))
-    lg = login(f"{TAG}_e", "hanhai12345")
+    lg = login(f"{TAG}_e", creds.rotated_pwd())
     check("E7c 新密码可登录", bool(lg.get("token")), lg)
 
     st, r = call_as("zhaomin", "DELETE", f"/api/admin/users/{TAG}_e")
     check("E8 删除临时用户", st == 200, (st, r))
     st, r = call("POST", "/api/auth/login",
-                 {"username": f"{TAG}_e", "password": "hanhai12345"})
+                 {"username": f"{TAG}_e", "password": creds.rotated_pwd()})
     check("E8b 删除后登录 401", st == 401, (st, r))
     TOKENS.pop(f"{TAG}_e", None)
     st, r = call_as("zhaomin", "POST", "/api/admin/users/patch",
@@ -468,16 +470,16 @@ def sec_g():
     check("G2 建临时自定义角色", st == 200, (st, r))
     st, r = call_as("zhaomin", "POST", "/api/admin/users",
                     {"username": G_USER, "display_name": "菜单验证员",
-                     "dept": "D63测试处", "role": G_ROLE, "password": "hanhai1234"})
+                     "dept": "D63测试处", "role": G_ROLE, "password": creds.created_pwd()})
     check("G3 建该角色临时用户", st == 200, (st, r))
-    lg = login(G_USER, "hanhai1234")
+    lg = login(G_USER, creds.created_pwd())
     check("G3b 初始菜单仅工作台", lg["user"]["menus"] == ["dash"], lg["user"]["menus"])
 
     st, r = call_as("zhaomin", "POST", "/api/roleperm/menus",
                     {"role": G_ROLE, "menus": ["chat", "kb", "hackmenu"]})
     check("G4 sec 调整角色菜单（非法菜单项被滤掉）",
           st == 200 and r.get("menus") == ["dash", "chat", "kb"], (st, r))
-    lg = login(G_USER, "hanhai1234")
+    lg = login(G_USER, creds.created_pwd())
     check("G5 该角色 fresh login 后 menus 生效",
           lg["user"]["menus"] == ["dash", "chat", "kb"], lg["user"]["menus"])
     st, mm = call_as("zhaomin", "GET", "/api/roleperm/matrix")
@@ -542,7 +544,7 @@ def sec_i():
     matrix = [
         ("GET", "/api/admin/users", None),
         ("GET", "/api/account-requests", None),
-        ("POST", "/api/account-requests/99999/verdict", {"approve": True, "password": "hanhai12345"}),
+        ("POST", "/api/account-requests/99999/verdict", {"approve": True, "password": creds.rotated_pwd()}),
         ("GET", "/api/audit/logs", None),
         ("GET", "/api/audit/verify", None),
         ("POST", "/api/org/teams", {"name": "越权组", "owner": "zhang"}),

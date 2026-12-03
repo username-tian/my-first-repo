@@ -9,6 +9,9 @@ import urllib.request
 import zipfile
 
 BASE = os.environ.get("BASE", "http://127.0.0.1:8000")     # D129：环境变量化，可指向隔离实例
+import _creds as creds  # 测试口令集中取数（口令字面量已清零，见 _creds.py）
+import _cleanup as _cu  # 测试造数登记与清理（本轮「自动清理」）
+_CU_T0, _CU_T0H, _CU_T0F = _cu.stamp(), _cu.stamp_hm(), _cu.stamp_full()
 LLM = "http://127.0.0.1:8081"
 PASS = [0, 0]
 TIMES = []
@@ -30,14 +33,13 @@ def call(m, p, b=None, t=None, timeout=180, raw=False):
 
 # D125：演示号口令可被用户随时修改（实测 zhang 改密后套件假失败）——环境变量优先
 import os as _os
-_PWD = {"zhang": _os.environ.get("PWD_ZHANG", "hanhai123"),
-        "sunlei": _os.environ.get("PWD_SUNLEI", "hanhai123"),
-        "qianjin": _os.environ.get("PWD_QIANJIN", "hanhai123")}
+_PWD = {"zhang": creds.seed_pwd("zhang"), "sunlei": creds.sys_pwd(),
+        "qianjin": creds.seed_pwd("qianjin")}
 
 
 def login(u):
     return json.loads(call("POST", "/api/auth/login",
-                           {"username": u, "password": _PWD.get(u, "hanhai123")})[1])["token"]
+                           {"username": u, "password": _PWD.get(u, creds.seed_pwd(u))})[1])["token"]
 
 
 def check(name, cond, extra=""):
@@ -250,5 +252,14 @@ check("D3 审计记录 chat_qa", any(l["action"] == "chat_qa" for l in logs), le
 print("\n===== 计时 =====")
 for name, dt in TIMES:
     print("  %-18s %5.1fs" % (name, dt))
+    # ---- 清理本轮造的数据（登记→删除；单独跑同样生效，失败不影响判定） ----
+    try:
+        _cu.register("doc_rows", kb_id=1, title="供暖补贴规定")
+        _cu.register("convs", owner="zhang", since=_CU_T0)
+        _cu.register("files", owner="zhang", since=_CU_T0)
+        _cu.run(db_path=os.environ.get("HANHAI_DB_PATH", ""))
+    except Exception as _e:
+        print("清理异常（不影响判定）：", str(_e)[:120])
+
 print("\n%d PASS / %d FAIL" % (PASS[0], PASS[1]))
 exit(1 if PASS[1] else 0)

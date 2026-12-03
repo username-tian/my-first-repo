@@ -22,7 +22,8 @@ import time
 import urllib.request
 
 BASE = os.environ.get("E2E_BASE", "http://127.0.0.1:8000")
-USER, PASS = "chateval", "Eval#Chat123"
+import _creds as creds  # 测试口令集中取数（口令字面量已清零，见 _creds.py）
+USER, PASS = "chateval", creds.eval_pwd()
 OUT_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "out", "evalharness")
 
 # 拒答词表（含 D65 兜底话术与强档诚实标注话术）：语义同为「确定性拒答/如实说明

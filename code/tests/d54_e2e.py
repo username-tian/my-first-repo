@@ -10,6 +10,7 @@ import urllib.error
 import urllib.request
 
 BASE = os.environ.get("BASE", "http://127.0.0.1:8000")     # D129：环境变量化，可指向隔离实例
+import _creds as creds  # 测试口令集中取数（口令字面量已清零，见 _creds.py）
 OK, FAIL = [], []
 
 
@@ -36,7 +37,7 @@ def check(name, cond, extra=""):
 
 def main():
     import os
-    PWD_SEC = os.environ.get("PWD_SEC", "hanhai123")
+    PWD_SEC = creds.sec_pwd()
     t_sec = call("POST", "/api/auth/login", {"username": "zhaomin", "password": PWD_SEC})[1]["token"]
     st, mx = call("GET", "/api/roleperm/matrix", t=t_sec)
     user_menus = [r_["menu"] for r_ in mx["rows"] if r_["cells"].get("user")]
@@ -46,7 +47,7 @@ def main():
     assert st == 200, ("菜单开通失败", st, r)
     try:
         _suite(call("POST", "/api/auth/login",
-                    {"username": "chateval", "password": "Eval#Chat123"})[1]["token"])
+                    {"username": "chateval", "password": creds.eval_pwd()})[1]["token"])
     finally:
         call("POST", "/api/roleperm/menus", {"role": "user", "menus": user_menus}, t=t_sec)
         print("  [restore] user 菜单已还原")

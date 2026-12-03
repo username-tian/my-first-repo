@@ -19,7 +19,8 @@ import httpx
 import psutil
 
 BASE = os.environ.get("BASE", "http://127.0.0.1:8000")     # D129：环境变量化，可指向隔离实例
-PWD = "Load#Test123"
+import _creds as creds  # 测试口令集中取数（口令字面量已清零，见 _creds.py）
+PWD = creds.created_pwd()   # 压测临时账号口令（集中取数）
 PREFIX = "ld"          # 压测账号前缀，收尾可整体清理
 LEVELS = [20, 50, 100, 200, 300, 500]   # 浏览混合负载爬坡（虚拟用户数）
 CHAT_LEVELS = [5, 10, 20, 30]           # SSE 对话并发
@@ -47,7 +48,8 @@ def call(m, p, body=None, tok=None, timeout=30):
         return -1, {"detail": repr(e)[:120]}
 
 
-def login_sync(u, p="hanhai123"):
+def login_sync(u, p=None):
+    p = creds.seed_pwd(u) if p is None else p
     st, r = call("POST", "/api/auth/login", {"username": u, "password": p})
     if st != 200:
         raise SystemExit(f"登录 {u} 失败: {st} {r}")

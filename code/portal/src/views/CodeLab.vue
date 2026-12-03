@@ -130,7 +130,6 @@ const gutter = computed(() => {
   const n = Math.max(code.value.split('\n').length, 1)
   return Array.from({ length: n }, (_, i) => i + 1).join('\n')
 })
-const isPy = computed(() => (curFile.value || '').toLowerCase().endsWith('.py'))
 
 // 多语言运行时（D54）：语言不锁死——后端探测到的语言才可选/可运行
 const runtimes = ref([]), draftLang = ref('python')

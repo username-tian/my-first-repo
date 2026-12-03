@@ -1,22 +1,74 @@
 #!/bin/sh
-# 提交前检查（D129）：静态检查 + 单元测试，任一失败即拒绝提交。
-# 启用（一次性，仓库根目录执行）：git config core.hooksPath .githooks
+# 提交前检查（D129 立项；2026-12-03 改为秒级快检）：静态检查 + 语法编译，任一失败即拒绝提交。
+#
+# 为什么不在这里跑单元测试：全量单测已到数百项、含真渲染子进程，提交一次要等几分钟，结果就是人人 --no-verify。
+# 单元测试交给 CI（.github/workflows/ci.yml）；要在本地全量跑：cd code/tests && python -m pytest
+#
+# 启用（一次性，仓库根目录）：bash code/tools/install_hooks.sh
+#   （= git config core.hooksPath .githooks，并给本文件补执行位；Linux / macOS 上没有执行位时 git 会静默忽略钩子）
 # 跳过（仅限确知原因时）：git commit --no-verify
-# 只连临时 SQLite，不读 .env.pg / 密钥，不需要后端在跑。需已装 code/server/requirements-dev.txt。
+#
+# 不连数据库、不读 .env.pg / 密钥，不需要后端在跑。需要 code/server/requirements-dev.txt 里的 ruff。
+# 编译只做内存 compile()，不往源码目录写 .pyc（线上实例直接从本仓库源码运行）。
 set -u
 cd "$(git rev-parse --show-toplevel)" || exit 1
 
-echo "[pre-commit] ruff ..."
-ruff check code/server/hanhai_server code/tests/unit --config code/server/ruff.toml || {
-  echo "[pre-commit] 静态检查未通过，提交已拒绝。"
-  exit 1
-}
+PY=$(command -v python || command -v python3 || true)
+if [ -z "$PY" ]; then
+    echo "[pre-commit] 找不到 python / python3，无法做语法检查，提交已拒绝。"
+    exit 1
+fi
 
-echo "[pre-commit] 单元测试 ..."
-( cd code/tests && HANHAI_ALLOW_DEV=1 HANHAI_FORCE_SQLITE=1 python -m pytest ) || {
-  echo "[pre-commit] 单元测试未通过，提交已拒绝。"
-  exit 1
-}
+echo "[pre-commit] ruff ..."
+if command -v ruff >/dev/null 2>&1; then
+    ruff check code/server/hanhai_server code/tests/unit --config code/server/ruff.toml || {
+        echo "[pre-commit] 静态检查未通过，提交已拒绝。"
+        exit 1
+    }
+else
+    "$PY" -m ruff check code/server/hanhai_server code/tests/unit --config code/server/ruff.toml || {
+        echo "[pre-commit] 静态检查未通过（或 python 环境里没装 ruff：pip install -r code/server/requirements-dev.txt），提交已拒绝。"
+        exit 1
+    }
+fi
+
+echo "[pre-commit] py_compile ..."
+"$PY" -X utf8 - <<'PYEOF'
+import pathlib
+import sys
+
+bad = 0
+n = 0
+for base in ("code/server/hanhai_server", "code/tests/unit"):
+    for p in sorted(pathlib.Path(base).rglob("*.py")):
+        if "__pycache__" in p.parts:
+            continue
+        n += 1
+        try:
+            compile(p.read_bytes(), str(p).replace("\\", "/"), "exec")   # 等同 py_compile，但不写 .pyc
+        except SyntaxError as e:
+            bad += 1
+            print(f"  {p}:{e.lineno}: {e.msg}")
+print(f"[pre-commit] 已编译 {n} 个 .py，语法错误 {bad} 处")
+sys.exit(1 if bad else 0)
+PYEOF
+rc=$?
+if [ "$rc" -ne 0 ]; then
+    echo "[pre-commit] 语法编译未通过，提交已拒绝。"
+    exit 1
+fi
+
+echo "[pre-commit] 前端 lint ..."
+# 2026-12-03：离线零依赖的前端 lint（远程地址 / 未净化 v-html / v-for 缺 key / debugger 为错误级）。
+# 没装前端依赖（CI 的后端任务、只改后端的机器）就跳过——CI 的前端任务一定会跑，不会漏。
+if command -v node >/dev/null 2>&1 && [ -d code/portal/node_modules/@vue/compiler-sfc ]; then
+    (cd code/portal && node scripts/lint.mjs) || {
+        echo "[pre-commit] 前端 lint 未通过，提交已拒绝。"
+        exit 1
+    }
+else
+    echo "[pre-commit] 未装前端依赖（code/portal/node_modules），跳过前端 lint（CI 会跑）"
+fi
 
 echo "[pre-commit] 通过。"
 exit 0

@@ -7,7 +7,7 @@ on:
     branches: [main]
 
 # D129：此前这份 CI 实际跑不起来——安装的依赖与 requirements.txt 对不上，导入检查不设开发模式
-# （config 的启动闸直接抛错），且不跑任何测试。现在三件事：静态检查、单元测试、导入检查，
+# （config 的启动闸直接抛错），且不跑任何测试。现在四件事：静态检查、单元测试、语法与导入检查、钩子自检，
 # 全程只连临时 SQLite，不需要 PostgreSQL / 模型 / 任何密钥。
 env:
   HANHAI_ALLOW_DEV: "1"        # 仅放行 SQLite 回落；不放种子数据（HANHAI_SEED 保持关）
@@ -17,6 +17,7 @@ env:
 jobs:
   backend:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -32,6 +33,20 @@ jobs:
       - name: 静态检查（ruff，按 code/server/ruff.toml）
         run: ruff check code/server/hanhai_server code/tests/unit --config code/server/ruff.toml
 
+      - name: 提交前钩子自检（与 .githooks/pre-commit 同一份脚本在 Linux 上跑一遍）
+        # 钩子只做 ruff + 内存语法编译（不连库、不写 .pyc）。放到 CI 里是为了让它的 sh 兼容性
+        # （ubuntu 的 dash）与「找不到 ruff 时回落 python -m ruff」等分支每次推送都被验证一次。
+        run: sh .githooks/pre-commit
+
+      - name: 沙箱隔离等级（留档）
+        # runner 镜像自带 bubblewrap：能建沙箱时单测就在完整隔离（isolated）下实跑，平台 worker（出稿 / 改文件）
+        # 的只读挂载（codesandbox.worker_ro）只有在这一档才真正被执行到。若这里是 isolated 而 worker 类用例失败
+        # （can't open file / ModuleNotFoundError），说明挂载集不全——修 worker_ro 的清单，不要把 bwrap 藏起来
+        # （2026-12-03 之前藏过，那是缺陷还在时的临时办法）。这里是 restricted 也照常跑：与 Windows 开发机同口径。
+        run: |
+          cd code/server
+          python -c "import asyncio, json; from hanhai_server import codesandbox as c; print('本机隔离能力：', json.dumps(asyncio.run(c.status(force=True)), ensure_ascii=False))"
+
       - name: 单元测试（临时 SQLite，不连任何真实库）
         run: |
           cd code/tests
@@ -41,10 +56,11 @@ jobs:
         run: |
           cd code/server
           python -m compileall -q hanhai_server
-          python -c "import sys; sys.path.insert(0,'.'); import hanhai_server.main as m; import hanhai_server.db as db; assert not db.IS_PG, 'CI 不得连接 PostgreSQL'; print('后端导入 OK ·', m.app.title)"
+          python -c "import sys; sys.path.insert(0,'.'); import hanhai_server.main as m; import hanhai_server.db as db; assert not db.IS_PG, 'CI 不得连接 PostgreSQL'; print('后端导入 OK ·', m.app.title, m.APP_VERSION)"
 
   frontend:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -56,6 +72,13 @@ jobs:
           cd code/portal
           npm ci --no-audit --no-fund || npm install --no-audit --no-fund
           npm run build
+
+      - name: 前端 lint（离线零依赖；远程地址 / 未净化 v-html / v-for 缺 key / debugger 为错误级）
+        # 2026-12-03：离线环境装不了 ESLint，scripts/lint.mjs 复用 node_modules 里已有的 acorn / @vue/compiler-sfc。
+        # 其中的「远程地址」一条同时是「运行时任何功能都不从网上拉东西」的护栏
+        run: |
+          cd code/portal
+          npm run lint
 
       - name: 确认自托管字体在位
         run: |

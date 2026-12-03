@@ -1,6 +1,6 @@
 <template>
   <div>
-    <h2 class="hh-page-head">审计中心 <span class="hh-sub">只读 · 哈希链防篡改 · 导出与查询均留痕</span></h2>
+    <h2 class="hh-page-head">审计中心 <span class="hh-sub">只读 · 哈希链＋签名防篡改 · 导出与查询均留痕</span></h2>
     <div class="hh-toolbar">
       <el-input v-model="f.user" placeholder="账号过滤，如 zhang" clearable style="width: 150px" @keyup.enter="loadLogs" />
       <el-input v-model="f.action" placeholder="动作过滤，如 export" clearable style="width: 150px" @keyup.enter="loadLogs" />
@@ -11,11 +11,16 @@
         <el-option :value="30" label="最近 30 天" />
       </el-select>
       <el-button type="primary" @click="loadLogs">查询</el-button>
-      <el-button :loading="verifying" @click="verify">校验哈希链</el-button>
+      <el-button :loading="verifying" @click="verify">校验审计链</el-button>
       <el-button :loading="exporting" @click="exportCsv">导出 CSV</el-button>
+      <!-- 校验结果：通过时给已校验条数与签名起点；不通过时指到第一条坏记录并说明原因 -->
       <el-tag v-if="verifyResult" :type="verifyResult.ok ? 'success' : 'danger'" size="large">
-        {{ verifyResult.ok ? '校验通过' : '链已断裂' }} · {{ verifyResult.total }} 条 · 断点 {{ verifyResult.broken }}
+        {{ verifyResult.ok ? '校验通过' : '链已断裂' }} · 已校验 {{ verifyResult.checked }} 条<template v-if="!verifyResult.ok"> · {{ verifyResult.broken }} 条校验不过</template>
       </el-tag>
+      <span v-if="verifyResult && !verifyResult.ok" class="bad" title="从这条记录起校验不过；它之前的记录是完好的">
+        首条坏记录：{{ badHead() }}{{ verifyResult.first_bad_reason || '原因未说明' }}
+      </span>
+      <span v-else-if="verifyResult && verifyResult.signed_from" class="sig">签名起点 #{{ verifyResult.signed_from }}，起点之前的记录按无密钥哈希校验</span>
     </div>
     <div class="hh-card hh-card--roomy">
       <el-table :data="logs">
@@ -44,8 +49,8 @@
   </div>
 </template>
 <script setup>
-/** 审计中心：只读查询 / 哈希链校验 / CSV 导出，三个动作本身均写入审计链
- *  （audit_query / audit_verify / audit_export）。 */
+/** 审计中心：只读查询 / 审计链校验（哈希链 + 签名）/ CSV 导出，三个动作本身均写入审计链
+ *  （audit_query / audit_verify / audit_export）。校验不通过时后端给 first_bad_id / first_bad_reason。 */
 import { onMounted, reactive, ref } from 'vue'
 import { ElMessage } from 'element-plus'
 import { api, fetchT, getToken } from '../api'
@@ -71,6 +76,13 @@ async function verify() {
   try { verifyResult.value = await api('/api/audit/verify') }
   catch (e) { ElMessage.error(`校验没有完成：${e.message || e}`) }
   finally { verifying.value = false }
+}
+
+/** 「首条坏记录」的编号前缀：链上某一条不合格时后端给的原因自带「#id 」；坏的是起点标记、或起点记录不在链上时
+ *  原因里没有编号，按 first_bad_id 补上；连编号也没有（缺起点标记）就不加。 */
+function badHead() {
+  const r = verifyResult.value
+  return r && r.first_bad_id != null && !/^\s*#/.test(r.first_bad_reason || '') ? `#${r.first_bad_id} ` : ''
 }
 
 /** 详情摘要（D57）：登录行显示来源 IP；其他动作显示 detail 关键字段 */
@@ -102,4 +114,6 @@ onMounted(loadLogs)
 .ip { font-size: 12px; color: var(--hh-primary); font-weight: 500; }
 .dt { font-size: 11.5px; color: var(--hh-text3); }
 .dim { color: var(--hh-text3); }
+.bad { font-size: 12px; color: var(--el-color-danger); max-width: 560px; }
+.sig { font-size: 12px; color: var(--hh-text3); }
 </style>

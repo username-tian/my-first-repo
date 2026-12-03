@@ -33,7 +33,7 @@ from ..textproc import (KB_CHUNK_OVERLAP, KB_CHUNK_SIZE,
                         split_chunks as _split_chunks,
                         unsupported_reason as _unsupported_reason)
 from .. import kbparse, lexindex
-from ..audit import write as audit_write
+from ..audit import write as audit_write, write_quiet as audit_quiet
 # A7：检索管线与可见性迁出至 retrieval，embedding 客户端迁出至 embedding；
 # 本文件只保留入库/导出/库管理端点。私有名保留给既有调用点（tools/*、sched）
 from ..embedding import (_PGVEC_DIM, _embed_texts, query_vecs_for)
@@ -174,7 +174,12 @@ async def _writable_check(s: AsyncSession, u: User, kb: KbSpace):
 
 
 @router.get("/kb/spaces")
-async def spaces(u: User = Depends(require_menu("kb", "chat", "bid", "research", "sched", "org"))):
+async def spaces(u: User = Depends(require_menu("kb", "roleperm"))):
+    """库清单。闸门 2026-12-03 收窄为「知识库」菜单：此前还认 chat / bid / research / sched / org，其中 org / sched 是
+    业务预设角色的恒有菜单（config.FIXED_BUSINESS_MENUS）——保密员把知识库、对话菜单都关掉后，库名照样列得出来。
+    roleperm 是保密管理员专有的治理菜单（不入可分配池、制度锁定）：它没有业务菜单，但「组织与团队」页给团队授权前
+    要在这里选库（授权即监督），所以带它放行。关掉知识库菜单后，对话 / 定时任务 / 智能任务 / 标书 / 科研页的选库下拉
+    拿到 403——没有知识库菜单的人本就不该用库，这几个页面都已按「拉不到就没有下拉」处理。"""
     async with async_session() as s:
         kbs = await visible_kbs(s, u)
         shared = {r.kb_id for r in (await s.execute(
@@ -597,17 +602,34 @@ async def doc_toword(doc_id: int, u: User = Depends(require_menu("kb"))):
 
 @router.get("/kb/documents/{doc_id}/chunks")
 async def doc_chunks(doc_id: int, u: User = Depends(require_menu("kb"))):
-    """切片预览：库可见即返回内容。"""
+    """切片预览：库可见即返回整篇正文——等价于导出全文，所以按导出口径留审计（谁、哪份文档、
+    返回了多少切片 / 多少字）。看不到的也留痕：记一条拒绝审计，然后照旧 404 / 403
+    （404 = 条目不存在或已删除，403 = 条目在但所在库不可见；沿用既有口径，对外行为不变）。
+    审计走容错写：写失败不影响这次响应，只记 warning。
+    动作名不用 export：/kb/exports 的「导出记录」按 action == "export" 回读，预览记成 export
+    会把点开过的每个条目都塞进导出记录。"""
+    async def _refuse(s: AsyncSession, status: int, msg: str, title: str = "", kb_id: int = 0) -> None:
+        kb = await s.get(KbSpace, kb_id) if kb_id else None
+        await audit_quiet(u.username, "kb_doc_preview_denied",
+                          f"doc#{doc_id}" + (f" {title[:40]}" if title else ""),
+                          {"status": status, "reason": msg,
+                           **({"kb_id": kb_id, "kb": kb.name} if kb else {})})
+        raise HTTPException(status, msg)
+
     async with async_session() as s:
         d = await s.get(Document, doc_id)
-        if not d or d.status != "active":
-            raise HTTPException(404, "文档不存在")
+        if not d or d.status != "active":          # 已删除的条目对外同样是 404，审计里带上它是哪一条
+            await _refuse(s, 404, "文档不存在", d.title if d else "", d.kb_id if d else 0)
         if d.kb_id not in await _visible_ids(s, u):
-            raise HTTPException(403, "该文档所在知识库对您不可见")
+            await _refuse(s, 403, "该文档所在知识库对您不可见", d.title, d.kb_id)
         rows = (await s.execute(
             select(Chunk.content).where(Chunk.doc_id == doc_id)
             .order_by(Chunk.chunk_no))).scalars().all()     # 只取正文列，不载入向量大字段
-        return list(rows)
+        kb = await s.get(KbSpace, d.kb_id)
+        title, kb_name = d.title, (kb.name if kb else "")
+    await audit_quiet(u.username, "kb_doc_preview", f"doc={title}",
+                      {"kb": kb_name, "chunks": len(rows), "chars": sum(len(c) for c in rows), "doc_id": doc_id})
+    return list(rows)
 
 
 async def _manageable(s: AsyncSession, u: User, doc_id: int) -> tuple[Document, KbSpace]:

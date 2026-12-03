@@ -15,7 +15,10 @@ import urllib.error
 import urllib.request
 
 BASE = os.environ.get("BASE", "http://127.0.0.1:8000")
-PWD_SEC = os.environ.get("PWD_SEC", "hanhai123")
+import _creds as creds  # 测试口令集中取数（口令字面量已清零，见 _creds.py）
+import _cleanup as _cu  # 测试造数登记与清理（本轮「自动清理」）
+_CU_T0, _CU_T0H, _CU_T0F = _cu.stamp(), _cu.stamp_hm(), _cu.stamp_full()
+PWD_SEC = creds.sec_pwd()
 OK, FAIL = [], []
 MODEL = ""
 
@@ -85,8 +88,8 @@ def main():
     t_sec = login("zhaomin", PWD_SEC)
     call("POST", "/api/admin/users",
          {"username": "d127tmp", "display_name": "D127测试", "dept": "测试部",
-          "role": "user", "password": "Hanhai127X"}, t=t_sec)
-    t_ev = login("d127tmp", "Hanhai127X")
+          "role": "user", "password": creds.tagged_pwd("127")}, t=t_sec)
+    t_ev = login("d127tmp", creds.tagged_pwd("127"))
     st, r = call("GET", "/api/llm/models", t=t_ev)
     MODEL = (r.get("models") or [""])[0]
     print(f"  对话/摘要模型：{MODEL or '(账号默认)'}")
@@ -183,7 +186,7 @@ def main():
     check("无对话菜单的账号压缩他人会话 → 403（菜单闸门）", st == 403, str(st))
     call("POST", "/api/auth/logout", {}, t_sys)
     # 有对话菜单的另一个业务号：进到归属判断 → 404（资源型越权，不泄露存在性）
-    t_other = login(os.environ.get("USER_EVAL", "chateval"), os.environ.get("PWD_EVAL", "Eval#Chat123"))
+    t_other = login(os.environ.get("USER_EVAL", "chateval"), creds.eval_pwd())
     st, r = call("POST", f"/api/chat/convs/{conv}/ctx/compress", {}, t=t_other)
     check("越权压缩他人会话 → 404", st == 404, str(st))
     call("POST", "/api/auth/logout", {}, t_other)
@@ -227,6 +230,13 @@ def main():
     check("短问一轮正常作答", "收到" in ans and "端点" not in ans, ans[:40])
     st, h = call("GET", f"/api/chat/history/{conv2}", t=t_ev)
     check("未带入≠删除：14 条原文俱在", st == 200 and len(h["messages"]) == 14, str(len(h["messages"])))
+
+    # ---- 清理本轮造的数据（登记→删除；单独跑同样生效，失败不影响判定） ----
+    try:
+        _cu.register("user", username="d127tmp")   # 删号级联其会话/记忆
+        _cu.run(db_path=os.environ.get("HANHAI_DB_PATH", ""))
+    except Exception as _e:
+        print("清理异常（不影响判定）：", str(_e)[:120])
 
     print(f"\n==== D127 结果：{len(OK)} PASS / {len(FAIL)} FAIL ====")
     for f in FAIL:

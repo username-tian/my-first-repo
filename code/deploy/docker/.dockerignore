@@ -1,0 +1,45 @@
+# D160（生产镜像口径）：本目录同时是三类构建的上下文——
+#   · Dockerfile / Dockerfile.offline：上下文 = 离线包解压目录（app/ + wheels/）
+#   · Dockerfile.engines / Dockerfile.sd：上下文 = 本目录（只 COPY bin/llama/、bin/sd-server）
+# 镜像里只应出现：app/hanhai_server + app/requirements.txt + app/static（引擎镜像则只有 bin/ 二进制）。
+# pack-offline.ps1 组装 app/ 时只拷 hanhai_server + requirements.txt + dist→static，本来就不带测试；
+# 这里按禁入清单兜底——即使打包脚本将来误把 tests / _tmp / 密钥 / 开发产物混进 app/，也进不了镜像。
+# 注意：不得排除 bin/（engines / sd 镜像的唯一 COPY 源）与 app/ 三样交付物。
+
+# ---- 测试与开发期产物（禁入清单） ----
+app/tests
+app/_tmp
+app/tools
+app/postman
+app/.postman
+app/uploads
+app/backups
+app/tunnel
+app/login.json
+app/requirements-dev.txt
+**/test_*.py
+**/*_e2e.py
+
+# ---- 密钥与环境文件 ----
+**/.env*
+.env*
+
+# ---- 解释器 / 工具缓存 ----
+**/__pycache__
+**/*.pyc
+**/.pytest_cache
+**/.ruff_cache
+**/.mypy_cache
+
+# ---- 运行数据与日志 ----
+**/*.db
+**/*.db-*
+**/*.db.bak*
+**/*.log
+
+# ---- 文档（交付镜像内无用；wheels 是二进制不受影响） ----
+**/*.md
+
+# ---- 编辑器 / 系统杂物 ----
+**/.DS_Store
+**/Thumbs.db

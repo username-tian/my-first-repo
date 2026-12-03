@@ -20,6 +20,7 @@ import urllib.error
 import urllib.request
 
 BASE = os.environ.get("BASE", "http://127.0.0.1:8000")     # D129：环境变量化，可指向隔离实例
+import _creds as creds  # 测试口令集中取数（口令字面量已清零，见 _creds.py）
 VUE = r"E:\hanhai\code\portal\src\views"
 PY_SERVER = r"E:\hanhai\code\server\hanhai_server"
 OK, FAIL = [], []
@@ -34,7 +35,8 @@ def check(name, cond, extra=""):
 TOK: dict[str, str] = {}
 
 
-def login(u, p="hanhai123"):
+def login(u, p=None):
+    p = creds.seed_pwd(u) if p is None else p
     req = urllib.request.Request(BASE + "/api/auth/login", method="POST")
     req.add_header("Content-Type", "application/json")
     with urllib.request.urlopen(req, json.dumps({"username": u, "password": p}).encode(),

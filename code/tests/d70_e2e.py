@@ -18,6 +18,9 @@ import time
 import urllib.request
 
 BASE = os.environ.get("BASE", "http://127.0.0.1:8000")     # D129：环境变量化，可指向隔离实例
+import _creds as creds  # 测试口令集中取数（口令字面量已清零，见 _creds.py）
+import _cleanup as _cu  # 测试造数登记与清理（本轮「自动清理」）
+_CU_T0, _CU_T0H, _CU_T0F = _cu.stamp(), _cu.stamp_hm(), _cu.stamp_full()
 OK, FAIL = [], []
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "server"))
 os.environ.setdefault("HANHAI_ALLOW_DEV", "1")
@@ -163,7 +166,7 @@ def main():
     # ===== W4 anno（修订批注）随 D79 标注模块下线：W15 断言移除 =====
 
     # ===== A 组：真实管道（chateval）=====
-    st, r = call("POST", "/api/auth/login", {"username": "chateval", "password": "Eval#Chat123"})
+    st, r = call("POST", "/api/auth/login", {"username": "chateval", "password": creds.eval_pwd()})
     tok = r["token"]
     st, convs = call("GET", "/api/chat/history", t=tok)
     am = None
@@ -196,6 +199,14 @@ def main():
         check("A3 真实管道产物=公文版式（仿宋/页边距/有粗体）",
               ea2 == "仿宋" and abs(da.sections[0].top_margin.cm - 3.7) < 0.05 and bolds >= 1,
               (ea2, da.sections[0].top_margin.cm, bolds))
+
+    # ---- 清理本轮造的数据（登记→删除；单独跑同样生效，失败不影响判定） ----
+    try:
+        _cu.register("convs", owner="chateval", since=_CU_T0)
+        _cu.register("doc_jobs", owner="chateval", since=_CU_T0H)
+        _cu.run(db_path=os.environ.get("HANHAI_DB_PATH", ""))
+    except Exception as _e:
+        print("清理异常（不影响判定）：", str(_e)[:120])
 
     print(f"\n==== D70: {len(OK)} PASS / {len(FAIL)} FAIL ====")
     if FAIL:

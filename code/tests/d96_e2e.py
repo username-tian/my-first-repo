@@ -8,6 +8,7 @@ import urllib.request
 import urllib.error
 
 BASE = os.environ.get("BASE", "http://127.0.0.1:8000")
+import _creds as creds  # 测试口令集中取数（口令字面量已清零，见 _creds.py）
 PASS = [0, 0]
 
 
@@ -28,7 +29,7 @@ def call(m, p, b=None, t=None):
 
 
 def login(u, p=None):
-    p = p or os.environ.get("PWD_" + u.upper(), "hanhai123")
+    p = p or creds.seed_pwd(u)
     return call("POST", "/api/auth/login", {"username": u, "password": p})[1]["token"]
 
 

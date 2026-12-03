@@ -13,6 +13,7 @@ import urllib.error
 import urllib.request
 
 BASE = os.environ.get("BASE", "http://127.0.0.1:8000")     # D129：环境变量化，可指向隔离实例
+import _creds as creds  # 测试口令集中取数（口令字面量已清零，见 _creds.py）
 OK, FAIL = [], []
 CONVS = []
 
@@ -55,7 +56,7 @@ def chat(t, body):
 
 
 def main():
-    st, r = call("POST", "/api/auth/login", {"username": "chateval", "password": "Eval#Chat123"})
+    st, r = call("POST", "/api/auth/login", {"username": "chateval", "password": creds.eval_pwd()})
     tok = r["token"]
 
     # ===== E 编辑重发（regen_query）=====

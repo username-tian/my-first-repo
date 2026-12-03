@@ -12,6 +12,9 @@ import urllib.error
 import zipfile
 
 BASE = os.environ.get("BASE", "http://127.0.0.1:8000")
+import _creds as creds  # 测试口令集中取数（口令字面量已清零，见 _creds.py）
+import _cleanup as _cu  # 测试造数登记与清理（本轮「自动清理」）
+_CU_T0, _CU_T0H, _CU_T0F = _cu.stamp(), _cu.stamp_hm(), _cu.stamp_full()
 PASS = [0, 0]
 
 
@@ -32,7 +35,7 @@ def call(m, p, b=None, t=None, timeout=60):
 
 
 def login(u, p=None):
-    p = p or os.environ.get("PWD_" + u.upper(), "hanhai123")
+    p = p or creds.seed_pwd(u)
     return call("POST", "/api/auth/login", {"username": u, "password": p})[1]["token"]
 
 
@@ -148,6 +151,14 @@ if msg_id:
     xml = zip_text(data, "styles.xml", "sheet") if st == 200 and data[:2] == b"PK" else ""
     check("minimal-bw xlsx 生成", st == 200 and bool(xml), st)
     check("minimal-bw 表头底色 EFEFEF", "EFEFEF" in xml)
+
+    # ---- 清理本轮造的数据（登记→删除；单独跑同样生效，失败不影响判定） ----
+    try:
+        _cu.register("convs", owner="zhang", since=_CU_T0)
+        _cu.register("doc_jobs", owner="zhang", since=_CU_T0H)
+        _cu.run(db_path=os.environ.get("HANHAI_DB_PATH", ""))
+    except Exception as _e:
+        print("清理异常（不影响判定）：", str(_e)[:120])
 
 print(f"\n{PASS[0]} PASS / {PASS[1]} FAIL")
 exit(1 if PASS[1] else 0)

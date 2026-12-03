@@ -6,6 +6,7 @@ import urllib.request
 import urllib.error
 
 BASE = os.environ.get("BASE", "http://127.0.0.1:8000")     # D129：环境变量化，可指向隔离实例
+import _creds as creds  # 测试口令集中取数（口令字面量已清零，见 _creds.py）
 PASS = [0, 0]
 
 
@@ -25,7 +26,8 @@ def call(m, p, b=None, t=None):
             return e.code, {}
 
 
-def login(u, p="hanhai123"):
+def login(u, p=None):
+    p = creds.seed_pwd(u) if p is None else p
     return call("POST", "/api/auth/login", {"username": u, "password": p})[1]["token"]
 
 

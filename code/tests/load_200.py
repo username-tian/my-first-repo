@@ -9,10 +9,11 @@ import asyncio, json, os, sys, time, uuid
 import httpx
 
 BASE = os.environ.get("BASE", "http://127.0.0.1:8000")
+import _creds as creds  # 测试口令集中取数（口令字面量已清零，见 _creds.py）
 N = int(sys.argv[1]) if len(sys.argv) > 1 else 200
 ROUNDS = int(sys.argv[2]) if len(sys.argv) > 2 else 3
 POOL = min(int(sys.argv[3]) if len(sys.argv) > 3 else 40, N)
-PWD = "Load#2026!"
+PWD = creds.created_pwd()   # 压测临时账号口令（集中取数）
 
 QUERIES = ["用一句话说明报销流程", "差旅标准是什么", "帮我拟一句内部通知开头",
            "保密期限有哪几种", "总结公文写作要点", "会议纪要的格式"]
@@ -21,7 +22,7 @@ async def admin():
     async with httpx.AsyncClient(timeout=30) as c:
         r = await c.post(f"{BASE}/api/auth/login", json={
             "username": os.environ.get("SYSU", "sunlei"),
-            "password": os.environ.get("SYSP", "hanhai123")})
+            "password": creds.sys_pwd()})
         return r.json()["token"]
 
 async def main():

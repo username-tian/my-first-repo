@@ -32,7 +32,8 @@ mkdir -p "$HANHAI_HOME/uploads"
 chown -R -h 10001:10001 "$HANHAI_HOME/uploads"
 cd "$HANHAI_HOME" && docker compose up -d
 echo "等待后端就绪…"
-# D148（HH-04）：/openapi.json 只在开发模式挂载——探活与取版本号改走 /healthz（{"status":"ok","version":"x.y.z"}）
+# D148（HH-04）/ D160：/openapi.json 未显式 HANHAI_DEV_DOCS=1 时关闭——探活与取版本号改走
+# /healthz（{"status":"ok","version":"x.y.z","dev_mode":bool}）；新镜像入口先自动迁移再起服务
 ok=0
 body=""
 for i in $(seq 1 60); do

@@ -35,9 +35,9 @@
 | ⏱️ **定时任务** | 每天/每周/间隔三种结构化规则，到点自动跑知识库问答，结果留痕 + 站内通知；运行时复核授权（授权被收回即失败不越权）|
 | 📊 **数据大屏** | 治理视角（仅三员可见）· KPI 较昨日基线 · 治理动作排行 · 审计链滚播 · 安静告警（有事才亮）· 零业务内容 |
 | 🎨 **皮肤与外观** | 4 套内置皮肤 + 自定义主色 · 黑夜/白天双模式 · 全局令牌化（一套变量驱动全站）|
-| 🛡️ **能力授权面板** | 对话页按需授权 8 项 AI 能力（文转图/图转文/视频制作/导航视窗/AI 运维/上下文压缩/PPT 制作/标注审查）|
+| 🎨 **生成类能力（受控开关）** | 文转图 / 视频制作为独立页面，由保密管理员在「角色与权限」按角色开放（默认不开；接口与入口同一道菜单闸门）。对话页的「能力授权面板」已于 0.9.44（D111）下线，不再作为功能介绍 |
 | 🤝 **协作** | 好友双向确认 · 开户自助申请 + 保密办审批 · 批量导出登记制（直接下载 + 全量留痕审计） |
-| 📝 **文档任务** | 沙箱生成带操作人水印的公文版式 docx / pdf / pptx / xlsx · 回答一键转文档 · AI 修订建议 |
+| 📝 **文档任务** | 沙箱生成带操作人水印的公文版式 docx / pdf / pptx / xlsx · 回答一键转文档 |
 | 🧩 **工作台类** | 标书工作台（招标 / 投标各可传多份文件）· 科研工作台 · 智能任务（后台自主多步）· 我的记忆 · 代码工坊（Python / Node，隔离执行器）|
 
 ## 🏛️ 治理模型（三员分立 · 分保对齐）
@@ -49,9 +49,9 @@
 业务角色 user/data/scene → 对话/知识库/任务（无治理页）
 ```
 
-- 三员**不接触业务数据**（问题原文、文档内容），业务内容不上大屏——分保红线；接口与入口是同一道菜单闸门，三员账号直调业务接口同样被拒
-- **数据边界 = 三员分立 + 库级授权 + 审计全量**。密级体系已放弃（用户 / 库 / 文档的密级字段保留但休眠，不做密级过滤），见 decisions.md D-1=B、D129
-- 审计表只增不改 + **哈希链**（改任何一条即断链可验）；全部敏感操作写审计
+- 三员**不接触业务数据**（问题原文、文档内容），业务内容不上大屏——分保红线；接口与入口是同一道菜单闸门：三员账号没有业务菜单，直调对话 / 知识库（含建库、删库、共享、发布）/ 助手 / 定时任务接口同样被拒；保密管理员只在组织页看得到库的名称（给团队授权选库用），条目与检索进不去
+- **数据边界 = 三员分立 + 库级授权 + 审计全量**。个人库仅本人：库主没共享过、也没发布过的个人库，保密管理员也不能授权给团队。密级体系已放弃（用户 / 库 / 文档的密级字段保留但休眠，不做密级过滤），见 decisions.md D-1=B、D129
+- 审计表只增不改 + **带密钥签名的哈希链**：拿到库写权限的人改内容、删记录、插记录、按旧规则重算，校验都能发现并指到第一条坏记录（前提是签名密钥不泄露）；查不出来的是截掉链尾、以及密钥泄露后的伪造；全部敏感操作写审计
 - 一人一账号一员；演示环境一人多账号仅为测试便利
 
 ## 🧱 技术栈
@@ -86,12 +86,21 @@ npm run dev
 
 ```text
 开发与提交前检查：pip install -r code\server\requirements-dev.txt
-  code\server 下  ruff check hanhai_server          静态检查
+  code\server 下  ruff check hanhai_server ..\tests\unit   静态检查（与 CI / 提交前钩子同口径）
   code\tests  下  python -m pytest                  单元测试（临时 SQLite，不连真实库）
-  git config core.hooksPath .githooks               启用提交前钩子（两项都过才允许提交）
+  bash code\tools\install_hooks.sh                  启用提交前钩子（一次性；= git config core.hooksPath .githooks）
+                                                    钩子每次提交跑 ruff + 语法编译，秒级；单元测试在 CI 跑
 ```
 
-或一键启动：`code\deploy\start.bat`（开发调试，每次生成随机 JWT 密钥）。
+#### 端到端怎么跑
+
+- **一条命令**：`python -X utf8 code/tests/run_all.py --dry-run`（列出全部套件并自检）→ 去掉 `--dry-run` 即顺序全跑；`--only d40_e2e,d41_e2e`、`--skip x,y`、`--base http://127.0.0.1:8765`、`--tag` 可选。开跑前自检：`/healthz` 可达、`HANHAI_FORCE_SQLITE=1`、`HANHAI_ALLOW_DEV=1`、`HANHAI_DB_PATH` 指向隔离实例的临时库（指向 :8000 或仓库生产库直接拒绝），且每个入选套件必须读 `BASE` 环境变量（写死目标的套件拒跑）。结果汇总表落 `code/tests/out/run_all/<时间戳>.md`（耗时 / 退出码 / 通过失败数 / 清理结果），有失败套件总退出码 1。
+- **调用方先备好隔离实例**（run_all 不自带起停服务）：`BASE=http://127.0.0.1:8765` + `HANHAI_FORCE_SQLITE=1` + `HANHAI_ALLOW_DEV=1` + `HANHAI_DB_PATH=<临时库>`。套件也可单独跑，同样带这组环境变量。
+- **造数自清**：套件创建的库 / 文档 / 会话 / 任务 / 账号在收尾自动清理（`code/tests/_cleanup.py` 登记→删除；`run_all` 每套结束后再按「行数快照 + 测试标记」兜一层，只删测试造的数据，不碰种子数据）。
+- **测试口令**：一律从 `code/tests/_creds.py` 取——环境变量 `E2E_DEMO_PWD` / `E2E_EVAL_PWD` / `E2E_TMP_PWD` 等优先；缺省值只对隔离实例种子库成立，`BASE` 指向 :8000（线上）时必须显式给环境变量，否则拒绝登录。
+- **顺序**：`authz_gate_e2e` 固定最后跑（它收尾清空对话模型注册表，排在前面会让后续套件全是空答）。
+
+或一键启动：`code\deploy\start.bat`（开发调试，每次生成随机 JWT 密钥）。**只能对着临时库用**：0.9.79 起审计链签名密钥没单独配置时由登录密钥派生，每次换登录密钥就是换签名密钥，对着已有审计记录的库启动，审计页会报「签名起点标记的签名对不上」。日常请用 `run_server.py`（固定读 `.jwt_secret`，这个文件不要删、不要换）。
 
 ### 演示账号（密码统一 `hanhai123`，上线第一件事改掉；仅 `HANHAI_SEED=1` 时创建）
 
@@ -132,14 +141,14 @@ hanhai/
 │   │   └── hanhai_server/     #   routers/ 路由 · tools/ 工具插件内核 + MCP 白名单桥 · formats/ 老格式读取器
 │   │                          #   codesandbox.py 代码工坊隔离执行器 · sandbox.py 文档渲染沙箱 · textproc.py 文本提取
 │   ├── portal/                # 前端门户（Vue 3 + Vite + Element Plus）
-│   │   └── src/               #   views/ 24 页 · components/ · 主题引擎
+│   │   └── src/               #   views/ 页面视图 · components/ · 主题引擎
 │   ├── tests/                 # unit/ 单元测试（pytest）· *_e2e.py 端到端套件（本地 LLM / 回归 / 越权）
 │   └── deploy/                # 部署：systemd 离线安装 / Docker Compose / GPU 覆盖 / 离线打包脚本
 ├── docs/
 │   ├── architecture.md        # 总体架构
 │   ├── portal-design.md       # 门户信息架构与设计系统
 │   ├── business-logic.md      # 业务规则全集（权限矩阵/状态机/测试对照）
-│   ├── decisions.md           # 决策记录 D1–D129 + 待讨论清单（活的文档）
+│   ├── decisions.md           # 决策记录（D 条目，持续追加）+ 待讨论清单（活的文档）
 │   ├── improvements-local-llm.md
 │   ├── brand/                 # 标识系统（SVG 源文件 + 动画 + 规范页）
 │   └── manual/                # 操作手册与界面截图
@@ -153,17 +162,18 @@ hanhai/
 | [docs/architecture.md](docs/architecture.md) | 总体架构与技术选型 |
 | [docs/portal-design.md](docs/portal-design.md) | 门户页面、信息架构、设计令牌 |
 | [docs/business-logic.md](docs/business-logic.md) | 权限矩阵、状态机、全部业务规则 |
-| [docs/decisions.md](docs/decisions.md) | **决策记录 D1–D129**（先读这个了解为什么）|
+| [docs/decisions.md](docs/decisions.md) | **决策记录（D 条目）**——先读这个了解为什么；条目数以文件为准 |
 | [docs/开发规范.md](docs/开发规范.md) | 分层与 import 规则、编码约定、静态检查 / 单元测试 / 提交前钩子 |
 | [docs/model-sizing.md](docs/model-sizing.md) | 模型选型与算力配置（显存档位/并发/匹配度） |
 | [docs/manual/](docs/manual/) | 操作手册 + 界面截图 |
 
 ## 🔒 安全基线（摘要）
 
-- PBKDF2(120k) 密码哈希 · 登录失败 5 次锁 10 分钟（落库，重启仍有效）· 防时序枚举
+- PBKDF2-HMAC-SHA256（60 万次迭代，`security._ITER`；旧哈希登录成功时自动重哈希）密码哈希 · 登录失败 5 次锁 10 分钟（落库，重启仍有效）· 防时序枚举
 - token 60 分钟 · 改密即时吊销全部旧会话 · 启动拒绝默认/空 JWT 密钥
 - 越权三防线：路由守卫 / API 403 / 菜单收口（接口与入口同一道菜单闸门）；数据边界 = 库级授权，不做密级过滤
-- 审计哈希链防篡改防并发分叉；文档沙箱子进程 TTL 强杀 + 产物白名单
+- 审计哈希链带密钥签名：`hash = HMAC-SHA256(key, prev_hash + 内容)`，key 取环境变量 `HANHAI_AUDIT_KEY`（≥32 字节随机串），未设时由 `HANHAI_JWT_SECRET` 派生——库被改能发现并定位到第一条坏记录，密钥泄露才能伪造；全局锁串行写防并发分叉。key 不落库、不写日志，**一经使用不能更换**，直接写审计的进程（服务、`bootstrap` 建号）必须用同一把。查不出来的两件事：截掉链尾；整条链按旧规则重算并删掉签名起点标记（需要外部锚点，待定）
+- 文档沙箱子进程 TTL 强杀 + 产物白名单
 - 代码工坊隔离执行器：环境净化（不继承服务进程密钥）+ 内存 / 进程数 / 输出限额 + 超时杀整棵进程树；Linux + bubblewrap 为完整隔离（断网、系统目录只读），其余环境为受限模式并如实标注
 - 交付形态（D148）：应用以非 root（固定 uid 10001）运行；代码工坊 fail-closed——达不到完整隔离即拒绝执行，不退回受限模式（隔离是否生效以目标机自检为准）；非开发模式关闭 `/docs`；统一安全响应头（nosniff / SAMEORIGIN / Referrer-Policy / Permissions-Policy / CSP 的 frame-ancestors 等，见 `main.py`）；PG 口令必填
 - MCP 子进程与预览转换（LibreOffice）子进程只拿净化后的环境，不继承平台密钥（D148）

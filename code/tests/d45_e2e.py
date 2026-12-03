@@ -9,6 +9,7 @@ import urllib.error
 import urllib.request
 
 BASE = os.environ.get("BASE", "http://127.0.0.1:8000")     # D129：环境变量化，可指向隔离实例
+import _creds as creds  # 测试口令集中取数（口令字面量已清零，见 _creds.py）
 OK, FAIL = [], []
 
 
@@ -33,7 +34,8 @@ def check(name, cond, extra=""):
     print(("PASS " if cond else "FAIL ") + name + ("" if cond else "  <<< " + str(extra)[:220]))
 
 
-def login_me(u, p="hanhai123"):
+def login_me(u, p=None):
+    p = creds.seed_pwd(u) if p is None else p
     st, r = call("POST", "/api/auth/login", {"username": u, "password": p})
     assert st == 200, (u, st, r)
     return r["token"], r.get("user", r)

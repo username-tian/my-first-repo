@@ -25,12 +25,13 @@ import zipfile
 from urllib.parse import urlparse
 
 _pars = urlparse(os.environ.get("BASE", "http://127.0.0.1:8765"))
+import _creds as creds  # 测试口令集中取数（口令字面量已清零，见 _creds.py）
 HOST, PORT = _pars.hostname, _pars.port or 80
 assert _pars.scheme == "http" and HOST in ("127.0.0.1", "localhost"), "BASE 只允许本机回环地址（http://127.0.0.1:端口）"
 ONLY = os.environ.get("ONLY", "")
 PASS = [0, 0]
 OWNER = os.environ.get("D156_USER", "d146tmp")
-PWD = os.environ.get("PWD_D156_USER", "Tmp#D14699")
+PWD = creds.iso_tmp_pwd("PWD_D156_USER")
 GLM = os.environ.get("D156_GLM", "glm-5.3-flash")
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 API = "/api/"

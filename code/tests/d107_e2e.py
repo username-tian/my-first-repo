@@ -20,6 +20,9 @@ os.environ.setdefault("HANHAI_ALLOW_DEV", "1")
 sys.path.insert(0, r"E:\hanhai\code\server")
 
 BASE = os.environ.get("BASE", "http://127.0.0.1:8000")
+import _creds as creds  # 测试口令集中取数（口令字面量已清零，见 _creds.py）
+import _cleanup as _cu  # 测试造数登记与清理（本轮「自动清理」）
+_CU_T0, _CU_T0H, _CU_T0F = _cu.stamp(), _cu.stamp_hm(), _cu.stamp_full()
 PASS = [0, 0]
 
 
@@ -69,7 +72,7 @@ async def unit_part():
 
 def agent_task_part():
     tok = api("POST", "/api/auth/login",
-              {"username": "chateval", "password": "Eval#Chat123"})["token"]
+              {"username": "chateval", "password": creds.eval_pwd()})["token"]
     t0 = time.time()
     r = api("POST", "/api/agent/run", {"goal":
         "查知识库差旅住宿标准处级及以下省会城市标准，按每年12次出差算全年住宿总额，"
@@ -101,5 +104,12 @@ def agent_task_part():
 
 asyncio.run(unit_part())
 agent_task_part()
+# ---- 清理本轮造的数据（登记→删除；单独跑同样生效，失败不影响判定） ----
+try:
+    _cu.register("agent_tasks", owner="chateval", since=_CU_T0F)
+    _cu.run(db_path=os.environ.get("HANHAI_DB_PATH", ""))
+except Exception as _e:
+    print("清理异常（不影响判定）：", str(_e)[:120])
+
 print(f"\n===== d107_e2e：{PASS[0]} 通过 / {PASS[1]} 失败 =====")
 sys.exit(1 if PASS[1] else 0)

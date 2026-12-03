@@ -1,7 +1,52 @@
 # 更新日志
 
 本格式遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
-完整决策背景见 [docs/decisions.md](docs/decisions.md)（D1–D159）。
+完整决策背景见 [docs/decisions.md](docs/decisions.md)（D1–D162）。
+
+## [0.9.79] - 2026-12-04
+
+> 第三方评审给这版代码打 59 分（运维项计入）。用户定下口径：「我的基准线是85分以上。打分标准需要另一个独立的agent
+> 每次改完后去打分，不够就问它哪里有问题、再改，直到到85分以上为止」「端口开放不开放这类不在打分之列」。打分尺见
+> `docs/review-rubric.md`。这一版先把评审里属于应用层的安全项补齐（审计链签名、登录防爆破、重置口令强制改、知识库
+> 生命周期闸门、受限执行默认收紧），补上数据库版本化迁移、工程流程（钩子 / lint / 端到端统一跑法）与生产镜像口径；
+> 决策记录 D160–D162。
+
+### 测试
+- 整合后的全量验证（2026-12-04 凌晨，提交前的工作区）：全量单测 1149 项，1148 通过；`test_kbparse_ocr` 里「两页扫描件识别应在 120 秒内」的计时用例在冒烟彩排、PostgreSQL 演练同时跑的时候超时（196 秒），机器空下来单独重跑 36 秒通过——是用例对并发负载敏感，不是回归。ruff 无告警；前端构建通过、lint 40 个文件 0 错误 0 警告。隔离实例（8765）上：安全流程专项 25 项、上线冒烟彩排 25 项（含出稿流水线：销售规划提示词 → 19 页、4 章、内容页人均 333 字、无越界）全部通过；PostgreSQL 升级演练 45 项（`docs/reports/pg-upgrade-rehearsal-20261204.md`）。真实页面核对：用户管理页的重置口令对话框、审计中心页的三种校验显示
+- **端到端统一入口 `code/tests/run_all.py`**：自动发现 `*_e2e.py` 套件（黑名单默认跳过占真引擎 / 改注册表的 local_llm_e2e、d81_e2e），顺序执行、`authz_gate_e2e` 固定最后（它收尾清空对话模型注册表）；支持 `--only / --skip / --base / --dry-run / --tag`；开跑自检 `/healthz` 可达、`HANHAI_FORCE_SQLITE=1`、`HANHAI_ALLOW_DEV=1`、`HANHAI_DB_PATH` 是临时库（拒绝指向 :8000 与仓库生产库）、逐套必须读 `BASE` 环境变量（D129 熔丝）；逐套记录耗时 / 退出码 / 自己打印的「n 通过 m 失败」（解析不出记未知）/ 清理结果，Markdown 汇总表落 `code/tests/out/run_all/<时间戳>.md`，有失败套件总退出码 1
+- **测试造数自动清理 + 测试口令集中**：新 `_cleanup.py`（套件 `register()` 登记造的对象，收尾 `run()` 按 API / 临时库 SQL 删除；run_all 每套结束后再兜一层——快照各表 rowid，删「新增账号（级联）」与「带测试标记的新增行」，其余只报不删）；新 `_creds.py` 收口全部测试口令（环境变量 `E2E_DEMO_PWD` / `E2E_EVAL_PWD` / `E2E_TMP_PWD` 等优先，缺省值只对隔离实例种子库成立，`BASE` 指向 :8000 必须显式给环境变量否则拒绝登录），套件与脚本里的口令字面量清零（`grep -rn "hanhai123" code/tests` 仅剩 `_creds.py` 缺省值）；25 套此前不清理造数数据的套件补上收尾清理（d39/d40/d41/d42/d48/d70/d71/d97/d107/d118/d123_realworld/d127_ctx/d136_window/d137_turn/d139_docwm/d146_fixes/d154_style/d155_tools/d81/codelab_e2e/codelab_isolation_e2e/research_e2e/skill_review_e2e/upload_formats_e2e/local_llm_e2e）
+
+### 安全
+- **生产镜像口径（Docker 交付整顿）**：接口文档三件套（`/docs` `/redoc` `/openapi.json`）的门控与 `HANHAI_ALLOW_DEV` 解耦，只认显式 `HANHAI_DEV_DOCS=1`（交付 compose / install 脚本一律不设；开发机守护 run_server.py 显式打开）；关闭时三路径显式 404（不再落 SPA 回退返回门户页）；`/healthz` 增回 `dev_mode`（= `HANHAI_ALLOW_DEV`），`health.sh` 新增两条生产断言：`dev_mode` 必须 false、`/docs` 必须 404
+- **镜像里不带测试与开发期代码**：新增 `code/deploy/docker/.dockerignore`（离线包与引擎镜像上下文按禁入清单兜底）并补强 server / portal 两份；三个 app 镜像（Dockerfile.app / Dockerfile / Dockerfile.offline）入口改为先 `python -m hanhai_server.migrate upgrade`（失败即退出不起服务）再 exec uvicorn——升级 = 拉新镜像 → 入口自动迁移 → 同一数据卷；只读审计脚本 `code/deploy/docker/context_audit.py` 模拟「将进入镜像的文件清单」对照黑/白名单断言（6 镜像 PASS，无 docker 可跑）；单容器演示拓扑 `HANHAI_SEED` 默认改 0（不再默认播演示账号）
+- **审计链加签名**：新记录 `hash = HMAC-SHA256(key, prev_hash + 规范化内容)`（仍是 64 个十六进制字符，不改表）；key 取环境变量 `HANHAI_AUDIT_KEY`（≥32 字节随机串），未设时由 `HANHAI_JWT_SECRET` 经 HKDF-SHA256 派生；起点之前的旧记录按无密钥 sha256 校验（衔接点记在 `settings.audit_sig_since`，本身带签名，改库的人挪不动）。此前是无密钥 sha256，有库写权限的人把整条链重算后校验照样通过；现在改内容 / 删 / 插 / 按旧规则重算都会在校验时暴露
+- `GET /api/audit/verify` 返回 `{ok, checked, signed_from, first_bad_id, first_bad_reason}`，指到第一条坏记录并说明原因（旧字段 `total / broken` 保留）；链上有记录却没有签名起点标记、或标记被改动时不再放行。仍查不出：截掉链尾、密钥泄露后的伪造（外部锚点待定）
+- **切片预览补审计**：知识库条目预览（返回整篇正文）按导出口径写 `kb_doc_preview`（谁、哪份文档、多少切片 / 多少字）；看不到的条目记 `kb_doc_preview_denied`（带原因）后照旧 404 / 403；审计写失败不影响响应（新增容错写 `audit.write_quiet`，只记 warning）。动作名不用 `export`，免得刷进「导出记录」
+- **运维口径**：审计签名密钥**一经使用不能更换**（换了签名段整体校验失败）；服务、`bootstrap` 建号等直接写审计的进程必须用同一把，两套环境整库迁移前先对齐——正式环境固定配置 `HANHAI_AUDIT_KEY`；非开发模式下它短于 32 字节拒绝启动。部署脚本已接上：全新安装由 `install.sh` / `install-baremetal.sh` 在 `.env` 里单独生成（与登录密钥分开，日后轮换登录密钥不影响已签名记录的校验），compose 以 `HANHAI_AUDIT_KEY:-` 透传；**升级老安装时不要补这一项**（老库的签名段按登录密钥派生，补了等于换钥匙）。同理，没单独配签名密钥时**登录密钥也不能换**：开发机守护固定读 `.jwt_secret`（不要删、不要换），`start.bat` 每次随机生成登录密钥、只能对着临时库用；升级脚本不动 `.env` 与 `/etc/hanhai.env`。审计页若报「签名起点标记的签名对不上」，是密钥不一致而不是库坏了，对齐密钥即恢复，不要改库（README / SECURITY / 升级与迁移 §2.3 已写明；本轮隔离实例每次启动随机换登录密钥，重启后实际撞到一次，启动脚本已改为固定密钥）
+- 审计中心页文案改为「哈希链＋签名防篡改」，校验通过显示已校验条数与签名起点，不通过时显示首条坏记录与原因（原因里自带编号时不再重复一遍；`broken` 是「校验不过的条数」，不再写成容易被读成位置的「断点」）——三种显示都在隔离实例的真实页面上核对过
+- 文档里「哈希链防篡改」改为准确说法（README / SECURITY / business-logic / 模块说明 / 运维手册 / 验收手册）：签名链能发现库被改并定位，防伪造取决于密钥不泄露
+- 验证：新增单测 `test_audit_chain.py` 26 项、`test_kb_preview_audit.py` 4 项，连同 `test_security*` / `test_kb*` 共 59 项通过，ruff 无告警；另在 PostgreSQL 临时实例上实跑过签名链校验、并发写入后校验、篡改定位（见 `docs/reports/pg-upgrade-rehearsal-20261204.md`）
+- **登录防爆破不再能被人恶意锁号**：硬锁定改按「用户名 + 来源 IP」计（`login_fails.username` 写成 `用户名|sha1 前 16 位`，不改表）——同一来源连错 5 次只锁这一对 10 分钟，别的地址照常登录；同一用户名 15 分钟内有 ≥3 个不同来源失败即判为分布式爆破：发站内通知、写审计 `login_dist_bruteforce`，并做 60 秒软节流（每次登录先延迟 2 秒再校验，不硬锁）。旧的纯用户名锁定行不再生效，失败落库时顺手清掉
+- **重置口令后必须改口令**：`POST /api/admin/users/reset_pwd` 仍由保密管理员在「用户与安全」页执行（账号生命周期归 sec；三员账号与本人不可经界面重置，D93 不变）。此前重置后对方拿着管理员定的口令就能照常使用；现在重置后账号置为 `reset`，下次登录只拿到受限令牌——除改口令 / 登出 / 本人信息外一律 403 且带稳定代码 `PWD_MUST_CHANGE`，门户弹不可关闭的「请设置新口令」对话框，改口令成功回 `active` 并入审计（`pwd_reset` / `pwd_change`）；停用账号重置后仍停用，保密员启停不丢「待改密」标记
+- **知识库生命周期接口补菜单闸门**（主线 2026-12-03 定）：`social.py` 的建库 / 删库 / 共享名单 / 共享 / 撤回共享 / 发布 / 撤回发布挂 `require_menu("kb")`——此前只挂登录校验，三员账号与被保密员关掉「知识库」菜单的账号都能经接口直接操作；库清单 `GET /api/kb/spaces` 的闸门收窄为「知识库」菜单（此前还认 org / sched 这两项恒有菜单，关了知识库菜单照样列得出库名），保密管理员例外（组织页给团队授权前要选库）；`POST /api/org/kb-grants` 对「库主没共享过、也没发布过」的个人库返回 400（个人库仅本人；审核中、被驳回的同样算没发布；只拦新授权）。README / SECURITY / business-logic / 模块说明同步；单测 `test_kb_visibility.py` 11 项（原 xfail 转绿）、`test_permission_matrix.py` 287 项
+- **受限执行默认收紧**（`codesandbox.py` / `mcp_lite.py`）：非开发模式下 `HANHAI_CODELAB_REQUIRE_ISOLATION` 没设即按「要求完整隔离」处理（达不到就拒绝执行，不再静默退到受限模式），显式写 `=0` 才放开；开发机（`HANHAI_ALLOW_DEV=1`）行为不变。非开发模式下 MCP 程序目录白名单 `HANHAI_MCP_CMD_ROOTS` 必须配置，否则已配置的 MCP server 不启动、保存配置回 400（用虚拟环境里的 python 启动的，要把它的 bin 目录一并列进白名单）。受限模式下 Python 子进程经启动壳装一层读密钥文件的拦截（后端根目录下的点文件 / `.db` 及其伴生文件 / `backups` / 服务日志；任务自己的工作区豁免），覆盖 `open`、`shutil.copyfile` / `CopyFile2`、`os.rename`、`os.remove`、`sqlite3.connect` 等入口——**这是纵深防御，不是安全边界**：只挡 Python 层的文件操作，原生代码与非 Python 解释器挡不住，边界仍是完整隔离。新增单测 `test_restricted_policy.py` 73 项；Linux 受限路径只验了启动命令的构造，没有实跑
+
+### 新增
+- **扫描件版面识别**（`kbparse_ocr.py`，D161 前半）：扫描版 PDF、图片型 Word、位图入库时先做文字识别，再按识别框还原版面——有线 / 无框线表格（含格内折行、合并单元格）、多级标题（含没有编号的加粗小标题）、两栏正文按先左后右的阅读顺序；失败回落到原来的纯文本。Word 的识别触发条件改成与对话附件同一口径（文字量不足「图片张数 × 200 字」才识别，插图多的文档不再白花识别时间）。成本：识别按文字量计，A4 整页密排的扫描页（150 dpi）实测 12–15 秒/页，小图 1–3 秒；`ocr.MAX_SECONDS = 180` 的总时限约够 12–14 页，超出的页目前会被略过（下一版补「部分识别」标记与更大的预算）。新增单测 `test_kbparse_ocr.py` 7 项
+- **数据库版本化迁移**（D160）：建表 / 补列 / 补索引改由 `hanhai_server/migrations/` 按版本号逐条执行并在库里的 `schema_migrations` 表留记录
+  （一条一个事务、失败即停、已应用的迁移文件被改时告警）——升级时新旧版本共用同一个数据库和表；`main.py` 启动段的 create_all + 29 条轻量 ALTER
+  + 13 条 PG 索引收编为 001–031，老库首次启动只登记、不动已有结构。已在 PostgreSQL 16.9 临时实例上演练（把线上库结构只读导出后升级：31 条登记满、无列 / 索引被删改；旧版代码建的带数据库升级后结构与行数不变；空库 31 条全部执行），见 `docs/reports/pg-upgrade-rehearsal-20261204.md`
+- 命令行 `python -m hanhai_server.migrate status|upgrade`：与服务同一套库配置，查看当前版本与待执行迁移 / 升到最新；Docker 入口应先 upgrade 再起服务。
+  新增单测 `test_migrations.py` 19 项；做法与加迁移的规矩见 [docs/升级与迁移.md](docs/升级与迁移.md)
+
+### 变更
+- **前端离线 lint**（`code/portal/scripts/lint.mjs`，`npm run lint`）：离线环境装不了 ESLint，脚本零新依赖，复用 node_modules 里已有的 acorn / @vue/compiler-sfc；SFC / 脚本解析失败、`debugger`、源码里的远程地址（同时是「运行时不联网」的护栏）、未净化的 `v-html`、`v-for` 缺 `:key` 为错误级，`console.log` 与未使用的声明为警告级；白名单逐条写明理由。当前 40 个文件 0 错误 0 警告；已接入 CI 与提交前钩子（没装前端依赖时跳过，CI 一定会跑）
+- **提交前钩子改秒级快检**：`.githooks/pre-commit` 只跑 ruff + 语法编译 + 前端 lint（不跑单测，单测在 CI 跑）；新增 `code/tools/install_hooks.sh` 一键启用（= `git config core.hooksPath .githooks`）；`.gitattributes` 把钩子 / 脚本 / 工作流固定为 LF。钩子默认没启用，各人克隆后跑一次安装脚本
+- **文档纠偏 + 一致性护栏**：README 口令哈希迭代数 12 万次 → 60 万次（代码 D130 起是 `security._ITER`），business-logic 同步；已下线的能力授权面板、AI 修订建议移出 README；决策条数、`views/` 页数、`/api/admin/status`（现为 `/api/sys/status`）等过期说法改正；docs/模块说明.md 补登 10 个后端模块与 8086 视觉引擎。新增单测 `test_docs_consistency.py` 14 项（版本三处对齐 / 迭代数 / 样式包 / 接口路径 / 模块地图），另有 `test_kb_visibility.py` 11 项、`test_permission_matrix.py` 287 项（六角色 × 47 接口 + 5 个场景）
+
+### 修复
+- **CI**：ruff 步骤红是两个测试文件的 14 个告警（`test_agent_kb_binding.py` 重复导入 ×13、`test_docgen_pipeline.py` 未用变量 ×1）；`test_sbox` 峰值内存断言在 Linux 上改为只要求有记录（沙箱内读不到峰值，记 0）
+- **完整隔离（Linux + bubblewrap）下平台 worker 不可见**：worker 自 D153 起按路径启动，而 bwrap 的挂载集只有工作区 / 系统目录 / Python 运行时——`sandbox_worker.py`、`fileops_worker.py`、`ppt_layouts.py`、自托管字体都在仓库目录里，沙箱内找不到，出稿 / 改文件全部 can't open file。修法是补只读挂载、不取消隔离：新增 `codesandbox.worker_ro`，出稿 worker 挂包目录（含按路径加载的版式模块）+ 自托管字体目录 + 用户级 site-packages，文件 worker 只挂 worker 脚本本身（它会 runpy 执行模型写的脚本，包目录不进沙箱）；服务目录（连接串 / 密钥 / 数据库 / 上传文件）不进任何沙箱。`test_codesandbox.py` 把本机桩成 Linux + bwrap、走真实调用点核对挂载集（4 条，原 xfail 钉子转绿）；CI 不再隐藏 bwrap，完整隔离下实跑。装了 bubblewrap 的 Linux 实机尚未验证，上线前按交付文档跑一遍 worker 类单测并出一份稿
 
 ## [0.9.78] - 2026-12-03
 

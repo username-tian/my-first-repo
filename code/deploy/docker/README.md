@@ -53,7 +53,9 @@ docker compose up -d --build
 docker compose ps          # healthy 即成功
 ```
 
-访问 `http://<主机>:8000`，演示账号 `zhang / hanhai123`。
+访问 `http://<主机>:8000`。D160 生产口径：默认**不带**演示账号（镜像与种子数据是生产镜像口径）——
+空库先建管理账号：`printf '%s\n' '<口令>' | docker compose exec -T hanhai python -m hanhai_server.bootstrap --role sys --username <账号> --password-stdin`；
+本机演示要演示账号（`zhang / hanhai123`）时：`.env` 显式写 `HANHAI_SEED=1` 后 `docker compose up -d` 重建。
 
 ## 数据落在哪（容器删了也不丢）
 
@@ -93,5 +95,9 @@ docker compose exec hanhai bash
 
 - `.env` 含密钥，`chmod 600`，不进版本库
 - 上线四件事与 systemd 版相同：改演示密码 / 配 LLM 端点 / 防火墙 / nginx+TLS
-- 正式上线：`.env` 加 `HANHAI_SEED=0` 后 `docker compose up -d` 重建
+- D160 起 `HANHAI_SEED` 默认 0（不播演示数据）；要演示账号才在 `.env` 显式写 `HANHAI_SEED=1` 重建
+- 本拓扑保留 `HANHAI_ALLOW_DEV=1`（SQLite 回落需要它放行启动闸）＝演示/练手用途；
+  正式生产用 `../docker-compose.yml`（PG 全量拓扑，不设任何开发开关）；接口文档三件套
+  与该开关解耦：未显式 `HANHAI_DEV_DOCS=1` 时 `/docs` `/redoc` `/openapi.json` 一律 404
+- 升级：换镜像/重建后入口脚本自动 `python -m hanhai_server.migrate upgrade`（失败不起服务），数据在 `./data` 卷（见 `../README.md`「升级」节）
 - 同机 8000 端口只能给一个实例（systemd 版与容器版勿同时起）

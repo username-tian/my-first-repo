@@ -16,6 +16,7 @@ import urllib.error
 import urllib.request
 
 BASE = os.environ.get("BASE", "http://127.0.0.1:8000")     # D129：环境变量化，可指向隔离实例
+import _creds as creds  # 测试口令集中取数（口令字面量已清零，见 _creds.py）
 PY = sys.executable
 OK, FAIL = [], []
 CONVS = []
@@ -88,7 +89,7 @@ def main():
     check("K4 超时熔断（1s 熔断 3s 睡眠）", "熔断" in out2["result"], out2)
 
     # ===== B 混合检索 + 重排（经平台 API，账号 chateval）=====
-    st, r = call("POST", "/api/auth/login", {"username": "chateval", "password": "Eval#Chat123"})
+    st, r = call("POST", "/api/auth/login", {"username": "chateval", "password": creds.eval_pwd()})
     tok = r["token"]
     st, r = call("POST", "/api/retrieval", {"query": "差旅住宿标准是多少", "kb_ids": [1]}, tok)
     top = r["records"][0] if r["records"] else {}
@@ -121,7 +122,7 @@ def main():
           (st, len(ans), cites, ans[:100]))
 
     # ===== M MCP-lite（sunlei 配白名单 → GLM 对话调用 demo 计算器 → 清理）=====
-    st, r = call("POST", "/api/auth/login", {"username": "sunlei", "password": "hanhai123"})
+    st, r = call("POST", "/api/auth/login", {"username": "sunlei", "password": creds.sys_pwd()})
     if st != 200:
         note = "sunlei 登录失败，MCP 段跳过"
         print("NOTE " + note)

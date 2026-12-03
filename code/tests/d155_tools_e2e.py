@@ -21,12 +21,15 @@ import time
 from urllib.parse import urlparse
 
 _pars = urlparse(os.environ.get("BASE", "http://127.0.0.1:8765"))
+import _creds as creds  # 测试口令集中取数（口令字面量已清零，见 _creds.py）
+import _cleanup as _cu  # 测试造数登记与清理（本轮「自动清理」）
+_CU_T0, _CU_T0H, _CU_T0F = _cu.stamp(), _cu.stamp_hm(), _cu.stamp_full()
 HOST, PORT = _pars.hostname, _pars.port or 80
 assert _pars.scheme == "http" and HOST in ("127.0.0.1", "localhost"), "BASE 只允许本机回环地址（http://127.0.0.1:端口）"
 ONLY = os.environ.get("ONLY", "")
 PASS = [0, 0]
 OWNER = os.environ.get("D155_USER", "d146tmp")
-PWD = os.environ.get("PWD_D155_USER", "Tmp#D14699")
+PWD = creds.iso_tmp_pwd("PWD_D155_USER")
 GLM = os.environ.get("D155_GLM", "glm-5.3-flash")
 LOCAL = os.environ.get("D155_LOCAL", "qwen3-4b")
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -134,6 +137,13 @@ def main():
     finally:
         call("POST", API + "auth/logout", {}, t=tok)      # 释放会话（D57 单会话互斥）
     print(f"\n===== d155_tools_e2e：{PASS[0]} 通过 / {PASS[1]} 失败 =====")
+    # ---- 清理本轮造的数据（登记→删除；单独跑同样生效，失败不影响判定） ----
+    try:
+        _cu.register("convs", owner=OWNER, since=_CU_T0)
+        _cu.run(db_path=os.environ.get("HANHAI_DB_PATH", ""))
+    except Exception as _e:
+        print("清理异常（不影响判定）：", str(_e)[:120])
+
     return 1 if PASS[1] else 0
 
 

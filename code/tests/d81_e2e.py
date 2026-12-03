@@ -13,8 +13,11 @@ import urllib.error
 import urllib.request
 
 BASE = os.environ.get("BASE", "http://127.0.0.1:8000")
-PWD_EV = os.environ.get("PWD_EV", "Eval#Chat123")
-PWD_SYS = os.environ.get("PWD_SYS", "hanhai123")
+import _creds as creds  # 测试口令集中取数（口令字面量已清零，见 _creds.py）
+import _cleanup as _cu  # 测试造数登记与清理（本轮「自动清理」）
+_CU_T0, _CU_T0H, _CU_T0F = _cu.stamp(), _cu.stamp_hm(), _cu.stamp_full()
+PWD_EV = creds.eval_pwd()
+PWD_SYS = creds.sys_pwd()
 OK, FAIL = [], []
 _ONLY = [x.strip().upper() for x in os.environ.get("ONLY", "").split(",") if x.strip()]
 
@@ -66,10 +69,10 @@ def sse_events(body_bytes):
 
 def main():
     # 护栏（D57 互踢）：chateval 可能被用户 GUI 占用——用独立临时账号跑业务侧
-    t_sec = login("zhaomin", os.environ.get("PWD_SEC", "hanhai123"))
+    t_sec = login("zhaomin", creds.sec_pwd())
     call("POST", "/api/admin/users",
          {"username": "d81tmp", "display_name": "D81测试", "dept": "测试部",
-          "role": "user", "password": "Hanhai81X"}, t=t_sec)
+          "role": "user", "password": creds.tagged_pwd("81")}, t=t_sec)
     t_ev = login("d81tmp", "Hanhai81X")
     t_sys = login("sunlei", PWD_SYS)
     st, _mm, _ = call("GET", "/api/llm/models", t=t_ev)
@@ -329,6 +332,13 @@ def main():
     finally:
         restore_registry("final")
         restore_menus("final")       # D87：还原 user 角色菜单（撤销 gent2i/genvid 授权）
+
+    # ---- 清理本轮造的数据（登记→删除；单独跑同样生效，失败不影响判定） ----
+    try:
+        _cu.register("user", username="d81tmp")   # 删号级联其会话/生成任务/附件
+        _cu.run(db_path=os.environ.get("HANHAI_DB_PATH", ""))
+    except Exception as _e:
+        print("清理异常（不影响判定）：", str(_e)[:120])
 
     print(f"\n==== D81 结果：{len(OK)} PASS / {len(FAIL)} FAIL ====")
     for f in FAIL:

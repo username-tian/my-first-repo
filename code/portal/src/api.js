@@ -1,4 +1,5 @@
 import { pendingStart, pendingEnd } from './pending'
+import { pwdGate } from './pwdgate'
 
 const TOKEN_KEY = 'hanhai_token'
 
@@ -38,16 +39,28 @@ export async function fetchT(url, opts = {}, timeoutMs = 120_000, signal = null)
 
 /** 失败响应 → 用户看得懂的一句话（api / chatStream 共用）：detail 是数组（FastAPI 422 校验错）时
  *  逐条取 msg 用「；」拼接（此前显示的是「[object Object]」或裸状态码）；是非空字符串直接用；
- *  都没有退回 fallback（状态码）。429 带 Retry-After（排队已满）时补一句多久后可重试 */
-async function failText(res, fallback) {
-  let d
-  try { d = (await res.json()).detail } catch (e) { /* 非 JSON */ }
+ *  都没有退回 fallback（状态码）。429 带 Retry-After（排队已满）时补一句多久后重试。
+ *  parsed：调用方已经读过响应体时把 detail 传进来（响应体只能读一次），不传则这里自己读 */
+async function failText(res, fallback, parsed) {
+  let d = parsed
+  if (d === undefined) { try { d = (await res.json()).detail } catch (e) { /* 非 JSON */ } }
   let msg = Array.isArray(d) ? d.map(x => (typeof x === 'string' ? x : x?.msg) || '').filter(Boolean).join('；')
     : (typeof d === 'string' ? d.trim() : '')
   if (!msg) msg = fallback
   const ra = res.status === 429 ? Number(res.headers.get('Retry-After')) : NaN
   if (ra > 0) msg += `（约 ${Math.round(ra)} 秒后可重试）`
   return msg
+}
+
+/** 管理员重置了口令的账号拿着受限令牌：除改口令 / 登出 / 本人信息外，接口一律 403 且
+ *  detail = { code: 'PWD_MUST_CHANGE', msg }。是这种响应 → 打开全站「请设置新口令」对话框（pwdgate.js），
+ *  返回带 code 的错误；不是 → null */
+function mustChange(res, d) {
+  if (res.status === 403 && d && d.code === 'PWD_MUST_CHANGE') {
+    pwdGate.on = true
+    return Object.assign(new Error(d.msg || '请先设置新口令'), { code: 'PWD_MUST_CHANGE' })
+  }
+  return null
 }
 
 export async function api(path, opts = {}) {
@@ -63,12 +76,22 @@ export async function api(path, opts = {}) {
   // 401 = 会话过期 → 踢回登录页；但登录接口本身的 401（密码错误）要走下面的报错分支
   if (res.status === 401 && path !== '/api/auth/login') {
     clearToken()
+    pwdGate.on = false       // 令牌已失效，「请设置新口令」也无从设置
     location.href = '/login'
     throw new Error('未登录')
   }
-  if (!res.ok) throw new Error(await failText(res, String(res.status)))
+  if (!res.ok) {
+    let d
+    try { d = (await res.json()).detail } catch (e) { /* 非 JSON */ }
+    throw mustChange(res, d) || new Error(await failText(res, String(res.status), d))
+  }
   return res.json()
 }
+
+/** 改口令（任何登录账号）：{ old_password, new_password } → { ok, msg }。改完旧会话全部失效，须重新登录。
+ *  管理员重置口令后的受限令牌只放行这一个写接口（其余接口 403 + PWD_MUST_CHANGE）。 */
+export const changePwd = ({ old_password, new_password }) =>
+  api('/api/me/password', { method: 'POST', body: { old_password, new_password } })
 
 /** 上传对话附件（沙箱改文件的输入原件），返回 {id, filename}。
  *  opts.warm：对话页传 true——图片上传完即后台预跑视觉理解，首轮提问少等 2 分钟（D134） */
@@ -285,9 +308,10 @@ export async function chatStream(query, onEvent, opts = {}) {
   }, 0, opts.signal)   // 连接阶段不设总超时：首包前有检索+思考段（实测 45s+），由空闲看门狗兜底
   // 流式端点出错时返回的是普通 JSON（非 SSE）：不检查会把错误静默吞成"永无回答"
   if (!res.ok) {
-    const msg = await failText(res, '请求失败（' + res.status + '）')
-    if (res.status === 401) { clearToken(); location.href = '/login' }
-    throw new Error(msg)
+    let d
+    try { d = (await res.json()).detail } catch (e) { /* 非 JSON */ }
+    if (res.status === 401) { clearToken(); pwdGate.on = false; location.href = '/login' }
+    throw mustChange(res, d) || new Error(await failText(res, '请求失败（' + res.status + '）', d))
   }
   const reader = res.body.getReader()
   const dec = new TextDecoder()

@@ -15,8 +15,9 @@ import urllib.error
 import urllib.request
 
 BASE = os.environ.get("BASE", "http://127.0.0.1:8000")
-PWD_SEC = os.environ.get("PWD_SEC", "hanhai123")
-TMP, TMP_PWD = "d88tmp", "Hanhai88X"
+import _creds as creds  # 测试口令集中取数（口令字面量已清零，见 _creds.py）
+PWD_SEC = creds.sec_pwd()
+TMP, TMP_PWD = "d88tmp", creds.tagged_pwd("88")
 OK, FAIL = [], []
 
 

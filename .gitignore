@@ -97,3 +97,7 @@ _tmp/
 code/tests/out/peak_load/
 # 其余套件 / 探针的输出目录（样本全文、运行日志；D146 的对照采样含模型回答原文）
 code/tests/out/
+
+# ---- Postman 本地工作目录（接口调试的集合 / 环境，环境文件带登录态；约定永不入库） ----
+.postman/
+postman/

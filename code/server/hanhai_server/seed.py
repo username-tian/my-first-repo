@@ -172,7 +172,8 @@ async def seed(session: AsyncSession) -> None:
         for no, (content, page) in enumerate(chunks, 1):
             session.add(Chunk(doc_id=doc.id, chunk_no=no, content=content,
                               page_no=page, embedding=pseudo_vec(content)))
-    # 审计链种子（payload 格式与 audit.write 完全一致：ts 含日期并参与 hash）
+    # 审计链种子：按升级前的旧规则写（无密钥 sha256 + 旧格式内容串；ts 含日期并参与 hash）。
+    # 这三条先于签名起点（第一次 audit.write 时在 settings 记 audit_sig_since），校验时按旧规则验。
     from .audit import _hash, _payload
     prev = ""
     seed_ts = dt.datetime.now().strftime("%Y-%m-%d %H:%M:%S")

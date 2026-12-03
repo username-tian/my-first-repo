@@ -8,6 +8,7 @@ import sys
 import time
 import urllib.error
 import urllib.request
+import _creds as creds  # 测试口令集中取数（见 _creds.py）
 
 B = os.environ.get("BASE", "http://127.0.0.1:8000")     # D129：环境变量化，可指向隔离实例
 MODEL = sys.argv[1] if len(sys.argv) > 1 else "qwen3-4b"
@@ -62,7 +63,7 @@ def turn(tok, q, conv, tools):
 
 
 def main():
-    tok = call("POST", "/api/auth/login", {"username": "d127tmp", "password": "Hanhai127X"})[1]["token"]
+    tok = call("POST", "/api/auth/login", {"username": "d127tmp", "password": creds.tagged_pwd("127")})[1]["token"]
     qs = ["用三句话介绍一下什么是差旅费。",
           "1+1等于多少？直接给答案",
           "2+2等于多少？直接给答案",

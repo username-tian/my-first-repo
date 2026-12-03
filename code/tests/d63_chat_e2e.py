@@ -15,10 +15,11 @@ import urllib.request
 from urllib.parse import urlsplit
 
 BASE = os.environ.get("BASE", "http://127.0.0.1:8000")     # D129：环境变量化，可指向隔离实例
+import _creds as creds  # 测试口令集中取数（口令字面量已清零，见 _creds.py）
 # SSE 直连的主机与端口跟随 BASE（此前写死 8000：指向隔离实例时流式请求带着隔离实例的
 # 令牌打到真实实例，全部 401——2026-11-25 实测）
 HOST, PORT = urlsplit(BASE).hostname, urlsplit(BASE).port or 80
-USER, PASS = "wang", "hanhai123"
+USER, PASS = "wang", creds.seed_pwd("wang")
 TMP_DOCX = os.path.join(os.path.dirname(os.path.abspath(__file__)), "d63_tmp_table.docx")
 OK, FAIL, NOTES = [], [], []
 CONVS = []            # 本脚本创建的会话（收尾清理）

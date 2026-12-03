@@ -13,6 +13,7 @@ import urllib.error
 import urllib.request
 
 BASE = os.environ.get("BASE", "http://127.0.0.1:8000")     # D129：环境变量化，可指向隔离实例
+import _creds as creds  # 测试口令集中取数（口令字面量已清零，见 _creds.py）
 OK, FAIL = [], []
 
 
@@ -36,7 +37,8 @@ def call(m, p, b=None, t=None, timeout=60):
             return e.code, {}
 
 
-def login(u, p="hanhai123"):
+def login(u, p=None):
+    p = creds.seed_pwd(u) if p is None else p
     st, r = call("POST", "/api/auth/login", {"username": u, "password": p})
     assert st == 200, (u, st, r)
     return r["token"]
@@ -58,13 +60,13 @@ def main():
     st, r = call("POST", "/api/roleperm/menus",
                  {"role": "user", "menus": cur + ["bid"]}, tsec)
     check("M2a 保存 user+bid", st == 200 and r.get("ok", True), (st, r))
-    st, z = call("POST", "/api/auth/login", {"username": "zhang", "password": "hanhai123"})
+    st, z = call("POST", "/api/auth/login", {"username": "zhang", "password": creds.seed_pwd("zhang")})
     check("M2b zhang menus 含 bid", "bid" in z["user"]["menus"], z["user"]["menus"])
 
     # M3 复原：去掉 bid 保存 → menus 不含
     st, r = call("POST", "/api/roleperm/menus", {"role": "user", "menus": cur}, tsec)
     check("M3a 复原保存", st == 200, (st, r))
-    st, z = call("POST", "/api/auth/login", {"username": "zhang", "password": "hanhai123"})
+    st, z = call("POST", "/api/auth/login", {"username": "zhang", "password": creds.seed_pwd("zhang")})
     check("M3b zhang menus 已无 bid", "bid" not in z["user"]["menus"], z["user"]["menus"])
 
     # M4 三员边界不动：普通业务账号调 matrix 应 403

@@ -35,6 +35,10 @@ mkdir -p "$HANHAI_HOME"/{pgdata,uploads,secrets,weights}
 if [ ! -f "$HANHAI_HOME/.env" ]; then
   cat > "$HANHAI_HOME/.env" <<EOF
 HANHAI_JWT_SECRET=$(head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n')
+# 审计链签名密钥（2026-12-03）：与登录密钥分开生成——日后轮换登录密钥不影响已签名审计记录的校验。
+# 一经使用不能更换（换了之后此前签名的记录整体校验失败）；升级老安装时不要补这一行（老库的签名段
+# 是按登录密钥派生的，补了等于换钥匙），只有全新安装才由这里生成
+HANHAI_AUDIT_KEY=$(head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n')
 PG_PASSWORD=$(head -c 16 /dev/urandom | od -An -tx1 | tr -d ' \n')
 # 涉密基线：不设 HANHAI_ALLOW_EXTERNAL（外联放行仅开发机）；密钥只走本文件（600）
 EOF
@@ -85,8 +89,9 @@ fi
 cd "$HANHAI_HOME" && docker compose up -d
 
 echo "== [6/6] 健康检查 =="
-# D148（HH-04）：探活改 /healthz——/openapi.json 只在开发模式挂载，且不再拿文档端点当健康依据。
-# /healthz 返回 {"status":"ok","version":"x.y.z"}，版本号从这里取（取不到也不影响安装结果）
+# D148（HH-04）/ D160：探活改 /healthz——接口文档三件套未显式 HANHAI_DEV_DOCS=1 时关闭，
+# 不拿文档端点当健康依据。/healthz 返回 {"status":"ok","version":"x.y.z","dev_mode":bool}，
+# 版本号从这里取（取不到也不影响安装结果）
 ok=0
 body=""
 for i in $(seq 1 60); do

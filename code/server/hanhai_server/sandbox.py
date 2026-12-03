@@ -46,8 +46,14 @@ def _pdf_font() -> str:
 JOB_TYPES = {"fill": "模板填充", "watermark": "水印标",
              "convert": "格式转换", "bidcheck": "标书检查",
              "chatdoc": "对话生成文档", "chatppt": "对话生成 PPT",
-             "chatxls": "对话生成表格", "chatspec": "按规格生成 PPT"}
+             "chatxls": "对话生成表格", "chatspec": "按规格生成文档"}
 TTL_SEC = 120  # 任务超时：到点 kill 子进程
+# D159 三：按规格生成的四种产物。kind →（产物扩展名, 产物卡上的名字, 审计动作）
+SPEC_KINDS = {"pptx": ("pptx", "演示文稿", "chat_ppt"), "docx": ("docx", "Word 文档", "chat_doc"),
+              "pdf": ("pdf", "PDF 文档", "chat_doc"), "xlsx": ("xlsx", "Excel 表格", "chat_xls")}
+# Word / PDF 的目录页码要靠 LibreOffice 实排（Word：读一次页码写进目录缓存；PDF：两遍法转换）。LibreOffice 提交内存
+# 约 400MB，render 类的 256MB 上限下会崩（12-03 实测退出码 3221225477），所以这两类走沙箱的 convert 类（768MB），与预览转换同类
+LO_KINDS = ("docx", "pdf")
 
 
 # 持引用：防止 asyncio.create_task 的任务被 GC，且便于进程退出前 await
@@ -56,12 +62,13 @@ _bg_tasks: set[asyncio.Task] = set()
 _PENDING: dict[int, object] = {}
 
 
-async def _reserve_slot(owner: str, label: str):
+async def _reserve_slot(owner: str, label: str, kind: str = "render"):
     """建文档任务前先过沙箱准入（D150）：会被拒绝（排队已满 / 这个人提交太多）就不建任务，直接抛 SandboxBusy
     由调用方回 429；装得下或只是要排队，返回登记（此后 _run_job 等它轮到）。准入与建任务在同一处，
-    排队期间登记已挂在任务号上，下载接口答得出「排第几位」。"""
+    排队期间登记已挂在任务号上，下载接口答得出「排第几位」。kind 是沙箱的任务类（默认 render；D159 三起
+    按规格出 Word / PDF 的任务用 convert 类，见 LO_KINDS）。"""
     from . import sbox
-    return await sbox.submit("render", owner, label)
+    return await sbox.submit(kind, owner, label)
 
 
 async def _create_job(sjob, factory) -> int:
@@ -125,8 +132,17 @@ async def _run_job(job_id: int, job_type: str, input_name: str,
             "owner": owner,
             "job_names": JOB_TYPES, "extra": extra, "font": _pdf_font()})
         try:
+            # 完整隔离（Linux + bubblewrap）下 worker 才看得见自己、版式模块与字体：只读挂载，清单口径见 codesandbox.worker_ro
+            from .codesandbox import worker_ro
+            _font = _pdf_font()
+            # D159 三：按规格出 Word / PDF 时 worker 自己调 LibreOffice（装在 /opt 之类的地方，不在系统目录里）——把它的目录树也带进去
+            _lo = _soffice_for(str(((extra.get("spec") or {}).get("kind")) or "")) if job_type == "chatspec" else ""
             r = await sbox.run_reserved(sjob, worker_command(), workdir,
-                                        env=worker_env(workdir), stdin=params.encode())
+                                        env=worker_env(workdir), stdin=params.encode(),
+                                        extra_ro=worker_ro(os.path.dirname(os.path.abspath(__file__)),       # 包目录：worker + 按路径加载的版式模块
+                                                           os.path.dirname(_font) if _font else "",         # 自托管字体目录
+                                                           __import__("site").getusersitepackages(),         # worker_env 放进 PYTHONPATH 的
+                                                           os.path.dirname(os.path.dirname(os.path.abspath(_lo))) if _lo else ""))  # LibreOffice 的目录树
             if r["killed"]:
                 status, err = "failed", f"超时 {TTL_SEC}s 强杀"
             elif r["exit"] != 0:
@@ -326,12 +342,19 @@ def load_spec(job_id: int) -> dict | None:
 
 async def spawn_chatspec(owner: str, title: str, spec: dict, style: str = "",
                          wm: bool = True, animate: bool = False) -> dict:
-    """按规格 JSON 渲染演示文稿（D159 出稿流水线的最后一步，chat.py 调用）：规格先落盘，再建 chatspec 任务——
-    worker 里的版式引擎（ppt_layouts.py）按路径加载、按规格排 16 种版式。其余与 spawn_chatppt 同范式：
-    style 是样式包 id（也是版式引擎的主题 id），沙箱拒绝向上抛 SandboxBusy，由调用方决定怎么提示。"""
+    """按规格 JSON 渲染产物（D159 出稿流水线的最后一步，chat.py 调用）：规格先落盘，再建 chatspec 任务——
+    worker 里的版式引擎按路径加载、按规格排版。D159 三起按 spec["kind"] 分派四种产物：
+    pptx → ppt_layouts（主题 = 样式包 id）；docx / pdf → docx_layouts、xlsx → xlsx_layouts（这三类只吃样式包参数）。
+    docx / pdf 的目录页码要 LibreOffice 实排，走沙箱的 convert 类（内存上限 768MB）；其余走 render 类。
+    返回 {"id", "name", "ext", "queue_pos"}，ext 与 kind 一致；沙箱拒绝向上抛 SandboxBusy，由调用方决定怎么提示；
+    kind 不认识抛 ValueError（调用方回退单次生成）。"""
     from . import sbox
+    kind = str((spec or {}).get("kind") or "pptx").strip().lower()
+    if kind not in SPEC_KINDS:
+        raise ValueError(f"规格的 kind「{kind}」不认识（可用：{' / '.join(SPEC_KINDS)}）")
+    ext, kind_name, action = SPEC_KINDS[kind]
     _sty = _style_params(style)
-    sjob = await _reserve_slot(owner, f"{JOB_TYPES['chatspec']} {title[:60]}")
+    sjob = await _reserve_slot(owner, f"{JOB_TYPES['chatspec']} {title[:60]}", kind="convert" if kind in LO_KINDS else "render")
     _q = sbox.position(sjob)
 
     async def _create(sj):
@@ -339,19 +362,33 @@ async def spawn_chatspec(owner: str, title: str, spec: dict, style: str = "",
             j = DocJob(job_type="chatspec", input_name=title, owner=owner,
                        status="running", created_at=dt.datetime.now().strftime("%H:%M"))
             s.add(j)
-            await write(s, owner, "chat_ppt",
-                        f"{title}（按规格生成 PPT" + (f"·{style}" if style else "")
-                        + ("·动效" if animate else "") + ("" if wm else "·无水印") + "）")
+            await write(s, owner, action,
+                        f"{title}（按规格生成 {'PPT' if kind == 'pptx' else kind_name}" + (f"·{style}" if style else "")
+                        + ("·动效" if animate and kind == "pptx" else "")
+                        + ("" if wm else "·无水印") + "）")
             await s.commit()
             save_spec(j.id, spec)
             _PENDING[j.id] = sj
-            t = asyncio.create_task(_run_job(j.id, "chatspec", title, owner,
-                                             extra={"spec": spec, "style": _sty, "wm": wm, "animate": animate,
-                                                    "theme": style or "business-clean"}, sjob=sj))
+            extra = {"spec": spec, "style": _sty, "wm": wm, "kind": kind, "soffice": _soffice_for(kind)}
+            if kind == "pptx":
+                extra.update(animate=animate, theme=style or "business-clean")
+            t = asyncio.create_task(_run_job(j.id, "chatspec", title, owner, extra=extra, sjob=sj))
             _bg_tasks.add(t)               # 持引用防 GC（D75）
             t.add_done_callback(_bg_tasks.discard)
             return j.id
-    return {"id": await _create_job(sjob, _create), "name": title, "ext": "pptx", "queue_pos": _q}
+    return {"id": await _create_job(sjob, _create), "name": title, "ext": ext, "queue_pos": _q}
+
+
+def _soffice_for(kind: str) -> str:
+    """Word / PDF 的规格渲染要用的 LibreOffice 路径（worker 不能 import 平台模块，由这里探好经任务参数下发）；
+    这一类之外、或本机没装，返回空串（worker 退回估算页码 / fpdf2 路径）。"""
+    if kind not in LO_KINDS:
+        return ""
+    try:
+        from . import preview
+        return preview.soffice_path()
+    except Exception:  # noqa: BLE001 —— 探测失败按没装处理
+        return ""
 
 
 async def recover_zombie_jobs() -> int:

@@ -20,7 +20,8 @@ import urllib.request
 
 import os
 BASE = os.environ.get("BASE", "http://127.0.0.1:8000")     # D129：环境变量化，可指向隔离实例
-USER, PASS = "chateval", "Eval#Chat123"
+import _creds as creds  # 测试口令集中取数（口令字面量已清零，见 _creds.py）
+USER, PASS = "chateval", creds.eval_pwd()
 MODEL = "glm-5.3-flash"
 OK, FAIL = [], []
 CONVS = []

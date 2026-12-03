@@ -9,7 +9,8 @@ message on its own line）。子进程常驻复用，异常即弃（下次调用
 D148（HH-02）：子进程环境净化 + 命令校验。此前 create_subprocess_exec 不传 env / cwd，
 MCP server 继承服务进程的整份环境（JWT 签名密钥、PG 连接串、模型密钥），且可把 sh / cmd
 直接配成命令（argv 列表对 shell 就是任意命令执行）。现在：环境由 codesandbox.sandbox_env
-从零构造、工作目录换成专用目录；shell 类程序一律拒绝；可选目录白名单 HANHAI_MCP_CMD_ROOTS。
+从零构造、工作目录换成专用目录；shell 类程序一律拒绝；目录白名单 HANHAI_MCP_CMD_ROOTS
+（开发机可选；非开发模式必须配置，2026-12-03 起——未配置时 MCP 一律不启动）。
 """
 import asyncio
 import itertools
@@ -17,6 +18,7 @@ import json
 import os
 import shutil
 
+from . import config
 from .codesandbox import sandbox_env
 
 # MCP 子进程专用工作目录（后端根目录下，按需创建）：HOME / TEMP 都落在这里，不写服务账号的真实用户目录
@@ -51,8 +53,9 @@ def _under(path: str, root: str) -> bool:
 
 def command_problem(command) -> str:
     """D148：命令可直接执行时返回空串，否则返回给 400 用的中文原因（保存配置与启动前共用一把尺子）。
-    HANHAI_MCP_CMD_ROOTS：逗号分隔的目录前缀（建议绝对路径），设了则可执行文件必须落在其一之下；
-    未设 / 为空 = 不限制。"""
+    HANHAI_MCP_CMD_ROOTS：逗号分隔的目录前缀（建议绝对路径），设了则可执行文件必须落在其一之下。
+    没设 / 为空时：开发机（config.DEV_MODE）不限制；其余一律拒绝——生产模式必须配置目录白名单
+    （2026-12-03 起；此前任何模式下未设都 = 不限制）。"""
     if not isinstance(command, list) or not command:
         return "MCP 启动命令必须是非空的参数列表"
     if not isinstance(command[0], str) or not command[0].strip():
@@ -62,6 +65,8 @@ def command_problem(command) -> str:
         return (f"「{name}」是 shell，不能直接作为 MCP 启动命令（参数列表对 shell 即任意命令执行）；"
                 "请改为具体的可执行程序或脚本")
     roots = [r.strip() for r in os.environ.get("HANHAI_MCP_CMD_ROOTS", "").split(",") if r.strip()]
+    if not roots and not config.DEV_MODE:
+        return "生产模式必须配置 HANHAI_MCP_CMD_ROOTS（MCP 程序所在目录，逗号分隔），否则 MCP 不启动"
     if roots:
         exe = os.path.normcase(os.path.abspath(_exe(command)))
         if not any(_under(exe, r) for r in roots):

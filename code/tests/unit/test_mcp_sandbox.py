@@ -4,7 +4,8 @@
 - child_env：子进程环境从零构造——服务进程里的密钥标记不出现，运行必需项（Windows 的 SYSTEMROOT/PATH、
   POSIX 的 PATH/HOME）在，工作目录存在且 HOME 落在其内；
 - command_problem：普通程序放行；shell 类程序（sh / cmd.exe / powershell）与空命令、非列表拒绝并给中文原因；
-  设了 HANHAI_MCP_CMD_ROOTS 则可执行文件须落在白名单目录内，未设 / 空串不限制；
+  设了 HANHAI_MCP_CMD_ROOTS 则可执行文件须落在白名单目录内；未设 / 空串时开发模式不限制、非开发模式拒绝
+  （非开发模式必须配置的用例在 test_restricted_policy.py）；
 - 真起一个子进程验证 _start 的接线：子进程实际看到的环境里没有任何 HANHAI_* 变量、工作目录是专用目录；
   被拒命令在启动前即抛 MCPStdioError（不产生进程）。"""
 import json

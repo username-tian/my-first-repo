@@ -1,0 +1,9 @@
+# 换行与执行位约定（2026-12-03）：这些文件在 Linux / macOS 上必须保持 LF，否则
+#   - 钩子与部署脚本的 shebang（#!/bin/sh\r）会被内核当成不存在的解释器，git 报「cannot spawn .githooks/pre-commit」；
+#   - GitHub Actions 的 workflow 解析报错。
+# 开发机是 Windows + core.autocrlf=true，检出时会被整体转成 CRLF，所以在这里按路径钉死为 LF。
+.githooks/*       text eol=lf
+*.sh              text eol=lf
+*.yml             text eol=lf
+*.yaml            text eol=lf
+code/deploy/seccomp/*.json  text eol=lf

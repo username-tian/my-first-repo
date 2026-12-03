@@ -5,6 +5,7 @@ import json
 import sys
 import time
 import urllib.request
+import _creds as creds  # 测试口令集中取数（见 _creds.py）
 
 B = os.environ.get("BASE", "http://127.0.0.1:8000")     # D129：环境变量化，可指向隔离实例
 
@@ -40,7 +41,7 @@ def timed(tok, model, think=False, q="1+1等于多少？直接给答案", agent=
 
 def main():
     import urllib.error
-    body = json.dumps({"username": "chateval", "password": "Eval#Chat123"}).encode()
+    body = json.dumps({"username": "chateval", "password": creds.eval_pwd()}).encode()
     print("body repr:", repr(body))
     req = urllib.request.Request(B + "/api/auth/login", body, method="POST")
     req.add_header("Content-Type", "application/json")

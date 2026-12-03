@@ -17,6 +17,9 @@ import urllib.request
 import zipfile
 
 BASE = os.environ.get("BASE", "http://127.0.0.1:8000")     # D129：环境变量化，可指向隔离实例
+import _creds as creds  # 测试口令集中取数（口令字面量已清零，见 _creds.py）
+import _cleanup as _cu  # 测试造数登记与清理（本轮「自动清理」）
+_CU_T0, _CU_T0H, _CU_T0F = _cu.stamp(), _cu.stamp_hm(), _cu.stamp_full()
 # 制作管线等待上限（秒）：大纲 + 5–9 章逐章生成。2026-11-26 自 900 放宽——开发机引擎是 CPU 推理，
 # 忙时实测 8.5 字/秒，每章 1500–3000 字要 3–6 分钟，900 秒内跑不完（同一代码在 25 字/秒时 729 秒整套跑完）。
 # 放宽的只是等待时间：仍须任务完成、大纲 ≥4 章、成稿下载成功、正文 ≥3000 字
@@ -24,7 +27,7 @@ BASE = os.environ.get("BASE", "http://127.0.0.1:8000")     # D129：环境变量
 DRAFT_WAIT = 2700
 # 账号可换（隔离实例上另有套件在用 chateval 时，换一个业务号并行跑——D57：同账号登录会互顶）
 USER = os.environ.get("USER_EVAL", "chateval")
-PWD = os.environ.get("PWD_EVAL", "Eval#Chat123")
+PWD = creds.eval_pwd()
 OK, FAIL = [], []
 TOKEN = ""
 
@@ -306,6 +309,14 @@ def main():
     check("L2 导出幂等（复用同一 DocJob）",
           st == 200 and r2.get("job_id") == (t_refetch.get("result") or {}).get("artifact_job_id"),
           (r2, (t_refetch.get("result") or {}).get("artifact_job_id")))
+
+    # ---- 清理本轮造的数据（登记→删除；单独跑同样生效，失败不影响判定） ----
+    try:
+        _cu.register("convs", owner="chateval", since=_CU_T0)
+        _cu.register("bid_tasks", owner="chateval", since=_CU_T0)
+        _cu.run(db_path=os.environ.get("HANHAI_DB_PATH", ""))
+    except Exception as _e:
+        print("清理异常（不影响判定）：", str(_e)[:120])
 
     print(f"\n==== D71: {len(OK)} PASS / {len(FAIL)} FAIL ====")
     if FAIL:

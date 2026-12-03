@@ -53,10 +53,24 @@ COPY app/ /opt/hanhai/app/
 RUN mkdir -p /opt/hanhai/data /opt/hanhai/app/uploads \
  && chown -R hanhai:hanhai /opt/hanhai
 
+# D160（生产口径）：入口先跑版本化数据库迁移（失败即退出不带病起服务），成功后 exec 起 uvicorn；
+# 升级 = 换镜像 → 入口自动迁移 → 同一 ./data 卷。与 Dockerfile.app 同一套入口脚本
+# （此 RUN 在 USER 之前以 root 执行，只是装脚本；运行时仍是非 root 的 hanhai）
+RUN printf '%s\n' \
+      '#!/bin/sh' \
+      '# 瀚海入口（D160 生产口径）：先版本化迁移，失败即退出不带病起服务；成功后 exec 主进程' \
+      'set -e' \
+      'echo "[hanhai-entrypoint] 数据库迁移…"' \
+      'python -m hanhai_server.migrate upgrade' \
+      'exec "$@"' \
+      > /usr/local/bin/hanhai-entrypoint \
+    && chmod 755 /usr/local/bin/hanhai-entrypoint
+
 # 非 root 运行（与 install.sh 的 systemd 部署一致）
 USER hanhai
 ENV HANHAI_DB_PATH=/opt/hanhai/data/hanhai.db \
     PYTHONUNBUFFERED=1
+ENTRYPOINT ["/usr/local/bin/hanhai-entrypoint"]
 EXPOSE 8000
 
 # slim 镜像没有 curl，用 Python 做健康探测

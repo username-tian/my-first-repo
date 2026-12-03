@@ -32,14 +32,17 @@ MODE = os.environ.get("MODE", "")
 ALLOW_LIVE = MODE == "baseline" and os.environ.get("ALLOW_LIVE") == "1"
 ALLOWED_PORTS = {8765, 8766} | ({8000} if ALLOW_LIVE else set())
 BASE = os.environ.get("BASE", "http://127.0.0.1:8765")
+import _creds as creds  # 测试口令集中取数（口令字面量已清零，见 _creds.py）
+import _cleanup as _cu  # 测试造数登记与清理（本轮「自动清理」）
+_CU_T0, _CU_T0H, _CU_T0F = _cu.stamp(), _cu.stamp_hm(), _cu.stamp_full()
 _U = urlsplit(BASE)
 if _U.scheme != "http" or _U.hostname != "127.0.0.1" or (_U.port not in ALLOWED_PORTS):
     raise SystemExit("REFUSE: 只对隔离实例跑（会改配置、用演示管理员号）。线上只允许 MODE=baseline ALLOW_LIVE=1 采对照样本")
 PORT = int(_U.port)                      # 校验过：只可能是 8000（仅对照）/ 8765 / 8766
 RERANK_PORT = int(os.environ.get("RERANK_PORT", "8084"))   # 本机重排引擎（只有 rerank 段直连它）
 USER = os.environ.get("USER_EVAL", "chateval")
-PWD = os.environ.get("PWD_EVAL", "Eval#Chat123")
-SYS_USER, SYS_PWD = os.environ.get("SYS_USER", "sunlei"), os.environ.get("PWD_SYS", "hanhai123")
+PWD = creds.eval_pwd()
+SYS_USER, SYS_PWD = os.environ.get("SYS_USER", "sunlei"), creds.sys_pwd()
 MODEL = os.environ.get("MODEL", "glm-5.3-flash")
 N = int(os.environ.get("N", "3"))
 ONLY = [x for x in os.environ.get("ONLY", "").split(",") if x]
@@ -374,6 +377,13 @@ def main():
     for t in (tok, stok):
         if t:
             call("POST", "/api/auth/logout", {}, token=t)
+    # ---- 清理本轮造的数据（登记→删除；单独跑同样生效，失败不影响判定） ----
+    try:
+        _cu.register("convs", owner=USER, since=_CU_T0)
+        _cu.run(db_path=os.environ.get("HANHAI_DB_PATH", ""))
+    except Exception as _e:
+        print("清理异常（不影响判定）：", str(_e)[:120])
+
     if MODE == "baseline":
         print(f"== baseline done: samples only, no config changed. {PASS[0]} ok / {PASS[1]} fail")
         return

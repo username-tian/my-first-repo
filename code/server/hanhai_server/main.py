@@ -2,7 +2,7 @@
 
 装配职责：路由注册 → CORS（默认同源，白名单走 HANHAI_CORS_ORIGINS）→ 静态 SPA 托管（static/）
 → 安全响应头（D148）。
-lifespan 启停：恢复副本替换 → 建表 + 轻量 ALTER 补列（重复启动忽略已存在）→ 种子 →
+lifespan 启停：恢复副本替换 → 版本化迁移（migrations/，D160：建表 + 补列 + 补索引，失败即停）→ 种子 →
 僵尸任务恢复 → LLM/角色配置回读（Settings 表）→ 进程内 30s 调度循环。
 版本号单一常量 APP_VERSION（本文件的 FastAPI() 与 /healthz 共用；与 admin.py /status、
 portal/package.json 对表，单一来源 CHANGELOG.md）。
@@ -18,7 +18,7 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from .auth import login as do_login
 from .auth import current_user, revoke_token, user_info
 from .config import DEV_MODE
-from .db import Base, async_session, engine
+from .db import async_session, engine
 from .routers import (account, admin, agent_tasks, agents, audit, bid, chat, codelab, gen, kb,
                       memory, nav, research,
                       sched, screen, social)
@@ -44,102 +44,18 @@ async def lifespan(app: FastAPI):
         _sh.copy(_pending, DB_PATH)
         _os.remove(_pending)
         print("[hanhai] 已应用暂存的数据库恢复副本")
-    async with engine.begin() as conn:
-        await conn.run_sync(Base.metadata.create_all)
-        # 轻量迁移：老库补新列（重复启动时列已存在，忽略报错）
-        from sqlalchemy import text
-        for ddl in (
-            "ALTER TABLE documents ADD COLUMN kind VARCHAR(16) DEFAULT 'doc'",
-            "ALTER TABLE documents ADD COLUMN meta JSON DEFAULT '{}'",
-            # 条目停用位（DAP 运维：停用后不进检索但保留审计链）
-            "ALTER TABLE documents ADD COLUMN enabled BOOLEAN DEFAULT 1",
-            # 模型绑定（DAP：库选向量化模型 / 助手绑定对话模型）
-            "ALTER TABLE kb_spaces ADD COLUMN embed_model VARCHAR(64) DEFAULT ''",
-            "ALTER TABLE agents ADD COLUMN model VARCHAR(64) DEFAULT ''",
-            # 安全加固代（改密吊销旧会话）落地的列：老库补齐，缺失会导致 auth 全局报错
-            "ALTER TABLE users ADD COLUMN pwd_changed_at INTEGER DEFAULT 0",
-            # 社交与库生命周期（好友/共享/双审发布）
-            "ALTER TABLE kb_spaces ADD COLUMN owner VARCHAR(64) DEFAULT ''",
-            "ALTER TABLE kb_spaces ADD COLUMN org_id INTEGER DEFAULT 0",
-            "ALTER TABLE kb_spaces ADD COLUMN pub_status VARCHAR(16) DEFAULT 'published'",
-            "ALTER TABLE approvals ADD COLUMN stage INTEGER DEFAULT 1",
-            "ALTER TABLE approvals ADD COLUMN assignee VARCHAR(64) DEFAULT ''",
-            # 对话转文档产物标记
-            "ALTER TABLE messages ADD COLUMN meta JSON DEFAULT '{}'",
-            # 会话与账号策略（D47b）：不活跃禁用依据
-            "ALTER TABLE users ADD COLUMN last_active INTEGER DEFAULT 0",
-            # D118 通知已读位（账号级未读数/逐条已读）
-            "ALTER TABLE notifications ADD COLUMN is_read INTEGER DEFAULT 0",
-            # D127 手动上下文压缩：早期轮次摘要 + 截止消息 id
-            "ALTER TABLE conversations ADD COLUMN ctx_summary TEXT DEFAULT ''",
-            "ALTER TABLE conversations ADD COLUMN ctx_upto INTEGER DEFAULT 0",
-            # D140 对话协议：轮次状态 + 消息序号 / 内容块 / 结束状态 / 所属提问
-            "ALTER TABLE conversations ADD COLUMN phase VARCHAR(16) DEFAULT 'idle'",
-            "ALTER TABLE messages ADD COLUMN seq INTEGER DEFAULT 0",
-            "ALTER TABLE messages ADD COLUMN blocks JSON",
-            "ALTER TABLE messages ADD COLUMN status VARCHAR(16) DEFAULT 'done'",
-            "ALTER TABLE messages ADD COLUMN parent_id INTEGER",
-            # D152 批量入库任务区分「按库重建切片索引」
-            "ALTER TABLE kb_ingest_jobs ADD COLUMN kind VARCHAR(16) DEFAULT 'ingest'",
-            # D156 自建专家 / 技能绑定知识库（id 列表 + 用途：basis 依据 / ref 参考）
-            "ALTER TABLE agents ADD COLUMN kb_ids JSON",
-            "ALTER TABLE agents ADD COLUMN kb_mode VARCHAR(16) DEFAULT 'ref'",
-            # D157 结构化切片的上下文行（「文档 › 章节 › 页码」；可空，存量切片没有）
-            "ALTER TABLE chunks ADD COLUMN ctx TEXT",
-            # D158 智能任务 / 定时任务：多选知识库（id 清单）+ 指定模型
-            "ALTER TABLE agent_tasks ADD COLUMN kb_ids JSON",
-            "ALTER TABLE agent_tasks ADD COLUMN model VARCHAR(64) DEFAULT ''",
-            "ALTER TABLE sched_tasks ADD COLUMN kb_ids JSON",
-            "ALTER TABLE sched_tasks ADD COLUMN model VARCHAR(64) DEFAULT ''",
-        ):
-            # D81 修正：每条 DDL 独立事务——PG 下同事务首个报错（列已存在）会中止
-            # 整个事务并把 create_all 的新表一并回滚（gen_jobs 消失事故的根因）
-            try:
-                async with engine.begin() as c2:
-                    await c2.execute(text(ddl))
-            except Exception as e:
-                # D104：只静默「列已存在」（PG: already exists / SQLite: duplicate
-                # column）；其余（连接/权限/语法）真错误显式告警——原 except:pass
-                # 连真故障一起吞，迁移失败无从发现
-                # 2026-11-23 补：PG 中文区域（lc_messages=Chinese_China.936）报「关系 "列" 的
-                # 属性 "表" 已经存在」——原只认英文，16 条 DDL 每次启动全部误告警，真故障淹没其中
-                _m = str(e).lower()
-                if not any(k in _m for k in ("already exists", "duplicate column", "已经存在")):
-                    print(f"[hanhai] 迁移 DDL 告警（非列已存在，请排查）: "
-                          f"{ddl[:60]}… → {e}")
+    # D160：建表与补列统一走版本化迁移（migrations/）：001 基线 create_all + 002… 逐条事务、失败即停，
+    # 库里的 schema_migrations 记版本与迁移文件校验和；早于种子与调度。已应用的迁移文件被改时只告警。
+    # 老库（没有 schema_migrations）第一次执行只登记：已有的表 / 列 / 索引不动，缺的补上
+    from . import migrations
+    _mig = await migrations.upgrade()
+    _mig_msg = _mig.summary()
+    if _mig_msg:
+        print(f"[hanhai] {_mig_msg}")
     print(f"[hanhai] 数据库：{'PostgreSQL' if IS_PG else 'SQLite（开发模式）'}")
-    if IS_PG:
-        # 生产库就绪度（幂等 DDL，每次启动补齐；单条失败只告警不阻断启动，与上面补列同口径）：
-        # ① 向量列与 HNSW 索引——此前只由 pg_vectorize.py 负责建列/建索引，新库没人跑它时
-        #    pgvector 那条 SQL 向量腿永不启用（检索一直走内存余弦）；
-        # ② 热路径索引——create_all 只建表不补索引：切片/条目/消息/通知等全是裸外键，
-        #    PG 下按归属过滤每次都是全表扫描
-        for ddl in (
-            "CREATE EXTENSION IF NOT EXISTS vector",
-            "ALTER TABLE chunks ADD COLUMN IF NOT EXISTS vec vector(1024)",
-            "CREATE INDEX IF NOT EXISTS idx_chunks_vec_hnsw ON chunks USING hnsw (vec vector_cosine_ops)",
-            "CREATE INDEX IF NOT EXISTS ix_chunks_doc_id ON chunks (doc_id)",
-            # D152 词法倒排（复合主键已覆盖按词项查找；这一条供「按切片找词项 / 删级联 / 查缺」用）
-            "CREATE INDEX IF NOT EXISTS ix_chunk_terms_chunk_id ON chunk_terms (chunk_id)",
-            "CREATE INDEX IF NOT EXISTS ix_documents_kb_id ON documents (kb_id)",
-            "CREATE INDEX IF NOT EXISTS ix_messages_conv_id ON messages (conv_id)",
-            "CREATE INDEX IF NOT EXISTS ix_conversations_username ON conversations (username)",
-            "CREATE INDEX IF NOT EXISTS ix_notifications_username ON notifications (username)",
-            "CREATE INDEX IF NOT EXISTS ix_usage_logs_day ON usage_logs (day)",
-            "CREATE INDEX IF NOT EXISTS ix_sched_runs_task_id ON sched_runs (task_id)",
-            "CREATE INDEX IF NOT EXISTS ix_login_sessions_username ON login_sessions (username)",
-            "CREATE INDEX IF NOT EXISTS ix_audit_logs_ts ON audit_logs (ts)",
-            # 审计时间按「YYYY-MM-DD%」做前缀匹配（大屏今日动作）：非 C 区域设置下
-            # 普通索引不吃 LIKE 前缀，需要 text_pattern_ops 变体
-            "CREATE INDEX IF NOT EXISTS ix_audit_logs_ts_pattern ON audit_logs (ts text_pattern_ops)",
-            "CREATE INDEX IF NOT EXISTS ix_team_members_username ON team_members (username)",
-            "CREATE INDEX IF NOT EXISTS ix_kb_grants_team_id ON kb_grants (team_id)",
-        ):
-            try:
-                async with engine.begin() as c3:
-                    await c3.execute(text(ddl))
-            except Exception as e:
-                print(f"[hanhai] 生产库 DDL 未就绪（请排查）: {ddl[:72]}… → {str(e)[:160]}")
+    # pgvector 能力就绪度（扩展 / vec 列 / HNSW 索引）不是迁移：每次启动补齐、失败只告警——没就绪时检索
+    # 自动回落内存余弦，可选能力不能挡启动（原因见 migrations/pgvector.py）
+    await migrations.pgvector_ready()
     async with async_session() as s:
         from .seed import seed
         await seed(s)
@@ -212,19 +128,35 @@ async def lifespan(app: FastAPI):
     await engine.dispose()
 
 
-APP_VERSION = "0.9.78"   # 版本号单一来源：FastAPI() 与 /healthz 共用（升版时与 admin.py /status、portal/package.json 一并改）
+APP_VERSION = "0.9.79"   # 版本号单一来源：FastAPI() 与 /healthz 共用（升版时与 admin.py /status、portal/package.json 一并改）
 
 
-def docs_urls(dev: bool) -> dict:
-    """D148（HH-04）：接口文档三件套（/docs /redoc /openapi.json）只在开发模式挂载。
-    裸机拓扑 uvicorn 直接 --host 0.0.0.0，此前 144 个端点的结构对全网匿名可见；交付形态一律关闭。
+def docs_urls(dev_docs: bool) -> dict:
+    """接口文档三件套（/docs /redoc /openapi.json）是否挂载（D148 引入，D160 改门控来源）。
+    D160（生产镜像口径）：门控从 DEV_MODE（HANHAI_ALLOW_DEV）解耦为独立的 HANHAI_DEV_DOCS=1——
+    演示/练手拓扑保留 ALLOW_DEV 放启动闸（SQLite 回落 / 演示种子），但接口文档默认仍关：
+    裸机拓扑 uvicorn 直接 --host 0.0.0.0，144 个端点的结构不对任何环境匿名可见；
+    开发机要看文档由 run_server.py 显式设 HANHAI_DEV_DOCS=1。
     纯函数，便于单测；返回值直接展开为 FastAPI(...) 的关键字参数。"""
-    if dev:
+    if dev_docs:
         return {"docs_url": "/docs", "redoc_url": "/redoc", "openapi_url": "/openapi.json"}
     return {"docs_url": None, "redoc_url": None, "openapi_url": None}
 
 
-app = FastAPI(title="瀚海明微 API", version=APP_VERSION, lifespan=lifespan, **docs_urls(DEV_MODE))
+# D160：文档只认显式 HANHAI_DEV_DOCS=1（生产镜像 / compose 一律不设；交付端严禁在环境里带上）
+_DOCS_ON = os.environ.get("HANHAI_DEV_DOCS") == "1"
+app = FastAPI(title="瀚海明微 API", version=APP_VERSION, lifespan=lifespan, **docs_urls(_DOCS_ON))
+# 文档关闭时把三个路径显式 404（而不是落到 SPA 回退返回 index.html 200）：
+# health.sh 据此断言生产口径；探测方也不会把门户页误当接口文档。
+# 路径与 docs_urls(True) 挂载的三件套一一对应；路由先于末尾的 SPA mount 注册，不会被回落吞掉。
+if not _DOCS_ON:
+    from starlette.responses import JSONResponse
+
+    def _docs_closed() -> JSONResponse:
+        return JSONResponse({"detail": "Not Found"}, status_code=404)
+
+    for _p in ("/docs", "/redoc", "/openapi.json"):
+        app.get(_p, include_in_schema=False)(_docs_closed)
 # CORS 收紧：默认同源（生产单进程托管前端）；开发环境 Vite 5173 代理白名单
 _allowed = os.environ.get("HANHAI_CORS_ORIGINS", "http://localhost:5173,http://127.0.0.1:5173")
 app.add_middleware(CORSMiddleware, allow_origins=[o.strip() for o in _allowed.split(",") if o.strip()],
@@ -255,8 +187,10 @@ app.include_router(research.router)      # D123 科研工作台（受控开关�
 @app.get("/healthz")
 async def healthz():
     # D148（HH-04）：带版本号——部署脚本与镜像健康检查原靠 /openapi.json 探活取版本，
-    # 文档端点在交付形态关闭后改走这里（/healthz 本就匿名开放，只多一个版本号，不含结构信息）
-    return {"status": "ok", "version": APP_VERSION}
+    # 文档端点在交付形态关闭后改走这里（/healthz 本就匿名开放，只多一个版本号，不含结构信息）。
+    # D160：多回 dev_mode（= config.DEV_MODE，即 HANHAI_ALLOW_DEV）——health.sh 据此断言
+    # 生产环境没带开发开关（true 即 FAIL）；只回布尔值，不含结构信息
+    return {"status": "ok", "version": APP_VERSION, "dev_mode": DEV_MODE}
 
 
 @app.post("/api/auth/login")

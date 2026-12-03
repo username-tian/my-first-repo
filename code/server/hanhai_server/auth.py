@@ -11,7 +11,7 @@ import hashlib
 import time
 
 import jwt
-from fastapi import Depends, HTTPException
+from fastapi import Depends, HTTPException, Request
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from sqlalchemy import select
 
@@ -20,6 +20,15 @@ from .config import JWT_SECRET, JWT_TTL_MIN
 from .db import LoginSession, User, async_session
 
 bearer = HTTPBearer(auto_error=False)
+
+# 管理员重置口令后的账号状态（users.status 是 varchar(16) 的自由字符串——不加列、不改表）。reset：口令正确
+# 可以登录，但签发的是受限令牌，只放行改口令 / 登出 / 本人信息三个接口，其余一律 403 + 稳定代码
+# PWD_MUST_CHANGE，直到本人在改口令接口换成自己的口令（security.change_pwd 把状态改回 active）。
+# disabled_reset：待改密的账号被停用——保密员重新启用后仍是 reset，停用一轮不丢「必须改口令」。
+RESET_STATUS = "reset"
+DISABLED_RESET_STATUS = "disabled_reset"
+PWD_MUST_CHANGE = "PWD_MUST_CHANGE"
+_PWD_CHANGE_ALLOW = frozenset({"/api/me/password", "/api/auth/logout", "/api/me"})
 
 # 防时序枚举用的假哈希（只算一次缓存）：不存在用户也只跑一次 PBKDF2 verify，
 # 与真实路径同代价；若每次现算 hash_pwd 再 verify 是双倍耗时，反而能按时长区分用户是否存在
@@ -63,7 +72,7 @@ def _thash(token: str) -> str:
 async def login(username: str, password: str, ip: str = "", ua: str = "") -> dict:
     from .security import (check_lock, clear_fail, hash_pwd, needs_rehash, record_fail,
                            verify_pwd)
-    await check_lock(username)
+    await check_lock(username, ip)
     # D83 登录并发优化（11-14 P0-1 修法③）：凭据校验走短会话——PBKDF2（150-600ms）
     # 期间不再占池连接，200 并发登录在池 96 内波浪通过；写路径单事务收口（此前
     # 每登录 3 次 commit，是 PG fsync 串行的放大器）。
@@ -90,11 +99,13 @@ async def login(username: str, password: str, ip: str = "", ua: str = "") -> dic
         u = await s.get(User, uid)
         if not u:
             raise HTTPException(401, "用户名或密码错误")
-        if u.status != "active":
+        # 管理员重置口令后的账号：口令正确可以登录，但只拿到受限令牌（见 current_user）
+        must_change = u.status == RESET_STATUS
+        if u.status != "active" and not must_change:
             raise HTTPException(403, "账号已停用（如因长期未使用被自动停用，请联系保密管理员恢复）")
         if new_hash:
             u.pwd = new_hash
-        await clear_fail(username)
+        await clear_fail(username, ip)
         now = int(time.time())
         now_ms = int(time.time() * 1000)
         # D47b 不活跃自动停用：验密通过后才判（不向未验密者泄露账号状态）
@@ -102,7 +113,7 @@ async def login(username: str, password: str, ip: str = "", ua: str = "") -> dic
         pol = await session_policy()
         idle = int(pol.get("inactive_days", 0) or 0)
         if idle and u.last_active and now_ms - u.last_active > idle * 86400_000:
-            u.status = "disabled"
+            u.status = DISABLED_RESET_STATUS if must_change else "disabled"
             u.last_active = 0
             from .audit import write
             await write(s, "system", "auto_disable", username,
@@ -115,6 +126,9 @@ async def login(username: str, password: str, ip: str = "", ua: str = "") -> dic
         # iat 真毫秒，与 pwd_changed_at 同粒度（整秒*1000 会小于同秒内的真毫秒被误杀）
         payload = {"sub": u.username, "role": u.role, "iat": now_ms,
                    "exp": now + JWT_TTL_MIN * 60}
+        if must_change:
+            # 令牌自带受限标记：账号状态被别的路径改回 active 也不放宽，这只令牌到改口令或过期为止
+            payload["pwd_reset"] = True
         token = jwt.encode(payload, JWT_SECRET, algorithm="HS256")
         # D47b 会话登记：并发上限超出挤最旧（顶号），被挤会话下次请求即 401
         s.add(LoginSession(username=u.username, token_hash=_thash(token),
@@ -171,11 +185,12 @@ def user_info(u: User) -> dict:
     from .config import effective_menus, role_label
     return {"username": u.username, "display_name": u.display_name,
             "dept": u.dept, "role": u.role, "role_label": role_label(u.role),
-            "menus": effective_menus(u.role)}
+            "menus": effective_menus(u.role),
+            "pwd_must_change": u.status == RESET_STATUS}   # 前端据此直接弹「请设置新口令」
 
 
-async def current_user(
-        cred: HTTPAuthorizationCredentials = Depends(bearer)) -> User:
+async def current_user(request: Request,
+                       cred: HTTPAuthorizationCredentials = Depends(bearer)) -> User:
     if not cred:
         raise HTTPException(401, "未登录")
     try:
@@ -196,7 +211,7 @@ async def current_user(
         ).scalar_one_or_none()
         if not u:
             raise HTTPException(401, "账号不存在")
-        if u.status != "active":
+        if u.status != "active" and u.status != RESET_STATUS:
             raise HTTPException(403, "账号已停用，会话即时失效")
         # 改密吊销：token 签发时间早于改密时间 → 拒绝（覆盖密级下调等敏感变更后旧 token）
         iat = int(payload.get("iat") or 0)
@@ -214,10 +229,16 @@ async def current_user(
             raise HTTPException(401, "会话已失效，请重新登录")
         if sess.revoked:
             raise HTTPException(401, "登录已在别处被顶替（并发会话上限），请重新登录")
+        # 受限令牌（管理员重置口令后）：账号仍在 reset，或令牌签发时带着 pwd_reset 标记——
+        # 只放行改口令 / 登出 / 本人信息，其余接口一律 403，detail 带稳定代码 PWD_MUST_CHANGE
+        if ((u.status == RESET_STATUS or payload.get("pwd_reset"))
+                and request.url.path not in _PWD_CHANGE_ALLOW):
+            raise HTTPException(403, {"code": PWD_MUST_CHANGE,
+                                      "msg": "管理员已重置了您的口令，请先设置新口令"})
         # D47b 不活跃停用（带 token 的静默挂机也覆盖）：活跃节流刷新（≥1h 才写库）
         idle = int((await session_policy()).get("inactive_days", 0) or 0)
         if idle and u.last_active and now_ms - u.last_active > idle * 86400_000:
-            u.status = "disabled"
+            u.status = DISABLED_RESET_STATUS if u.status == RESET_STATUS else "disabled"
             u.last_active = 0
             await s.commit()
             from .audit import write

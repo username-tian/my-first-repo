@@ -9,6 +9,9 @@ import urllib.error
 import urllib.request
 
 BASE = os.environ.get("BASE", "http://127.0.0.1:8000")     # D129：环境变量化，可指向隔离实例
+import _creds as creds  # 测试口令集中取数（口令字面量已清零，见 _creds.py）
+import _cleanup as _cu  # 测试造数登记与清理（本轮「自动清理」）
+_CU_T0, _CU_T0H, _CU_T0F = _cu.stamp(), _cu.stamp_hm(), _cu.stamp_full()
 OK, FAIL = [], []
 
 
@@ -50,7 +53,7 @@ def chat(tok, q, kb_ids, timeout=180):
 
 def main():
     st, r = call("POST", "/api/auth/login",
-                 {"username": "zhang", "password": os.environ.get("PWD_ZHANG", "hanhai123")})
+                 {"username": "zhang", "password": creds.seed_pwd("zhang")})
     tok = json.loads(r)["token"]
 
     # F1 未选库自由起草（用户原题）：应直接产出，不拒答
@@ -82,6 +85,13 @@ def main():
               _declines3 and _no_fab3, ans3[:100].replace("\n", " "))
     else:
         check("F3 跳过（无可见库）", True)
+
+    # ---- 清理本轮造的数据（登记→删除；单独跑同样生效，失败不影响判定） ----
+    try:
+        _cu.register("convs", owner="zhang", since=_CU_T0)
+        _cu.run(db_path=os.environ.get("HANHAI_DB_PATH", ""))
+    except Exception as _e:
+        print("清理异常（不影响判定）：", str(_e)[:120])
 
     print(f"\n==== D48: {len(OK)} 通过, {len(FAIL)} 失败 ====")
     raise SystemExit(1 if FAIL else 0)

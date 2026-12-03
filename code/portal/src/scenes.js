@@ -5,7 +5,7 @@
  *  needKb＝要有知识库才有依据，选中时自动带上「全部知识库」；hidden＝不作为入口露出（data 场景
  *  依赖演示台账数据，正式环境未必存在）。 */
 import { EditPen, Collection, List, Tickets, Histogram, DataBoard, Document, Files, Notebook, Calendar, Promotion,
-  MagicStick, Reading, Monitor, Microphone, DataLine, DocumentChecked, TrendCharts, Stamp, Compass, Coin } from '@element-plus/icons-vue'
+  MagicStick, Reading, Monitor, Microphone, DataLine, Stamp } from '@element-plus/icons-vue'
 
 export const SCENES = {
   qa: { label: '通用问答', desc: '日常问题的问答与写作', example: '用一段话介绍你能帮我做什么' },

@@ -57,10 +57,23 @@ RUN groupadd -g 10001 hanhai \
  && mkdir -p /app/uploads \
  && chown -R 10001:10001 /app
 # 涉密基线：不设 HANHAI_ALLOW_EXTERNAL（外联放行仅开发机）；JWT 密钥走环境变量
+# D160（生产口径）：入口先跑版本化数据库迁移（python -m hanhai_server.migrate upgrade，与 lifespan 内
+# 自动升级同一套实现、幂等）——失败即退出，绝不带病起服务；成功后 exec 以同一进程起 uvicorn。
+# 升级口径：拉新镜像 → 入口自动迁移 → 同一数据卷，无需手工跑脚本
+RUN printf '%s\n' \
+      '#!/bin/sh' \
+      '# 瀚海入口（D160 生产口径）：先版本化迁移，失败即退出不带病起服务；成功后 exec 主进程' \
+      'set -e' \
+      'echo "[hanhai-entrypoint] 数据库迁移…"' \
+      'python -m hanhai_server.migrate upgrade' \
+      'exec "$@"' \
+      > /usr/local/bin/hanhai-entrypoint \
+    && chmod 755 /usr/local/bin/hanhai-entrypoint
 EXPOSE 8000
-# D148（HH-04）：/openapi.json 只在开发模式挂载——交付形态下该路径落到 SPA 回退，返回的是 index.html（200），
-# 再拿它当探活等于什么都没探。改探 /healthz（匿名可用，带版本号）
+# D148（HH-04）/ D160：/openapi.json 未显式 HANHAI_DEV_DOCS=1 时关闭（关闭时该路径显式 404，
+# 不再落 SPA 回退返回 index.html 200）。探活走 /healthz（匿名可用，带版本号）
 HEALTHCHECK --interval=30s --timeout=5s --retries=3 \
   CMD curl -sf http://127.0.0.1:8000/healthz >/dev/null || exit 1
 USER 10001
+ENTRYPOINT ["/usr/local/bin/hanhai-entrypoint"]
 CMD ["python", "-m", "uvicorn", "hanhai_server.main:app", "--host", "0.0.0.0", "--port", "8000"]

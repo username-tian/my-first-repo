@@ -155,7 +155,7 @@ import { Fold, Odometer, ChatLineRound, User, Stamp, Collection, Brush, Timer, M
          Plus, Grid, Menu, ArrowRight, Search, EditPen, HelpFilled, SwitchButton } from '@element-plus/icons-vue'
 import store from '../store'
 import LogoMark from '../components/LogoMark.vue'
-import { api, notifList, notifRead } from '../api'
+import { api, changePwd as changePwdApi, notifList, notifRead } from '../api'
 import { pending } from '../pending'
 import { PAGES } from '../router'
 import { useTheme } from '../theme'
@@ -201,8 +201,7 @@ async function changePwd() {
   if (!/^(?=.*\d).{8,}$/.test(pwd.value.new)) return ElMessage.warning('新密码至少 8 位，且要含数字')
   pwdBusy.value = true
   try {
-    await api('/api/me/password', { method: 'POST',
-      body: { old_password: pwd.value.old, new_password: pwd.value.new } })
+    await changePwdApi({ old_password: pwd.value.old, new_password: pwd.value.new })
     pwdDlg.value = false; pwd.value = { old: '', new: '' }
     // 改密后旧会话即失效（auth.py 按 pwd_changed_at 吊销）——与其让下一次请求莫名跳登录，不如明确告知并回登录页
     ElMessage.success('密码已修改，请用新密码重新登录')
@@ -321,6 +320,8 @@ async function toggleSearch() {
 
 onMounted(async () => {
   // 每次进壳都刷新一次用户信息：后端菜单变更（如新增页面）即时同步，避免旧会话菜单缺项
+  // （store.loadMe 发现账号处于「管理员已重置口令」状态时会打开强制改密对话框——带着受限令牌
+  //   刷新页面 / 直接输网址进来的情形）
   try { await store.loadMe() } catch (e) { /* 静默：离线时沿用缓存 */ }
   // 登录顶替提示（D57/D59）：登录页弹 toast 会被跳转打断——落到这里再显示
   const kicked = sessionStorage.getItem('hh_login_kicked')

@@ -19,7 +19,10 @@ from sqlalchemy import select
 from hanhai_server import db
 from hanhai_server.routers import chat
 from conftest import run_async
-from test_chat_turn import env, ask, last_user  # noqa: F401  （env 是夹具，按名导入即可在本模块使用）
+from test_chat_turn import ask, last_user
+from test_chat_turn import env as _chat_env
+
+env = _chat_env                    # 夹具：进程内全链路（鉴权 → 对话流 → 落库），只把模型换成脚本（与 test_style_route 同款再导出）
 
 PROMPT = "你是制度问答专家，只依据知识库引用回答问题并标注出处，库里没有就明说。" * 2
 

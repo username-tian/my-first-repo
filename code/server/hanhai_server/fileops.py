@@ -266,7 +266,11 @@ async def _run_worker(op: str, params: dict, inputs: dict[str, str], owner: str,
         for fname, src in inputs.items():
             await asyncio.to_thread(shutil.copy2, os.path.abspath(src), os.path.join(wd, fname))
         req = {**params, "op": op}
-        r = await sbox.run_reserved(job, _worker_command(), wd, env=_worker_env(wd), stdin=json.dumps(req).encode())
+        # 完整隔离（Linux + bubblewrap）下 worker 才看得见自己。只挂 worker 脚本这一个文件，不挂它所在的包目录：
+        # 这个 worker 会用 runpy 执行模型写的脚本，整包目录挂进去，模型写的脚本就读得到平台源码（见 codesandbox.worker_ro）
+        r = await sbox.run_reserved(job, _worker_command(), wd, env=_worker_env(wd), stdin=json.dumps(req).encode(),
+                                    extra_ro=codesandbox.worker_ro(_worker_command()[2],
+                                                                   __import__("site").getusersitepackages()))
         if r["killed"]:
             raise FileOpsError("处理超时：文件可能过大，或脚本里有死循环")
         lines = [ln for ln in r["stdout"].splitlines() if ln.strip()]

@@ -12,6 +12,7 @@ import urllib.error
 import urllib.request
 
 BASE = os.environ.get("BASE", "http://127.0.0.1:8000")     # D129：环境变量化，可指向隔离实例
+import _creds as creds  # 测试口令集中取数（口令字面量已清零，见 _creds.py）
 DB = r"E:\hanhai\code\server\hanhai.db"
 OK, FAIL = [], []
 
@@ -43,7 +44,8 @@ def check(name, cond, extra=""):
     print(("PASS " if cond else "FAIL ") + name + ("" if cond else "  <<< " + str(extra)[:220]))
 
 
-def login(u, p="hanhai123"):
+def login(u, p=None):
+    p = creds.seed_pwd(u) if p is None else p
     st, r = call("POST", "/api/auth/login", {"username": u, "password": p})
     assert st == 200, (u, st, r)
     return r["token"]
@@ -110,16 +112,16 @@ def main():
     check("S7 恢复上限后重新登录可用", call("GET", "/api/chat/history", t=tz)[0] == 200)
 
     # 不活跃停用：sec 建临时账号 → 登录 → 回拨 last_active 到 40 天前 → 登录应 403 自动停用 → sec 恢复 → 可登录
-    st, _ = call("POST", "/api/admin/users", {"username": "t_idle47", "display_name": "临时测试", "dept": "测试", "role": "user", "password": "hanhai1234"}, t=tsec)
+    st, _ = call("POST", "/api/admin/users", {"username": "t_idle47", "display_name": "临时测试", "dept": "测试", "role": "user", "password": creds.created_pwd()}, t=tsec)
     check("S8 sec 建临时账号", st == 200, st)
-    tt = login("t_idle47", "hanhai1234")
+    tt = login("t_idle47", creds.created_pwd())
     check("S9 临时账号可登录", bool(tt))
     call("POST", "/api/session/policy", {"max_sessions": 3, "inactive_days": 30}, t=tsec)
     conn = _db_db_conn()
     conn.execute("UPDATE users SET last_active = ? WHERE username = 't_idle47'",
                  (int((time.time() - 40 * 86400) * 1000),))
     conn.commit(); conn.close()
-    st, r = call("POST", "/api/auth/login", {"username": "t_idle47", "password": "hanhai1234"})
+    st, r = call("POST", "/api/auth/login", {"username": "t_idle47", "password": creds.created_pwd()})
     check("S10 连续40天未活跃 → 登录 403 自动停用", st == 403 and "自动停用" in str(r.get("detail", "")), (st, r))
     st, _ = call("GET", "/api/chat/history", t=tt)
     check("S11 旧 token 同步失效（401/403）", st in (401, 403), st)
@@ -128,7 +130,7 @@ def main():
     conn.close()
     check("S12 账号状态已停用（disabled）", stat == "disabled", stat)
     st, _ = call("POST", "/api/admin/users/patch", {"username": "t_idle47", "active": True}, t=tsec)
-    tt2 = login("t_idle47", "hanhai1234")
+    tt2 = login("t_idle47", creds.created_pwd())
     check("S13 sec 恢复后可再登录", st == 200 and bool(tt2), st)
     # 清理：策略复位 + 删临时账号
     call("POST", "/api/session/policy", {"max_sessions": 1, "inactive_days": 0}, t=tsec)

@@ -313,7 +313,10 @@ def test_render_job_runs_through_sbox_and_records_peak_memory():
     assert j.artifact and os.path.isfile(j.artifact) and os.path.getsize(j.artifact) > 2000
     row = run_async(db.sandbox_jobs_latest())
     print(f"\n[渲染任务内存峰值] peak_mb={row[2]} elapsed_ms={row[3]}")     # 给定默认限额用：看真渲染进程占多少
-    assert row[:2] == ("render", "done") and row[2] > 0 and row[3] > 0, row      # 内存峰值与耗时都记上了
+    # 内存峰值只有 Windows 的 Job Object 量得到（PeakJobMemoryUsed）；Linux 受限模式没有对应读数，
+    # run_limited 返回 peak_mb=None、登记为 0——那里只断言耗时与状态，不断言峰值（12-03 CI 转绿时补，Linux 上此前必红）
+    peak_ok = row[2] > 0 if sys.platform == "win32" else row[2] >= 0
+    assert row[:2] == ("render", "done") and peak_ok and row[3] > 0, row      # 内存峰值（Windows）与耗时都记上了
     assert not os.path.isdir(sbox.SBOX_DIR) or not os.listdir(sbox.SBOX_DIR)     # 工作目录用完即删
     os.remove(j.artifact)
 

@@ -22,6 +22,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)
 OUT = os.path.join(ROOT, "_tmp", "scale-docs")
 FONT = os.path.join(ROOT, "code", "portal", "public", "fonts", "NotoSansSC-VF.ttf")
 BASE = os.environ.get("BASE", "http://127.0.0.1:8000")     # D129：环境变量化，可指向隔离实例
+import _creds as creds  # 测试口令集中取数（口令字面量已清零，见 _creds.py）
 
 
 def nospace(s):
@@ -289,7 +290,7 @@ def main():
     else:
         info = gen_all()
 
-    tok = call("POST", "/api/auth/login", {"username": "zhang", "password": "hanhai123"})["token"]
+    tok = call("POST", "/api/auth/login", {"username": "zhang", "password": creds.seed_pwd("zhang")})["token"]
     spaces = call("GET", "/api/kb/spaces", tok=tok)
     report = []
     for name, v in info.items():

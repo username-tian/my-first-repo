@@ -18,9 +18,10 @@ except Exception:
 
 import os
 BASE = os.environ.get("BASE", "http://127.0.0.1:8000")     # D129：环境变量化，可指向隔离实例
+import _creds as creds  # 测试口令集中取数（口令字面量已清零，见 _creds.py）
 DB = r"E:\hanhai\code\server\hanhai.db"
 OK, FAIL = [], []
-PWD_DEMO = "hanhai123"
+PWD_DEMO = creds.seed_pwd("zhang")
 POLICY_DEFAULT = {"max_sessions": 1, "inactive_days": 0}
 
 
@@ -90,10 +91,10 @@ def sec_set_policy(tok_sec, mx, days):
 def cleanup(t_sec_holder=None):
     """尽力恢复现场：策略复位、临时账号/申请单清理、zhang 密码复位。"""
     try:
-        st, r = login_raw("zhang", "Hanhai63New9")
+        st, r = login_raw("zhang", creds.rotated_pwd())
         if st == 200:
             call("POST", "/api/me/password",
-                 {"old_password": "Hanhai63New9", "new_password": PWD_DEMO}, t=r["token"])
+                 {"old_password": creds.rotated_pwd(), "new_password": PWD_DEMO}, t=r["token"])
     except Exception:
         pass
     try:
@@ -187,26 +188,26 @@ def main():
                  {"old_password": PWD_DEMO, "new_password": "abcdefghz"}, t=tz)
     check("D2 弱密码（无数字）400", st == 400, (st, r))
     st, r = call("POST", "/api/me/password",
-                 {"old_password": "bad-old-9", "new_password": "Hanhai63New9"}, t=tz)
+                 {"old_password": "bad-old-9", "new_password": creds.rotated_pwd()}, t=tz)
     check("D3 原密码错误 400", st == 400, (st, r))
     st, r = call("POST", "/api/me/password",
-                 {"old_password": PWD_DEMO, "new_password": "Hanhai63New9"}, t=tz)
+                 {"old_password": PWD_DEMO, "new_password": creds.rotated_pwd()}, t=tz)
     check("D4 合法改密 200", st == 200, (st, r))
     st, r = call("GET", "/api/me", t=tz)
     check("D5 改密后旧 token 即时失效 401", st == 401, st)
     st, r = login_raw("zhang", PWD_DEMO)
     check("D6 旧密码登录 401", st == 401, (st, r))
-    st, r = login_raw("zhang", "Hanhai63New9")
+    st, r = login_raw("zhang", creds.rotated_pwd())
     check("D7 新密码登录 200", st == 200 and bool(r.get("token")), (st, r))
     tz_new = r.get("token", "")
     st, r = call("GET", "/api/me", t=tz_new)
     check("D8 新密码 token 可用", st == 200, st)
     # 立即恢复演示密码
     st, r = call("POST", "/api/me/password",
-                 {"old_password": "Hanhai63New9", "new_password": PWD_DEMO}, t=tz_new)
-    check("D9 恢复 hanhai123 200", st == 200, (st, r))
+                 {"old_password": creds.rotated_pwd(), "new_password": PWD_DEMO}, t=tz_new)
+    check(f"D9 恢复 {PWD_DEMO} 200", st == 200, (st, r))
     st, r = login_raw("zhang", PWD_DEMO)
-    check("D10 恢复后 hanhai123 可登录", st == 200, (st, r))
+    check("D10 恢复后可登录", st == 200, (st, r))
 
     # ========== E. 申请开户 → sec 审批（通过与拒绝） ==========
     st, r = call("POST", "/api/account-requests",
@@ -221,9 +222,9 @@ def main():
             rid = x["id"]
     check("E2 sec 看到待审批申请", st == 200 and rid is not None, (st, reqs if not isinstance(reqs, list) else "pending not found"))
     st, r = call("POST", f"/api/account-requests/{rid}/verdict",
-                 {"approve": True, "role": "user", "password": "Hanhai63A1"}, t=tsec)
+                 {"approve": True, "role": "user", "password": creds.created_pwd()}, t=tsec)
     check("E3 sec 审批通过 200", st == 200 and r.get("status") == "approved", (st, r))
-    st, r = login_raw("t63auth_appr", "Hanhai63A1")
+    st, r = login_raw("t63auth_appr", creds.created_pwd())
     check("E4 新账号可登录 200", st == 200 and bool(r.get("token")), (st, r))
     # 拒绝路径
     st, r = call("POST", "/api/account-requests",
@@ -239,9 +240,9 @@ def main():
                  {"approve": False, "note": "测试拒绝"}, t=tsec)
     check("E6 sec 拒绝 200（rejected）", st == 200 and r.get("status") == "rejected", (st, r))
     st, r = call("POST", f"/api/account-requests/{rid2}/verdict",
-                 {"approve": True, "role": "user", "password": "Hanhai63B2"}, t=tsec)
+                 {"approve": True, "role": "user", "password": creds.created_pwd()}, t=tsec)
     check("E7 已处理单再审批 404", st == 404, (st, r))
-    st, r = login_raw("t63auth_rej", "Hanhai63B2")
+    st, r = login_raw("t63auth_rej", creds.created_pwd())
     check("E8 被拒账号无法登录 401", st == 401, (st, r))
 
     # ========== F. 会话策略（sec 专属） ==========
@@ -283,16 +284,16 @@ def main():
     # ========== G. 不活跃自动停用（inactive_days=30，回拨 40 天） ==========
     st, r = call("POST", "/api/admin/users",
                  {"username": "t63auth_idle", "display_name": "不活跃测试", "dept": "测试部",
-                  "role": "user", "password": "Hanhai63C3"}, t=tsec)
+                  "role": "user", "password": creds.created_pwd()}, t=tsec)
     check("G1 sec 建临时账号 200", st == 200, (st, r))
-    st, r = login_raw("t63auth_idle", "Hanhai63C3")
+    st, r = login_raw("t63auth_idle", creds.created_pwd())
     check("G2 临时账号可登录", st == 200 and bool(r.get("token")), (st, r))
     tok_idle = r.get("token", "")
     st, _ = sec_set_policy(tsec, 1, 30)
     check("G3 策略设为 {1,30}", st == 200, st)
     db_exec("UPDATE users SET last_active = ? WHERE username = 't63auth_idle'",
             (int((time.time() - 40 * 86400) * 1000),))
-    st, r = login_raw("t63auth_idle", "Hanhai63C3")
+    st, r = login_raw("t63auth_idle", creds.created_pwd())
     check("G4 40 天未活跃登录 → 403 自动停用",
           st == 403 and "自动停用" in str(r.get("detail", "")), (st, r))
     st, _ = call("GET", "/api/me", t=tok_idle)
@@ -303,7 +304,7 @@ def main():
     st, r = call("POST", "/api/admin/users/patch",
                  {"username": "t63auth_idle", "active": True}, t=tsec)
     check("G7 sec 恢复账号 200", st == 200, (st, r))
-    st, r = login_raw("t63auth_idle", "Hanhai63C3")
+    st, r = login_raw("t63auth_idle", creds.created_pwd())
     check("G8 恢复后可再登录", st == 200 and bool(r.get("token")), (st, r))
     tok_idle2 = r.get("token", "")
     # 带 token 静默挂机路径：不重新登录，仅调 API 也触发自动停用（current_user 分支）
@@ -316,7 +317,7 @@ def main():
     check("G10 token 路径停用后账号 disabled", row and row[0][0] == "disabled", row)
     st, _ = call("POST", "/api/admin/users/patch",
                  {"username": "t63auth_idle", "active": True}, t=tsec)
-    st, r = login_raw("t63auth_idle", "Hanhai63C3")
+    st, r = login_raw("t63auth_idle", creds.created_pwd())
     tok_idle2 = r.get("token", "")
     check("G11 再次恢复并可登录", st == 200 and bool(tok_idle2), st)
     sec_set_policy(tsec, 1, 0)   # 复位策略
@@ -362,7 +363,7 @@ def main():
     check("Z4 会话策略已复位 {1,0}", st == 200 and pol.get("max_sessions") == 1
           and pol.get("inactive_days") == 0, (st, pol))
     st, r = login_raw("zhang", PWD_DEMO)
-    check("Z5 演示账号 zhang 密码仍为 hanhai123", st == 200, (st, r))
+    check(f"Z5 演示账号 zhang 密码仍为 {PWD_DEMO}", st == 200, (st, r))
 
     # ========== J. 登录时序等价（防用户名枚举） ==========
     # 存在用户+错密码 与 不存在用户 的登录耗时应当同量级（各自都只跑一次 PBKDF2）；

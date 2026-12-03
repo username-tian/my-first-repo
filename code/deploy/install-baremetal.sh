@@ -94,6 +94,9 @@ echo "== [5/7] 生成密钥与环境文件 =="
 if [ ! -f /etc/hanhai.env ]; then
   cat > /etc/hanhai.env <<EOF
 HANHAI_JWT_SECRET=$(head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n')
+# 审计链签名密钥（2026-12-03）：与登录密钥分开生成——日后轮换登录密钥不影响已签名审计记录的校验。
+# 一经使用不能更换；升级老安装时不要补这一行（老库的签名段按登录密钥派生，补了等于换钥匙）
+HANHAI_AUDIT_KEY=$(head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n')
 HANHAI_PORT=$HANHAI_PORT
 EOF
 fi

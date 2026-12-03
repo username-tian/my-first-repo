@@ -34,6 +34,10 @@ services:
       # D148（HH-07）：PG 口令必填（与 JWT 密钥同款 :? 校验）——此前缺省回落弱值 hanhai
       HANHAI_PG_URL: postgresql+asyncpg://hanhai:${PG_PASSWORD:?必须设置（install.sh 自动生成）}@db:5432/hanhai
       HANHAI_JWT_SECRET: ${HANHAI_JWT_SECRET:?必须设置（install.sh 自动生成）}
+      # 审计链签名密钥（2026-12-03）：全新安装由 install.sh 在 .env 里单独生成；.env 没有这一项时留空，
+      # 服务端按登录密钥派生（老安装升级就是这个情形）。一经使用不能更换——所以这里用 :- 而不是 :?，
+      # 且升级老安装时不要往 .env 补这一项（老库签名段按登录密钥派生，补了等于换钥匙）
+      HANHAI_AUDIT_KEY: ${HANHAI_AUDIT_KEY:-}
       # D104：可信代理=front 固定 IP——X-Forwarded-For 仅在 peer 为可信代理时采信
       # （登录审计 IP / 开户限流取真实客户端 IP，见 hanhai_server/netip.py）
       HANHAI_TRUSTED_PROXY: 172.28.0.2
@@ -41,6 +45,9 @@ services:
       # 空库的第一个管理账号走部署初始化（三员各执行一次，口令经标准输入传入）：
       #   docker compose exec -T app python -m hanhai_server.bootstrap --role sys --username <账号> --password-stdin
       # 本机演示需在 .env 显式写 HANHAI_SEED=1
+      # D160（生产镜像口径）：本文件（生产拓扑）不设 HANHAI_ALLOW_DEV / HANHAI_ALLOW_EXTERNAL /
+      # HANHAI_DEV_DOCS——health.sh 断言 /healthz 的 dev_mode=false、/docs=404，带了会直接报 FAIL。
+      # 接口文档三件套只在显式 HANHAI_DEV_DOCS=1 时挂载（main.py docs_urls），交付端一律不开
       HANHAI_SEED: ${HANHAI_SEED:-0}
       # L5：容器内网服务名——模型注册表初始化指向这些端点（install.sh 注册）
       HANHAI_LLM_BASE_URL: http://eng-chat:8080/v1
@@ -51,6 +58,10 @@ services:
       # 要用代码工坊须显式叠加 docker-compose.isolation.yml；那只是第一档（seccomp），/proc 遮蔽与 AppArmor
       # 两档见其文件头——不开满则自检一直是 NOT-ISOLATED（README「交付安全基线」第 2 条）
       HANHAI_CODELAB_REQUIRE_ISOLATION: "1"
+      # 2026-12-03 起非开发模式下这项不设也按「要求完整隔离」处理（本文件仍显式写 1，升级老安装时行为不变）
+      # 要用 MCP（系统设置 → MCP 服务）时，非开发模式必须把 MCP 程序所在目录列进 HANHAI_MCP_CMD_ROOTS（逗号分隔，
+      # 写在 .env 里；用虚拟环境里的 python 启动的要把它的 bin 目录一并列进去），否则已配置的 MCP server 不启动
+      # HANHAI_MCP_CMD_ROOTS: ${HANHAI_MCP_CMD_ROOTS:-}
     ports: ["127.0.0.1:8000:8000"]   # D104：收紧回环——对外一律走 front:80
     networks:
       hanhai:

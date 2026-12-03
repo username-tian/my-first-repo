@@ -20,7 +20,10 @@ import urllib.request
 from urllib.parse import urlsplit
 
 BASE = os.environ.get("BASE", "http://127.0.0.1:8000")
-PWD_SEC = os.environ.get("PWD_SEC", "hanhai123")
+import _creds as creds  # 测试口令集中取数（口令字面量已清零，见 _creds.py）
+import _cleanup as _cu  # 测试造数登记与清理（本轮「自动清理」）
+_CU_T0, _CU_T0H, _CU_T0F = _cu.stamp(), _cu.stamp_hm(), _cu.stamp_full()
+PWD_SEC = creds.sec_pwd()
 # 服务端口（断网探针连它）与「工作区之外、肯定存在的文件」（文件系统隔离探针去读它）。
 # 完整隔离下两者都必须碰不到；不传则用 8000 / /etc/hostname
 PORT = urlsplit(BASE).port or 80
@@ -121,6 +124,13 @@ def main():
     print(f"\n===== codelab_isolation_e2e：{len(OK)} 通过 / {len(FAIL)} 失败 / {len(INFO)} 项记录 =====")
     for f in FAIL:
         print("  FAIL:", f)
+    # ---- 清理本轮造的数据（登记→删除；单独跑同样生效，失败不影响判定） ----
+    try:
+        _cu.register("user", username=USER)   # 临时隔离测试号
+        _cu.run(db_path=os.environ.get("HANHAI_DB_PATH", ""))
+    except Exception as _e:
+        print("清理异常（不影响判定）：", str(_e)[:120])
+
     return 1 if FAIL else 0
 
 

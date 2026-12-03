@@ -11,3 +11,9 @@ dist
 Thumbs.db
 **/Thumbs.db
 **/.DS_Store
+# D160（生产镜像口径）禁入清单兜底：构建容器里只需要源码 + package*.json，
+# 最终镜像只带 dist（COPY --from=build），src / node_modules 不会进交付层
+_tmp
+.postman
+postman
+**/*.md

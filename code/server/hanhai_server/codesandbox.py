@@ -13,13 +13,18 @@
   但文件系统与网络未隔离。等级随 /api/codelab/run 与 /api/codelab/sandbox 如实返回，
   前端如实标注——受限模式不冒充完整隔离。
 
-生产开关 HANHAI_CODELAB_REQUIRE_ISOLATION=1：达不到完整隔离就拒绝执行（fail-closed）。
+准入由 require_isolation() 现算：要求完整隔离（HANHAI_CODELAB_REQUIRE_ISOLATION=1，或非开发模式的默认）而本机
+达不到就拒绝执行（fail-closed）；只有开发机且未显式配置时才落到受限模式。
+受限模式另有一层 Python 脚本的读密钥拦截（_PY_GUARD_BOOT）——纵深防御，不是安全边界，说明见其上方注释。
 """
 import asyncio
 import os
+import re
 import shutil
 import sys
 import time
+
+from . import config
 
 TTL = 30                 # 单次运行墙钟上限（秒）
 OUT_CAP = 64 * 1024      # stdout / stderr 各自保留的字节上限；超出部分照常读走后丢弃，不占内存
@@ -30,7 +35,18 @@ LIMITS = {"mem_mb": 1024, "procs": 128, "fsize_mb": 64}      # 每次运行：�
 LEVEL_FULL = "isolated"
 LEVEL_RESTRICTED = "restricted"
 _LABEL = {LEVEL_FULL: "隔离运行", LEVEL_RESTRICTED: "受限运行"}
-REQUIRE_ISOLATION = os.environ.get("HANHAI_CODELAB_REQUIRE_ISOLATION") == "1"
+
+
+def require_isolation() -> bool:
+    """本机达不到完整隔离时是否拒绝执行代码。每次调用现算，不随 import 冻结（运行中改环境、单测切换都即时生效）：
+    HANHAI_CODELAB_REQUIRE_ISOLATION 显式 "1" / "0" 优先；没设时开发机（config.DEV_MODE）不要求，其余默认要求。
+    2026-12-03 起未设 = 非开发模式默认 fail-closed（此前未设 = 不要求，生产漏配就悄悄退到受限模式）。"""
+    v = os.environ.get("HANHAI_CODELAB_REQUIRE_ISOLATION")
+    if v == "1":
+        return True
+    if v == "0":
+        return False
+    return not config.DEV_MODE
 
 _slots: asyncio.Semaphore | None = None
 _status: dict | None = None
@@ -235,7 +251,7 @@ async def status(force: bool = False) -> dict:
                "limits": {"ttl_s": TTL, "mem_mb": LIMITS["mem_mb"], "procs": LIMITS["procs"],
                           "fsize_mb": LIMITS["fsize_mb"], "out_bytes": OUT_CAP,
                           "max_concurrent": MAX_CONCURRENT},
-               "required": REQUIRE_ISOLATION}
+               "required": require_isolation()}
     _status_at = time.time()
     return _status
 
@@ -473,6 +489,194 @@ def _exe_dirs(exe: str, ws: str) -> list[str]:
     return [] if _covered(root, [os.path.realpath(ws)]) else [root]
 
 
+def worker_ro(*paths: str) -> list[str]:
+    """平台 worker（平台自己的代码、按文件路径启动）在完整隔离下要带进沙箱的只读路径——run_limited 的 extra_ro 用。
+
+    为什么需要：bwrap_command 只挂工作区 / 系统目录 / Python 运行时目录，仓库目录不在其中。D153 起 worker 按路径执行
+    （python -P <包目录>/sandbox_worker.py），完整隔离（Linux + bubblewrap）下沙箱里没有这个文件，出稿 / 改文件全部
+    can't open file（2026-12-03 修；Windows 与未装 bubblewrap 的 Linux 走受限模式，本清单不起作用）。
+    给什么挂什么：目录整目录只读，文件只挂这一个文件；不存在的路径跳过。这里不兜底「把仓库目录都带上」——
+    调用方只给 worker 真正要读的：
+    - 渲染 worker（sandbox.py 的 _run_job）：worker 所在的包目录（含按路径加载的 ppt_layouts.py 与之后的版式模块）
+      + 自托管字体所在目录；
+    - 文件 worker（fileops.py 的 _run_worker）：只用 worker 自己这一个文件——它会用 runpy 执行模型写的脚本，
+      整包目录挂进去，模型写的脚本就读得到平台源码；
+    - 两者都带 worker_env 放进 PYTHONPATH 的用户级 site-packages（它不在 sys.prefix 下，运行时目录覆盖不到）。
+    挂载一律只读（bwrap_command 用 --ro-bind-try）：worker 往工作区写，这些目录写不进去。"""
+    out: list[str] = []
+    for p in paths:
+        if not p or not p.strip():        # 空串经 abspath 会变成服务进程的当前目录——那正是密钥 / 数据库所在的目录，绝不能挂
+            continue
+        rp = os.path.realpath(os.path.abspath(p))
+        if os.path.exists(rp) and rp not in out:
+            out.append(rp)
+    return out
+
+
+# ---------- 受限模式：Python 脚本的读密钥拦截（纵深防御，不是安全边界） ----------
+# 受限模式（Windows，或没装 bubblewrap 的 Linux）下子进程与服务进程是同一个系统用户，按绝对路径读得到服务目录下的
+# .llm_keys / .env.pg / .jwt_secret / 数据库 / 备份。这一层把「Python 解释器 + 脚本文件」形态的启动改成：同一解释器
+# 先跑下面的启动壳，装上审计钩子后在同一进程里跑脚本。同一条路径判断用在 open 与几个不经 open 的入口上
+# （shutil 的复制与移动——Windows 上 copy2 / copytree / 跨盘的 move 直接走 CopyFile2，只有它自己的事件；
+# os.rename / os.link / os.symlink / os.remove / os.rmdir / shutil.rmtree / os.truncate；sqlite3.connect）：
+# 落在后端根目录之下、本次任务工作区之外的点开头文件、数据库及其伴生文件、backups/ 子目录、服务日志，一概碰不了。
+# 工作区豁免按解析后的真实路径比较：工作区里的联接 / 软链接指到根目录的，解析后落在工作区之外，照样拦。
+# 只在受限模式启用（完整隔离走 bwrap，服务目录根本不在挂载集里）；-c / -m 形态与非 Python 程序不受影响。
+# 兜不住的（务必知道）：这层只挡 Python 层的文件访问——ctypes / 原生代码可绕过；带 dir_fd 的相对路径只能按
+# 当前目录判（open 的事件参数里没有 dir_fd）；改权限 / 改时间、列目录与 stat 不拦（文件名和大小看得到）；
+# 钩子不随进程继承，脚本自己再起的子进程（subprocess / multiprocessing）不带钩子；挡不了非 Python 解释器（如 node）。
+# 真正的边界是完整隔离，非开发模式默认要求完整隔离（见 require_isolation）。
+_BACKEND_ROOT = os.path.realpath(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))   # 后端根目录 = 包目录的上一级
+_PY_GUARD_BOOT = r'''
+import os, runpy, sys
+
+_root = os.environ.pop("HH_GUARD_ROOT", "")           # 后端根目录：服务进程传进来，读完即删，脚本看不到
+_ws = os.environ.pop("HH_GUARD_WS", "")               # 本次任务的工作区：其下的点文件 / 数据库是用户自己的东西，不拦
+if not _root or not os.path.isabs(_root):
+    sys.stderr.write("沙箱启动壳没有拿到后端根目录，本次拒绝运行\n")
+    sys.exit(125)
+_ROOT = os.path.normcase(os.path.realpath(_root))
+_WS = os.path.normcase(os.path.realpath(_ws)) if _ws and os.path.isabs(_ws) else ""
+_BACKUPS = os.path.join(_ROOT, "backups")
+_LOG = "uvicorn.out.log"
+_WHY_READ = "受限模式下不能读取服务端密钥与数据文件"
+_WHY_WRITE = "受限模式下不能改动、移动或删除服务端密钥与数据文件"
+_DB = (".db", ".sqlite", ".sqlite3")
+# 事件名 → 参数里是路径的位置。open 之外是几个不经 open 就能碰文件的入口：shutil 的复制与移动（Windows 上
+# copy2 / copytree / 跨盘的 move 直接走 CopyFile2，只有它自己的事件）、改名的两个系统调用、硬链接与软链接、删除、
+# 截断、sqlite3.connect（C 扩展自己开文件）。判断与 open 完全同一条。
+_EVENTS = {"open": (0,), "shutil.copyfile": (0, 1), "_winapi.CopyFile2": (0, 1), "shutil.copytree": (0, 1),
+           "shutil.move": (0, 1), "sqlite3.connect": (0,), "os.truncate": (0,), "os.remove": (0,), "os.rmdir": (0,),
+           "os.rename": (0, 1), "os.link": (0, 1), "os.symlink": (0, 1), "shutil.rmtree": (0,)}
+_COPY_IN = ("open", "shutil.copyfile", "_winapi.CopyFile2", "shutil.copytree", "shutil.move", "sqlite3.connect")
+
+
+def _under(path, root):
+    return path == root or path.startswith(root.rstrip(os.sep) + os.sep)
+
+
+def _resolve(x):
+    if isinstance(x, int) or x is None:               # 文件描述符
+        return None
+    try:
+        return os.path.normcase(os.path.realpath(os.fsdecode(os.fspath(x))))
+    except Exception:
+        return None
+
+
+def _hit(p):
+    # 路径按真实路径（解析软链接 / 目录联接）比较：在后端根目录之下、工作区之外，且是点开头的文件、数据库及其
+    # -wal / -shm / -journal 伴生文件（同样是数据库内容）、backups/ 子目录、服务日志之一。
+    name = os.path.basename(p).lower()
+    stem = name[:-8] if name.endswith("-journal") else (name[:-4] if name[-4:] in ("-wal", "-shm") else name)
+    return _under(p, _ROOT) and not (_WS and _under(p, _WS)) and (
+        name.startswith(".") or _under(p, _BACKUPS) or name == _LOG or os.path.splitext(stem)[1] in _DB)
+
+
+def _hook(event, args):
+    slots = _EVENTS.get(event)
+    if slots is None:
+        return
+    for i in slots:
+        x = args[i] if i < len(args) else None
+        if event == "sqlite3.connect" and isinstance(x, str) and x.startswith("file:"):
+            x = x[5:].partition("?")[0]                # URI 形态：file:<路径>?参数
+            if x.startswith("//"):
+                continue
+        p = _resolve(x)
+        if p and (_hit(p) or (event == "shutil.rmtree" and p == _ROOT)):
+            writing = event not in _COPY_IN or (i > 0 and event != "sqlite3.connect")   # 第 0 个参数是「从哪读」
+            if event == "open" and not writing:
+                mode, flags = args[1], args[2]
+                writing = (isinstance(mode, str) and set(mode) & set("wax+")) or (
+                    isinstance(flags, int) and flags & (os.O_WRONLY | os.O_RDWR | os.O_CREAT | os.O_APPEND | os.O_TRUNC))
+            raise PermissionError(13, _WHY_WRITE if writing else _WHY_READ, args[i])
+
+
+_hook.__code__ = _hook.__code__.replace(co_filename="<hanhai-sandbox-policy>")   # 报错栈里自报家门，不显示成 <string>
+
+_SCRIPT = os.path.abspath(sys.argv[1])
+_SHELL_FILES = {"<string>", "<frozen runpy>", getattr(runpy, "__file__", "<frozen runpy>")}
+
+
+def _tidy(exc):
+    # 去掉启动壳自己的栈帧：外侧（启动壳与 runpy 的调用）和最里侧（钩子抛错那一帧），连带异常链
+    for _ in range(50):
+        if exc is None:
+            return
+        tb = exc.__traceback__
+        while tb is not None and tb.tb_frame.f_code.co_filename in _SHELL_FILES:
+            tb = tb.tb_next
+        exc.__traceback__ = tb
+        if tb is not None and tb.tb_next is not None and tb.tb_next.tb_next is None \
+                and tb.tb_next.tb_frame.f_code.co_filename == "<hanhai-sandbox-policy>":
+            tb.tb_next = None
+        exc = exc.__cause__ or exc.__context__
+
+
+def _report():
+    # 脚本自己没接住的异常：照「直接运行脚本」的样子回显——去掉启动壳与 runpy 的栈帧，只留脚本自己的；退出码 1
+    import traceback
+    kind, exc = sys.exc_info()[:2]
+    try:
+        _tidy(exc)
+        tb = exc.__traceback__
+        if tb is None and isinstance(exc, OSError):     # 脚本本身打不开：与解释器同口径，退出码 2
+            sys.stderr.write(sys.executable + ": can't open file " + repr(_SCRIPT) + ": " + str(exc) + "\n")
+            raise SystemExit(2)
+        sys.excepthook(kind, exc, tb)
+    except SystemExit:
+        raise
+    except BaseException:
+        traceback.print_exc()
+    raise SystemExit(1)
+
+
+sys.argv = [_SCRIPT, *sys.argv[2:]]
+if not getattr(sys.flags, "safe_path", 0) and sys.path and sys.path[0] == "":
+    sys.path[0] = os.path.dirname(_SCRIPT)             # 直接运行脚本时 import 路径首位是脚本所在目录（-c 形态才是当前目录）
+sys.addaudithook(_hook)
+try:
+    _ns = runpy.run_path(_SCRIPT, run_name="__main__")   # 同一进程里跑，钩子才留得住
+except SystemExit:
+    raise
+except BaseException:
+    _report()
+# runpy 跑完会把 __main__ 换回启动壳自己：把脚本的全局名并回去，之后才收尾的线程 / 退出钩子仍找得到脚本里定义的类与函数
+sys.modules["__main__"].__dict__.update(_ns)
+'''
+
+_PY_NAME = re.compile(r"(python|py)w?(\d+(\.\d+)*)?(\.exe)?")   # 解释器的文件名（小写比对）：python / python3.12 / py.exe…
+_PY_VALUE_OPTS = ("-X", "-W", "-Q", "--check-hash-based-pycs")  # 值在下一个参数里的解释器选项
+
+
+def _python_script(argv: list[str]) -> int:
+    """argv 是「Python 解释器 + 脚本文件 + 参数」时返回脚本在 argv 里的下标；其余形态返回 -1：argv[0] 不是
+    Python（node / soffice…）、-c 代码、-m 模块、从标准输入读（-）、只有解释器选项没有脚本。解释器选项
+    （-P、-u、-X utf8…）一律跳过——平台 worker 就是 python -P <worker.py>。"""
+    if len(argv) < 2 or not _PY_NAME.fullmatch(os.path.basename(argv[0].replace("\\", "/")).lower()):
+        return -1
+    i = 1
+    while i < len(argv):
+        a = argv[i]
+        if a == "-" or (a.startswith("-") and a[:2] in ("-c", "-m")):
+            return -1
+        if a.startswith("-"):
+            i += 2 if a in _PY_VALUE_OPTS and i + 1 < len(argv) else 1
+            continue
+        return i
+    return -1
+
+
+def _guarded(argv: list[str]) -> list[str] | None:
+    """受限模式下要套读密钥拦截的命令行：Python + 脚本文件形态改成「同一解释器带原选项跑启动壳再跑脚本」；
+    其余形态返回 None（照原样启动）。"""
+    i = _python_script(argv)
+    if i < 0:
+        return None
+    return [argv[0], *argv[1:i], "-c", _PY_GUARD_BOOT, *argv[i:]]
+
+
 async def run(argv: list[str], ws: str, ttl: float = TTL, out_cap: int = OUT_CAP) -> dict:
     """在工作区 ws 内运行 argv，等它结束。返回：
     exit / killed（是否被强制终止）/ stdout / stderr / dropped（被截断的输出字节数）/
@@ -480,7 +684,7 @@ async def run(argv: list[str], ws: str, ttl: float = TTL, out_cap: int = OUT_CAP
     策略要求完整隔离而本机达不到时抛 SandboxUnavailable。"""
     global _slots
     info = await status()
-    if REQUIRE_ISOLATION and info["level"] != LEVEL_FULL:
+    if require_isolation() and info["level"] != LEVEL_FULL:
         raise SandboxUnavailable(
             "本机未达到代码执行要求的完整隔离，代码运行已停用。请联系系统管理员：在 Linux 上安装 "
             f"bubblewrap 并确认其可用。当前：{info['detail']}")
@@ -510,12 +714,16 @@ async def run_limited(argv: list[str], ws: str, ttl: float = TTL, out_cap: int =
     out_task = err_task = None
     try:
         env = sandbox_env(ws, argv[0]) if env is None else dict(env)
+        guarded = _guarded(argv) if info["level"] != LEVEL_FULL else None   # 受限模式下 Python 脚本套读密钥拦截
+        if guarded is not None:
+            env["HH_GUARD_ROOT"] = _BACKEND_ROOT              # 后端根目录照拦；本次任务的工作区豁免
+            env["HH_GUARD_WS"] = ws
         if sys.platform == "win32":
-            launch, kw = list(argv), {}
+            launch, kw = guarded or list(argv), {}
             job = _WinJob(lim["mem_mb"], lim["procs"])
         else:
             env["HH_SANDBOX_LIMITS"] = ",".join(str(lim[k]) for k in ("mem_mb", "procs", "fsize_mb"))
-            launch = [sys.executable, "-I", "-c", _LINUX_BOOT, *argv]
+            launch = [sys.executable, "-I", "-c", _LINUX_BOOT, *(guarded or argv)]
             if info["level"] == LEVEL_FULL:
                 launch = bwrap_command(ws, launch, extra_ro=[*_exe_dirs(argv[0], ws), *(extra_ro or ())])
             else:

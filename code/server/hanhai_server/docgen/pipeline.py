@@ -10,7 +10,11 @@ build_deck() 是对话流（routers/chat.py）唯一的入口：
 - 审校：review.review（确定性，不调模型）——它只是附加检查，自己出错不丢已经成稿的规格；
 - 结果 DeckResult：spec（契约 §1 的 dict，可直接送渲染 / 存盘）、issues、stats、review、plan。
 任何一步最终失败抛 DocgenError（调用方回退单次生成）；cancel 置位抛 asyncio.CancelledError。
-流水线自己的 bug 也包成 DocgenError（stage=internal，原始异常串在 __cause__ 上，已花掉的调用在 stats 里）。"""
+流水线自己的 bug 也包成 DocgenError（stage=internal，原始异常串在 __cause__ 上，已花掉的调用在 stats 里）。
+
+D159 三起 build() 按 kind 分派：pptx 走本文件的 _run（不动）；docx / pdf 走 docpipe.run；xlsx 走 xlsxpipe.run。
+三条线共用 runner.prepare（读分工设置、选链）、Progress（进度 / 取消）、gather_cancel（并行撰写的收尾）。
+build_deck() 保留为演示的入口（= build(kind="pptx")），调用方与单测不用改。"""
 from __future__ import annotations
 
 import asyncio
@@ -18,7 +22,7 @@ import datetime as dt
 import time
 from dataclasses import dataclass, field
 
-from . import models, planner, prompts, writer
+from . import planner, prompts, runner, writer
 from .errors import DocgenError
 from .jsoncall import event, new_stats, stage_totals
 from .review import TODO_CAP, ReviewReport, dedupe_todo, review
@@ -75,61 +79,63 @@ def assemble(plan: dict, pages_by: dict, issues: list | None = None) -> dict:
             "chapters": chapters}
 
 
-async def build_deck(brief: str, *, username: str, pinned: str = "", kb_extras=None, attach_text=None,
-                     previous=None, feedback=None, pages_hint: int | None = None, progress=None,
-                     cancel: asyncio.Event | None = None, models_override: dict | None = None) -> DeckResult:
-    """需求 → 成稿规格。见模块说明。
+KINDS = ("pptx", "docx", "pdf", "xlsx")
+_KIND_ALIAS = {"ppt": "pptx", "doc": "docx", "word": "docx", "xls": "xlsx", "excel": "xlsx", "pptx": "pptx",
+               "docx": "docx", "pdf": "pdf", "xlsx": "xlsx"}
 
-    pinned：用户在对话里手选的模型（该阶段解析不到时的回退）；kb_extras：检索片段
-    [{doc_title, page_no, content}…]（或 retrieve() 的 {"records": […]}），没选库给空；
-    previous / feedback：按意见重出时给上一版规格 dict 与用户这一轮的话；pages_hint：用户点名的页数；
-    progress(text)：阶段进度回调（同步或异步都行）；cancel：置位即停。
-    models_override：验收 / 排障用，临时指定 {"complex": 名, "fast": 名}（仍须在该账号对话名单内）。"""
+
+def normalize_kind(kind) -> str:
+    """产物类型别名归一（doc / word → docx，xls / excel → xlsx…）；不认识的抛 ValueError。"""
+    k = str(kind or "pptx").strip().lower()
+    if k not in _KIND_ALIAS:
+        raise ValueError(f"不认识的产物类型「{kind}」")
+    return _KIND_ALIAS[k]
+
+
+async def build(brief: str, *, kind: str = "pptx", username: str, pinned: str = "", kb_extras=None, attach_text=None,
+                previous=None, feedback=None, pages_hint: int | None = None, progress=None,
+                cancel: asyncio.Event | None = None, models_override: dict | None = None) -> DeckResult:
+    """需求 → 成稿规格，按 kind 分派（pptx / docx / pdf / xlsx；别名见 normalize_kind）。返回 DeckResult：
+    spec 是契约里对应 kind 的 dict（可直接送渲染 / 存盘），review 是该 kind 的审校报告。
+    参数含义同 build_deck；pages_hint 只对 pptx 有意义。任一条线最终失败都抛 DocgenError。"""
+    kind = normalize_kind(kind)
     stats = new_stats()
     stats["models"] = {"complex": "", "fast": ""}
     try:
-        return await _run(stats, brief, username=username, pinned=pinned, kb_extras=kb_extras, attach_text=attach_text,
-                          previous=previous, feedback=feedback, pages_hint=pages_hint, progress=progress,
-                          cancel=cancel, models_override=models_override)
+        if kind == "pptx":
+            return await _run(stats, brief, username=username, pinned=pinned, kb_extras=kb_extras, attach_text=attach_text,
+                              previous=previous, feedback=feedback, pages_hint=pages_hint, progress=progress,
+                              cancel=cancel, models_override=models_override)
+        ctx = dict(username=username, pinned=pinned, kb_extras=kb_extras, attach_text=attach_text, previous=previous,
+                   feedback=feedback, progress=progress, cancel=cancel, models_override=models_override)
+        if kind in ("docx", "pdf"):
+            from . import docpipe                     # 惰性导入：docpipe 要用本文件的 DeckResult，避免循环导入
+            return await docpipe.run(stats, brief, kind=kind, **ctx)
+        from . import xlsxpipe
+        return await xlsxpipe.run(stats, brief, **ctx)
     except (asyncio.CancelledError, DocgenError):
         raise
     except Exception as e:  # noqa: BLE001 —— 流水线自己的 bug：不让调用方拿到一半结果，带上已花掉的调用，原始异常串在栈上
         raise DocgenError(f"流水线异常：{type(e).__name__}: {str(e).strip()[:160]}", stage="internal", stats=stats) from e
 
 
+async def build_deck(brief: str, *, username: str, pinned: str = "", kb_extras=None, attach_text=None,
+                     previous=None, feedback=None, pages_hint: int | None = None, progress=None,
+                     cancel: asyncio.Event | None = None, models_override: dict | None = None) -> DeckResult:
+    """需求 → 演示规格（kind = "pptx"）。见 build() 与模块说明；保留这个入口给既有调用方。"""
+    return await build(brief, username=username, pinned=pinned, kb_extras=kb_extras, attach_text=attach_text,
+                       previous=previous, feedback=feedback, pages_hint=pages_hint, progress=progress,
+                       cancel=cancel, models_override=models_override)
+
+
 async def _run(stats: dict, brief: str, *, username: str, pinned: str, kb_extras, attach_text, previous, feedback,
                pages_hint, progress, cancel, models_override) -> DeckResult:
     t_start = time.monotonic()
-
-    def _check_cancel() -> None:
-        if cancel is not None and cancel.is_set():
-            raise asyncio.CancelledError("出稿已取消")
-
-    async def _say(text: str) -> None:
-        if progress is None:
-            return
-        try:
-            r = progress(text)
-            if asyncio.iscoroutine(r) or isinstance(r, asyncio.Future):
-                await r
-        except Exception:  # noqa: BLE001 —— 进度回调只是提示，出错不影响出稿
-            pass
-
+    prog = runner.Progress(progress, cancel)             # D159 三：进度 / 取消 / 选链的共用件在 runner.py
+    _check_cancel, _say = prog.check, prog.say
     _check_cancel()
-    settings = await models.read_settings()
-    if not settings["pipeline"]:
-        raise DocgenError("演示流水线已关闭（系统设置 docgen_pipeline）", stage="config", stats=stats)
-    if models_override:
-        settings = {**settings, **{r: str(v) for r, v in models_override.items() if r in models.ROLES and v}}
-    picked = models.chains_from(username, pinned, settings)
+    picked = await runner.prepare(stats, username, pinned, models_override)
     chain_complex, chain_fast = picked["complex"], picked["fast"]
-    stats["models"] = picked["models"]
-    if not chain_complex:
-        raise DocgenError("规划阶段没有可用的模型（该账号的对话名单里没有可达的复杂模型）",
-                          stage="config", stats=stats)
-    if not chain_fast:
-        raise DocgenError("撰写阶段没有可用的模型（该账号的对话名单里没有可达的快速模型）",
-                          stage="config", stats=stats)
     _check_cancel()
 
     # ---------- 1. 规划 ----------
@@ -170,23 +176,7 @@ async def _run(stats: dict, brief: str, *, username: str, pinned: str, kb_extras
 
     t1 = time.monotonic()
     tasks = [asyncio.create_task(one(ci, ch)) for ci, ch in enumerate(chapters, 1)]
-    watcher = None
-    if cancel is not None and tasks:
-        async def _watch() -> None:
-            await cancel.wait()
-            for t in tasks:                      # 取消：连正在等模型的调用一起掐断，不必等它返回
-                t.cancel()
-        watcher = asyncio.ensure_future(_watch())
-    try:
-        results = await asyncio.gather(*tasks)
-    except BaseException:
-        for t in tasks:
-            t.cancel()
-        await asyncio.gather(*tasks, return_exceptions=True)
-        raise
-    finally:
-        if watcher is not None:
-            watcher.cancel()
+    results = await runner.gather_cancel(tasks, cancel)
     stats["stages"]["write"] = {"seconds": round(time.monotonic() - t1, 2), "chapters": n,
                                 "max_concurrency": live["max"], **stage_totals(stats, "撰写")}
     _check_cancel()
@@ -234,4 +224,4 @@ async def _run(stats: dict, brief: str, *, username: str, pinned: str, kb_extras
     return DeckResult(spec=spec, issues=issues, stats=stats, review=rep, plan=plan)
 
 
-__all__ = ["build_deck", "DeckResult", "assemble", "WRITE_CONCURRENCY"]
+__all__ = ["build", "build_deck", "normalize_kind", "KINDS", "DeckResult", "assemble", "WRITE_CONCURRENCY"]

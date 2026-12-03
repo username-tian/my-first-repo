@@ -10,7 +10,7 @@ import shutil
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
-from sqlalchemy import delete, func, select, update
+from sqlalchemy import delete, func, or_, select, update
 
 from ..auth import current_user, require_role
 from ..audit import write
@@ -243,6 +243,14 @@ async def grant_add(b: GrantIn, u=Depends(require_role("sec"))):
         if dup:
             dup.can_edit = b.can_edit      # 重复授权 = 调整维度
         else:
+            # 个人库仅本人（business-logic §4，2026-12-03 补）：库主没共享给好友、也没发布过的个人库，保密管理员
+            # 不能替他授权给团队——此前只校验库存在，别人私有库里的内容一授权团队成员就能读。审核中 / 被驳回的
+            # 也算没发布。只拦新授权：存量授权照旧可以调整维度或收回。
+            from ..db import KbShare
+            if kb.scope == "personal" and kb.pub_status != "published" and not (await s.execute(
+                    select(KbShare.id).where(KbShare.kb_id == kb.id).limit(1))).first():
+                raise HTTPException(400, f"「{kb.name}」是库主的私有个人库（仅本人可见），不能授权给团队；"
+                                         "请库主先共享或发布后再授权")
             s.add(KbGrant(kb_id=b.kb_id, team_id=b.team_id, can_edit=b.can_edit,
                           granted_by=u.username, ts=_now()))
         await write(s, u.username, "kb_grant",
@@ -449,7 +457,12 @@ async def user_patch(p: UserPatch, u=Depends(require_role("sec"))):
             await write(s, u.username, "role_change",
                         f"{r.username} {old_role}->{r.role}")
         if p.active is not None:
-            r.status = "active" if p.active else "disabled"
+            # 待改密（系统管理员重置口令后）的账号：启停都不丢「必须改口令」——停用时记成
+            # disabled_reset，重新启用回到 reset；对 reset 账号再点一次启用也不把它洗成 active
+            if p.active:
+                r.status = ("reset" if r.status in ("reset", "disabled_reset") else "active")
+            else:
+                r.status = "disabled_reset" if r.status == "reset" else "disabled"
             await write(s, u.username, "account_disable" if not p.active else "account_enable",
                         r.username)
         await s.commit()
@@ -521,7 +534,8 @@ async def user_delete(username: str, u=Depends(require_role("sec"))):
         from ..db import (AccountRequest, Agent, AgentShare, AgentTask, Approval, BidTask,
                           Chunk, Conversation, DocJob, Document, FileUpload, Friendship,
                           GenJob, KbGrant, KbIngestJob, KbShare, LoginFail, LoginSession,
-                          Memory, Message, Notification, ResearchTask, SandboxJob, TeamMember)
+                          Memory, Message, Notification, RateHit, ResearchTask, SandboxJob,
+                          TeamMember)
         from ..sandbox import UPLOADS
         from .sched import purge_tasks_for_kb, purge_tasks_for_user
         _bulk = {"synchronize_session": False}   # 批量语句：被删行未加载进会话，无需回写
@@ -594,7 +608,14 @@ async def user_delete(username: str, u=Depends(require_role("sec"))):
                     delete(SandboxJob).where(SandboxJob.owner == username),      # D150：沙箱登记行一并回收
                     delete(AccountRequest).where(AccountRequest.username == username,
                                                  AccountRequest.status == "pending"),
-                    delete(LoginFail).where(LoginFail.username == username),
+                    # 登录失败计数键是「用户名|摘要」（security.lock_key）：连带回收，
+                    # 同名重建的账号不继承前任的锁定与软节流；失败流水同理（多来源判定按它算）
+                    delete(LoginFail).where(or_(
+                        LoginFail.username == username,
+                        LoginFail.username.startswith(username + "|", autoescape=True))),
+                    delete(RateHit).where(
+                        RateHit.scope == "login_fail",
+                        RateHit.key.startswith(username + "|", autoescape=True)),
                     delete(LoginSession).where(LoginSession.username == username))
         # 9) 代码工坊工作目录（uploads/codelab/<账号>/）：同名重建的账号会继承前任代码
         await asyncio.to_thread(_sh.rmtree, _os.path.join(UPLOADS, "codelab", username), True)
@@ -628,6 +649,12 @@ class PwdReset(BaseModel):
 
 @router.post("/admin/users/reset_pwd")
 async def user_reset_pwd(p: PwdReset, u=Depends(require_role("sec"))):
+    """重置业务账号的口令——保密管理员（sec）在「用户与安全」页执行（账号生命周期归 sec，
+    见 business-logic §10）。2026-12-03 加固：此前重置后对方拿着管理员定的口令就能照常使用；
+    现在重置后账号置为 reset，下次登录口令正确也只拿到受限令牌，必须先在改口令接口换成
+    自己的口令（auth.current_user 放行名单见 PWD_MUST_CHANGE）。
+    三员账号不可经界面重置（D93：能重置三员密码＝变相接管，含 sec 自己）；停用账号重置后仍是停用。"""
+    from ..auth import DISABLED_RESET_STATUS, RESET_STATUS
     from ..security import hash_pwd
     if len(p.new_password) < 8 or not any(c.isdigit() for c in p.new_password):
         raise HTTPException(400, "重置密码至少 8 位且含数字")
@@ -636,13 +663,19 @@ async def user_reset_pwd(p: PwdReset, u=Depends(require_role("sec"))):
             select(User).where(User.username == p.username))).scalar_one_or_none()
         if not r:
             raise HTTPException(404, "用户不存在")
-        _guard_admin_target(r.role, "重置密码")   # D93：sec 不能重置 sys/aud 密码（变相接管）
+        _guard_admin_target(r.role, "重置密码")   # D93：三员账号不由界面重置（含 sys 自己：改自己的走改口令）
+        if r.status in ("active", RESET_STATUS):
+            r.status = RESET_STATUS                # 在用账号：重置后须先改口令
+        elif r.status in ("disabled", DISABLED_RESET_STATUS):
+            r.status = DISABLED_RESET_STATUS       # 停用账号：重置不恢复登录，启用后仍须先改口令
+        else:
+            raise HTTPException(409, "该账号当前不是在用状态（待审批等），重置口令会同时恢复其登录，请先由保密管理员处理")
         r.pwd = await asyncio.to_thread(hash_pwd, p.new_password)   # PBKDF2：放线程池，不卡事件循环
         # 毫秒粒度（同 security.change_pwd：避免同秒签发的 token 漏吊销）
         r.pwd_changed_at = int(__import__("time").time() * 1000)  # 该用户全部旧会话即时吊销
-        await write(s, u.username, "pwd_reset", p.username)
+        await write(s, u.username, "pwd_reset", p.username, {"must_change": True})
         await s.commit()
-        return {"ok": True, "msg": f"已重置 {p.username} 密码，其全部旧会话已失效"}
+        return {"ok": True, "msg": f"已重置 {p.username} 的口令：其全部旧会话已失效，下次登录后须先设置新口令"}
 
 
 # ---------- 角色与权限（预设矩阵；自定义角色 P2）----------
@@ -1264,7 +1297,8 @@ async def mcp_servers_put(b: McpServersIn, u=Depends(require_role("sys"))):
         if not 5 <= sv.timeout <= 120:
             raise HTTPException(400, f"MCP「{sv.name}」超时须在 5-120s")
         # D148：拒绝以 sh / bash / cmd / powershell 等解释器作启动命令（argv 列表只在程序本身不是 shell 时
-        # 才是安全的）；可选目录白名单 HANHAI_MCP_CMD_ROOTS（未配置 = 不限制）。子进程环境净化见 mcp_lite.child_env
+        # 才是安全的）；目录白名单 HANHAI_MCP_CMD_ROOTS——开发模式下未配置 = 不限制，非开发模式下必须配置
+        # （2026-12-03 收紧：否则已配置的 MCP server 不启动、这里回 400）。子进程环境净化见 mcp_lite.child_env
         from ..mcp_lite import command_problem
         _why = command_problem([sv.command.strip(), *sv.args])
         if _why:
@@ -1457,7 +1491,7 @@ async def sys_status(u=Depends(require_role("sys"))):
     from .. import llm_client as _llm
     from .. import turnstats as _ts
     _snap = _ts.snapshot(recent=0)      # D137：对话负载摘要（在途 / 排队 / 首字分布 / 空答率 / 结束原因）
-    return {"version": "0.9.78",
+    return {"version": "0.9.79",
             "python": _sys.version.split()[0],
             "uptime_min": int((_time.time() - _START_TS) / 60),
             "db_bytes": db_bytes,

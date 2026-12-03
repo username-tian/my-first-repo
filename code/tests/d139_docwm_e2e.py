@@ -24,6 +24,9 @@ import urllib.error
 import urllib.request
 
 BASE = os.environ.get("BASE", "http://127.0.0.1:8000")
+import _creds as creds  # 测试口令集中取数（口令字面量已清零，见 _creds.py）
+import _cleanup as _cu  # 测试造数登记与清理（本轮「自动清理」）
+_CU_T0, _CU_T0H, _CU_T0F = _cu.stamp(), _cu.stamp_hm(), _cu.stamp_full()
 ONLY = os.environ.get("ONLY", "")
 PASS = [0, 0]
 OWNER = os.environ.get("D139_USER", "chateval")
@@ -59,7 +62,7 @@ def call(m, p, b=None, t=None, timeout=60, raw=False):
 
 
 def login(u, p=None):
-    p = p or os.environ.get("PWD_" + u.upper(), "Eval#Chat123")
+    p = p or os.environ.get("PWD_" + u.upper()) or creds.eval_pwd()
     st, r = call("POST", "/api/auth/login", {"username": u, "password": p})
     assert st == 200, (st, r)
     return r["token"]
@@ -301,5 +304,13 @@ if __name__ == "__main__":
         seg_b()
     if not ONLY or "C" in ONLY.upper():
         seg_c()
+    # ---- 清理本轮造的数据（登记→删除；单独跑同样生效，失败不影响判定） ----
+    try:
+        _cu.register("convs", owner=OWNER, since=_CU_T0)
+        _cu.register("doc_jobs", owner=OWNER, since=_CU_T0H)
+        _cu.run(db_path=os.environ.get("HANHAI_DB_PATH", ""))
+    except Exception as _e:
+        print("清理异常（不影响判定）：", str(_e)[:120])
+
     print(f"\n== D139 e2e: PASS={PASS[0]} FAIL={PASS[1]} ==")
     sys.exit(1 if PASS[1] else 0)

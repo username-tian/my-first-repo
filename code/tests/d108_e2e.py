@@ -16,6 +16,7 @@ os.environ.setdefault("HANHAI_ALLOW_DEV", "1")
 sys.path.insert(0, r"E:\hanhai\code\server")
 
 BASE = os.environ.get("BASE", "http://127.0.0.1:8000")
+import _creds as creds  # 测试口令集中取数（口令字面量已清零，见 _creds.py）
 PASS = [0, 0]
 
 
@@ -90,7 +91,7 @@ def zip_part():
     import io
     import zipfile as zf
     tok = api("POST", "/api/auth/login",
-              {"username": "chateval", "password": "Eval#Chat123"})["token"]
+              {"username": "chateval", "password": creds.eval_pwd()})["token"]
     # 建临时库
     r = api("POST", "/api/kb/spaces", {"name": "d108测试库", "note": "E2E 临时",
                                        "scope": "personal"}, token=tok)

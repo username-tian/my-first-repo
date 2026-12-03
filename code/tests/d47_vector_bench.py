@@ -13,6 +13,7 @@ import urllib.error
 import urllib.request
 
 BASE = os.environ.get("BASE", "http://127.0.0.1:8000")     # D129：环境变量化，可指向隔离实例
+import _creds as creds  # 测试口令集中取数（口令字面量已清零，见 _creds.py）
 
 # 每条事实一个关键词标记（判命中用）；文档刻意写成「条款体」——伪向量的主场
 FACTS = [
@@ -71,7 +72,8 @@ def call(m, p, b=None, t=None, timeout=60):
         return r.status, json.loads(r.read() or b"{}")
 
 
-def login(u, p="hanhai123"):
+def login(u, p=None):
+    p = creds.seed_pwd(u) if p is None else p
     st, r = call("POST", "/api/auth/login", {"username": u, "password": p})
     assert st == 200, r
     return r["token"]

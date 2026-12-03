@@ -416,7 +416,6 @@ function toggleKb(id) {
   else kbSels.value.push(id)
 }
 function setKbs(ids) { kbSels.value = [...ids] }
-function pickAssistant(v) { scene.value = v }
 function clearAssistant() { scene.value = 'qa' }
 /** 这条提问带了哪种技能 / 专家（D153：提问气泡上回显）——技能名取 /api/skills，专家名取场景表或自建专家；
  *  只有 expert_* / agent:* 是专家，通用问答、公文写作这些基础场景不挂「专家」标签 */

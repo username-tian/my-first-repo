@@ -64,6 +64,7 @@ import { api, fetchT, setToken } from '../api'
 import LogoMark from '../components/LogoMark.vue'
 import LoginDemo from './LoginDemo.vue'
 import store from '../store'
+import { pwdGate } from '../pwdgate'
 
 const appVersion = __APP_VERSION__
 const demoMode = __HH_DEMO_MODE__
@@ -72,6 +73,12 @@ const password = ref('')
 const loading = ref(false)
 const applyDlg = ref(false), applying = ref(false)
 const ap = ref({ username: '', display_name: '', dept: '', reason: '' })
+
+// 强制改密对话框里口令已改好、但自动重新登录没成时回到这里（pwdgate）：提示一句，别让人以为没改成
+if (sessionStorage.getItem('hh_pwd_set')) {
+  sessionStorage.removeItem('hh_pwd_set')
+  ElMessage.success('口令已设置，请用新口令登录')
+}
 
 async function doApply() {
   if (!ap.value.username.trim() || !ap.value.display_name.trim())
@@ -99,10 +106,13 @@ async function doLogin() {
   try {
     const r = await api('/api/auth/login', { method: 'POST', body: { username: u, password: password.value } })
     setToken(r.token)
-    // 跳转后由 Layout 落地页显示（这里弹会被 location.href 立即打断，用户看不到）
-    if (r.kicked > 0) sessionStorage.setItem('hh_login_kicked', String(r.kicked))
     store.user = r.user
     localStorage.setItem('hanhai_user', JSON.stringify(r.user))
+    // 管理员重置了口令：此时拿到的是受限令牌，进应用只会处处 403——留在本页直接弹「请设置新口令」，
+    // 改完由对话框自己登录进应用
+    if (r.user?.pwd_must_change) { pwdGate.on = true; return }
+    // 跳转后由 Layout 落地页显示（这里弹会被 location.href 立即打断，用户看不到）
+    if (r.kicked > 0) sessionStorage.setItem('hh_login_kicked', String(r.kicked))
     location.href = '/'
   } catch (e) {
     ElMessage.error(String(e.message || e))

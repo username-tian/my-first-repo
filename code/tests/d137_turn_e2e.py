@@ -24,11 +24,14 @@ import urllib.request
 from urllib.parse import urlsplit
 
 BASE = os.environ.get("BASE", "http://127.0.0.1:8765")
+import _creds as creds  # 测试口令集中取数（口令字面量已清零，见 _creds.py）
+import _cleanup as _cu  # 测试造数登记与清理（本轮「自动清理」）
+_CU_T0, _CU_T0H, _CU_T0F = _cu.stamp(), _cu.stamp_hm(), _cu.stamp_full()
 if not (BASE.endswith(":8765") or BASE.endswith(":8766")):
     raise SystemExit("REFUSE: 只对隔离实例跑（会占引擎槽位、用演示管理员号）")
 USER = os.environ.get("USER_EVAL", "chateval")
-PWD = os.environ.get("PWD_EVAL", "Eval#Chat123")
-SYS_USER, SYS_PWD = os.environ.get("SYS_USER", "sunlei"), os.environ.get("SYS_PWD", "hanhai123")
+PWD = creds.eval_pwd()
+SYS_USER, SYS_PWD = os.environ.get("SYS_USER", "sunlei"), creds.sys_pwd()
 ENGINE = int(os.environ.get("ENGINE_PORT", "8081"))
 ENGINE_NCTX = int(os.environ.get("ENGINE_NCTX", "8192"))
 MODEL = os.environ.get("MODEL", "qwen3-4b")
@@ -483,6 +486,13 @@ def main():
                 seg_ops(tok)
     finally:
         call("POST", "/api/auth/logout", {}, tok)
+    # ---- 清理本轮造的数据（登记→删除；单独跑同样生效，失败不影响判定） ----
+    try:
+        _cu.register("convs", owner=USER, since=_CU_T0)
+        _cu.run(db_path=os.environ.get("HANHAI_DB_PATH", ""))
+    except Exception as _e:
+        print("清理异常（不影响判定）：", str(_e)[:120])
+
     print(f"\n==== D137 真引擎 E2E：{PASS[0]} 通过 / {PASS[1]} 失败 ====")
     sys.stdout.flush()
     sys.exit(1 if PASS[1] else 0)

@@ -138,6 +138,7 @@ kb_id = asyncio.run(main())
 import urllib.request                                # noqa: E402
 import urllib.error                                  # noqa: E402
 BASE = os.environ.get("BASE", "http://127.0.0.1:8000")
+import _creds as creds  # 测试口令集中取数（口令字面量已清零，见 _creds.py）
 
 
 def call(m, p, b=None, t=None):
@@ -155,7 +156,7 @@ def call(m, p, b=None, t=None):
 
 try:
     tok = call("POST", "/api/auth/login",
-               {"username": "chateval", "password": os.environ.get("PWD_CHATEVAL", "Eval#Chat123")})[1]["token"]
+               {"username": "chateval", "password": creds.eval_pwd()})[1]["token"]
     st, _ = call("DELETE", f"/api/kb/spaces/{kb_id}", None, tok)
     check("清理 d99 库（HTTP 级联删除）", st == 200, st)
 except Exception as e:

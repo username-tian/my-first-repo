@@ -1,6 +1,7 @@
 import { reactive } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { api } from './api'
+import { pwdGate } from './pwdgate'
 
 // 本地缓存的用户信息解析失败（脏数据）时回退为未登录，而不是在模块加载期抛错白屏
 function cachedUser() {
@@ -42,11 +43,14 @@ const store = reactive({
   async loadMe() {
     this.user = await api('/api/me')
     localStorage.setItem('hanhai_user', JSON.stringify(this.user))
+    // 管理员重置了口令（账号 reset 状态）：受限令牌只能改口令——直接弹「请设置新口令」
+    if (this.user?.pwd_must_change) pwdGate.on = true
   },
   async logout() {
     // 登出先通知后端：吊销当前会话并入审计链。此前只清本地存储——令牌在到期前
     // （最长 60 分钟）仍然有效，登出动作也不入审计。通知失败（离线、后端未升级
     // 无此接口）不阻断本地登出；请求限 3 秒，不让界面干等
+    pwdGate.on = false
     const t = localStorage.getItem('hanhai_token')
     if (t) {
       const ac = new AbortController()

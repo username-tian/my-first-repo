@@ -19,7 +19,8 @@ import urllib.error
 import urllib.request
 
 BASE = os.environ.get("BASE", "http://127.0.0.1:8000")
-PW = os.environ.get("PWD_ADMIN", "hanhai123")          # 线上演示口令漂移时用环境变量覆盖
+import _creds as creds  # 测试口令集中取数（口令字面量已清零，见 _creds.py）
+PW = creds.seed_pwd("admin")          # 线上演示口令漂移时用 PWD_ADMIN / E2E_DEMO_PWD 覆盖（_creds 集中取数）
 OK, FAIL = [], []
 FIXED = {"org", "appearance", "sched"}
 

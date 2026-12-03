@@ -30,3 +30,19 @@ venv
 Thumbs.db
 **/Thumbs.db
 **/.DS_Store
+
+# ---- D160（生产镜像口径）禁入清单兜底：镜像只 COPY requirements.txt / hanhai_server / static ----
+# 以下内容按理不在上下文或不会被 COPY，显式排除防将来 COPY 通配符扩大时混入
+tests
+tools
+_tmp
+postman
+.postman
+pg-install
+requirements-dev.txt
+*.md
+**/*.md
+**/.env*
+**/test_*.py
+**/*_e2e.py
+**/*.db.bak*

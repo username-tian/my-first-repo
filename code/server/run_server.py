@@ -33,6 +33,9 @@ os.environ.setdefault("HANHAI_ALLOW_EXTERNAL", "1")
 #   HANHAI_SEED=1      → 空库写入演示账号与演示数据（代码默认已改为关；生产不得带出固定口令）
 os.environ.setdefault("HANHAI_ALLOW_DEV", "1")
 os.environ.setdefault("HANHAI_SEED", "1")
+# D160：接口文档三件套（/docs /redoc /openapi.json）的门控改为独立的 HANHAI_DEV_DOCS
+# （不再跟 ALLOW_DEV 走；生产镜像与交付脚本一律不设）。开发机守护显式打开，维持开发体验。
+os.environ.setdefault("HANHAI_DEV_DOCS", "1")
 
 # UTF-8 模式向下传递（2026-11-23）：uvicorn 子进程不继承解释器启动参数（-X utf8 只管
 # 本进程）；WMI 派生的守护拿不到 Agent Shell 的 PYTHONUTF8=1，子进程会回落 GBK——

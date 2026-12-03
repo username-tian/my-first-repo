@@ -20,6 +20,7 @@ except Exception:
 
 import os
 BASE = os.environ.get("BASE", "http://127.0.0.1:8000")     # D129：环境变量化，可指向隔离实例
+import _creds as creds  # 测试口令集中取数（口令字面量已清零，见 _creds.py）
 DB = r"E:\hanhai\code\server\hanhai.db"
 PREFIX = "D63"
 OK, FAIL, NOTE = [], [], []
@@ -78,7 +79,8 @@ def note(msg):
     print("NOTE " + msg)
 
 
-def login(u, p="hanhai123"):
+def login(u, p=None):
+    p = creds.seed_pwd(u) if p is None else p
     for attempt in range(3):
         st, r = _raw("POST", "/api/auth/login",
                      json.dumps({"username": u, "password": p}).encode(),

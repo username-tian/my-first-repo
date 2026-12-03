@@ -156,12 +156,14 @@ async def directory(q: str = "", u=Depends(current_user)):
 
 
 # ---------- 个人知识库 ----------
+# 生命周期接口与知识库其它接口同一道菜单闸门 require_menu("kb")（2026-12-03 补）：此前只挂登录校验——三员账号、
+# 以及被保密员关掉「知识库」菜单的账号，都能经接口直接建库 / 删库 / 共享 / 发布（页面入口拦得住，接口拦不住）。
 class KbCreate(BaseModel):
     name: str
     embed_model: str = ""         # 向量化模型（DAP：空=系统默认；同组库建议选同一个，统一检索效果）
 
 
-@router.post("/kb/spaces")
+@router.post("/kb/spaces", dependencies=[Depends(require_menu("kb"))])
 async def kb_create(b: KbCreate, u=Depends(current_user)):
     name = b.name.strip()
     if not (1 <= len(name) <= 64):
@@ -182,7 +184,7 @@ async def kb_create(b: KbCreate, u=Depends(current_user)):
         return {"id": kb.id, "name": kb.name}
 
 
-@router.delete("/kb/spaces/{kb_id}")
+@router.delete("/kb/spaces/{kb_id}", dependencies=[Depends(require_menu("kb"))])
 async def kb_delete(kb_id: int, u=Depends(current_user)):
     async with async_session() as s:
         kb = await s.get(KbSpace, kb_id)
@@ -224,7 +226,7 @@ async def _my_kb(s, kb_id: int, me: str) -> KbSpace:
     return kb
 
 
-@router.get("/kb/spaces/{kb_id}/shares")
+@router.get("/kb/spaces/{kb_id}/shares", dependencies=[Depends(require_menu("kb"))])
 async def share_list(kb_id: int, u=Depends(current_user)):
     async with async_session() as s:
         await _my_kb(s, kb_id, u.username)
@@ -233,7 +235,7 @@ async def share_list(kb_id: int, u=Depends(current_user)):
         return [{"to_user": r.to_user, "ts": r.ts} for r in rows]
 
 
-@router.post("/kb/spaces/{kb_id}/share")
+@router.post("/kb/spaces/{kb_id}/share", dependencies=[Depends(require_menu("kb"))])
 async def share_add(kb_id: int, b: ShareIn, u=Depends(current_user)):
     async with async_session() as s:
         kb = await _my_kb(s, kb_id, u.username)
@@ -255,7 +257,7 @@ async def share_add(kb_id: int, b: ShareIn, u=Depends(current_user)):
         return {"ok": True}
 
 
-@router.delete("/kb/spaces/{kb_id}/share/{username}")
+@router.delete("/kb/spaces/{kb_id}/share/{username}", dependencies=[Depends(require_menu("kb"))])
 async def share_del(kb_id: int, username: str, u=Depends(current_user)):
     async with async_session() as s:
         kb = await _my_kb(s, kb_id, u.username)
@@ -277,7 +279,7 @@ class PublishIn(BaseModel):
     org_id: int = 0
 
 
-@router.post("/kb/spaces/{kb_id}/publish")
+@router.post("/kb/spaces/{kb_id}/publish", dependencies=[Depends(require_menu("kb"))])
 async def kb_publish(kb_id: int, b: PublishIn, u=Depends(current_user)):
     if b.target not in ("org", "global"):
         raise HTTPException(400, "发布目标非法")
@@ -315,7 +317,7 @@ async def kb_publish(kb_id: int, b: PublishIn, u=Depends(current_user)):
         return {"ok": True, "status": kb.pub_status}
 
 
-@router.post("/kb/spaces/{kb_id}/unpublish")
+@router.post("/kb/spaces/{kb_id}/unpublish", dependencies=[Depends(require_menu("kb"))])
 async def kb_unpublish(kb_id: int, u=Depends(current_user)):
     """撤回发布（owner，published 状态）：转回私有。
     与双审一致——已发布库的内容要变更（增删条目），必须先撤回、改完重新走双审。"""

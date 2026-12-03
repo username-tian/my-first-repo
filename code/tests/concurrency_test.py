@@ -9,6 +9,7 @@ import urllib.request
 import httpx
 
 BASE = os.environ.get("BASE", "http://127.0.0.1:8000")     # D129：环境变量化，可指向隔离实例
+import _creds as creds  # 测试口令集中取数（口令字面量已清零，见 _creds.py）
 
 
 def login_sync(u, p):
@@ -47,7 +48,7 @@ async def scenario(name, n, fn):
 
 
 async def main():
-    tok = login_sync("zhang", "hanhai123")
+    tok = login_sync("zhang", creds.seed_pwd("zhang"))
     H = {"Authorization": "Bearer " + tok}
 
     async def s_static(c, i):
@@ -56,7 +57,7 @@ async def main():
 
     async def s_login(c, i):
         r = await c.post(BASE + "/api/auth/login",
-                         json={"username": "zhang", "password": "hanhai123"})
+                         json={"username": "zhang", "password": creds.seed_pwd("zhang")})
         r.raise_for_status()
 
     async def s_retr(c, i):
