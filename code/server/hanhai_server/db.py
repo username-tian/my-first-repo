@@ -110,6 +110,9 @@ class Chunk(Base):
     content: Mapped[str] = mapped_column(Text)
     page_no: Mapped[int] = mapped_column(Integer, default=1)
     embedding: Mapped[bytes] = mapped_column(Text, default="")  # base64(伪向量)
+    # D157 结构化切片的上下文行（「文档 › 章节 › 页码」）：向量化 / 词法索引 / 送模型时拼在正文前，
+    # 正文本身保持干净（重解析把切片拼回全文不受影响）；存量与非结构化切片为空
+    ctx: Mapped[str] = mapped_column(Text, default="")
 
 
 class ChunkTerm(Base):
@@ -376,6 +379,9 @@ class SchedTask(Base):
     name: Mapped[str] = mapped_column(String(64), default="")
     query: Mapped[str] = mapped_column(Text, default="")
     kb_id: Mapped[int] = mapped_column(ForeignKey("kb_spaces.id"))
+    # D158：多库——kb_ids 是完整清单，kb_id 恒等于其首个（外键与旧数据兼容）；model 空 = 该账号默认
+    kb_ids: Mapped[list] = mapped_column(JSON, default=list)
+    model: Mapped[str] = mapped_column(String(64), default="")
     rule: Mapped[dict] = mapped_column(JSON, default=dict)   # {kind: daily|weekly|interval, time, weekdays, hours}
     enabled: Mapped[bool] = mapped_column(Boolean, default=True)
     next_run: Mapped[str] = mapped_column(String(32), default="")
@@ -487,6 +493,9 @@ class AgentTask(Base):
     steps: Mapped[list] = mapped_column(JSON, default=list)             # [{round,tool,label,ok,brief}]
     answer: Mapped[str] = mapped_column(Text, default="")               # 最终交付（全文）
     artifact_id: Mapped[int] = mapped_column(Integer, default=0)        # 产物 job（可多个时存 steps）
+    # D158：发起时限定的知识库（空 = 不限定）与指定模型（空 = 该账号默认）
+    kb_ids: Mapped[list] = mapped_column(JSON, default=list)
+    model: Mapped[str] = mapped_column(String(64), default="")
     err: Mapped[str] = mapped_column(String(256), default="")
     created_at: Mapped[str] = mapped_column(String(32), default="")
     finished_at: Mapped[str] = mapped_column(String(32), default="")

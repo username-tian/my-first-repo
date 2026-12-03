@@ -356,8 +356,10 @@ export const researchTask = (id) => api('/api/research/tasks/' + id)
 export const researchExport = (id) => api(`/api/research/tasks/${id}/export`, { method: 'POST' })
 
 // ---------- 智能任务与站内通知（D118） ----------
-/** 长程智能体任务：丢一个目标，后台自主跑（轮询进度，完成有站内通知） */
-export const agentRun = (goal) => api('/api/agent/run', { method: 'POST', body: { goal } })
+/** 长程智能体任务：丢一个目标，后台自主跑（轮询进度，完成有站内通知）
+ *  opts（D158）：{model: 指定模型（空 = 账号默认）, kbIds: 限定知识库 id 列表（空 = 不限）} */
+export const agentRun = (goal, opts = {}) => api('/api/agent/run', {
+  method: 'POST', body: { goal, model: opts.model || '', kb_ids: opts.kbIds || [] } })
 export const agentTasks = (limit = 20) => api(`/api/agent/tasks?limit=${limit}`)
 export const agentTask = (id) => api('/api/agent/tasks/' + id)
 /** 站内通知：{unread, items:[{id,title,body,ts,read}]}；ids 空 = 全部标已读。

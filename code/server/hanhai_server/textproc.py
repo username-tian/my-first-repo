@@ -18,6 +18,7 @@ import re
 import threading
 import zipfile
 from collections import OrderedDict
+from dataclasses import dataclass
 
 from . import formats as _fmt
 from . import ocr as _ocr
@@ -488,6 +489,172 @@ def _tail_at_sentence(buf: str, overlap: int) -> str:
             best = i + 1                      # 取最靠后的句界：重叠尽量短
     tail = window[best:] if best >= 0 else buf[len(buf) - overlap:]
     return tail.strip()
+
+
+# ---------- D157 结构化切块（带标记的正文：kbparse 的输出；xlsx / csv 的 markdown 表也是这种写法） ----------
+# 思路借的是「上下文切片头」：每片带「文档 › 章节」一行，正文本身保持干净（重解析时把切片拼回全文
+# 不受影响）。上下文行存在 chunks.ctx，向量化 / 词法索引 / 送给模型时拼在正文前面，引用卡片上也能看到出处。
+
+_HEAD_LINE = re.compile(r"^(#{1,4})\s+(.+?)\s*$")
+_PAGE_LINE = re.compile(r"^【第(\d+)页】$")
+_TABLE_SEP = re.compile(r"^\|(?:\s*:?-{2,}:?\s*\|)+$")
+_QA_START = re.compile(r"^\s*(?:Q\d{0,2}|问|提问)\s*[:：．.]")
+
+
+@dataclass
+class Piece:
+    """结构化切块的一片：正文、上下文行、页码（PDF 才有）。"""
+    content: str
+    ctx: str = ""
+    pages: tuple = ()
+
+
+def has_markers(content: str) -> bool:
+    """正文里有没有结构标记（标题 / 页码 / pipe 表）。没有的走原来的 split_chunks，一个字都不变。"""
+    for ln in (content or "").split("\n"):
+        s = ln.strip()
+        if s and (_HEAD_LINE.match(s) or _PAGE_LINE.match(s) or s.startswith("|")):
+            return True
+    return False
+
+
+def indexed_text(ctx: str, content: str) -> str:
+    """切片进向量 / 词法索引、送给模型时用的文本：有上下文行就拼在正文前面。"""
+    ctx = (ctx or "").strip()
+    return f"{ctx}\n{content}" if ctx else (content or "")
+
+
+def _parse_units(content: str, size: int) -> tuple[list[tuple], str]:
+    """带标记的正文 → 单元序列 (文字, 标题路径, 页码, 种类, 层级, 是否续片)，并带标题路径与页码。
+    种类：heading / para / table。返回 (单元, 文档标题)。"""
+    units: list[tuple] = []
+    path: list[tuple[int, str]] = []
+    page: int | None = None
+    title = ""
+    lines = content.split("\n")
+    i, n = 0, len(lines)
+    while i < n:
+        s = lines[i].strip()
+        if not s:
+            i += 1
+            continue
+        m = _PAGE_LINE.match(s)
+        if m:
+            page = int(m.group(1))
+            # 页标记留在正文里（重解析把切片拼回全文时页码不丢；对话里读原文也看得到翻页）
+            units.append((s, tuple(t for _l, t in path), page, "page", 0, False))
+            i += 1
+            continue
+        m = _HEAD_LINE.match(s)
+        if m:
+            lvl, text = len(m.group(1)), m.group(2).strip()
+            if lvl == 1:                              # 「#」只留给文档标题；第二个「#」当章级标题
+                if not title:
+                    title = text
+                else:
+                    lvl = 2
+                    path = [p for p in path if p[0] < lvl] + [(lvl, text)]
+            else:
+                path = [p for p in path if p[0] < lvl] + [(lvl, text)]   # 同级替换、下级保留
+            # 标题行本身留在正文里（拼回再切时标题路径不变）；路径不含自己这一行
+            units.append((f"{'#' * lvl} {text}", tuple(t for _l, t in path), page, "heading", lvl, False))
+            i += 1
+            continue
+        if s.startswith("|"):
+            rows = []
+            while i < n and lines[i].strip().startswith("|"):
+                rows.append(lines[i].strip())
+                i += 1
+            sep = next((k for k, r in enumerate(rows) if _TABLE_SEP.match(r)), None)
+            ppath = tuple(t for _l, t in path)
+            if sep is None:                           # 没有分隔行：不是表，逐行当文字（一行都不丢）
+                units += [(r, ppath, page, "para", 0, False) for r in rows]
+                continue
+            header = "\n".join(rows[:sep] + [rows[sep]])   # 表头 + 分隔行（每组行都带，拼回再切仍是表）
+            body = rows[sep + 1:]
+            cur: list[str] = []
+            base = len(header) + 2
+            for r in body:                            # 表格按行组切片：每组都带表头
+                if cur and base + sum(len(x) + 1 for x in cur) + len(r) > size:
+                    units.append(("\n".join([header] + cur), ppath, page, "table", 0, False))
+                    cur = []
+                cur.append(r)
+            if cur:
+                units.append(("\n".join([header] + cur), ppath, page, "table", 0, False))
+            continue
+        ppath = tuple(t for _l, t in path)
+        if _QA_START.match(s):
+            # 问答块：问题与它的回答（到下一个问题 / 标题 / 页标记 / 表格为止）是同一个单元，切片时不拆开
+            block = [s]
+            while i + 1 < n:
+                nx = lines[i + 1].strip()
+                if not nx:
+                    i += 1
+                    continue
+                if _HEAD_LINE.match(nx) or _PAGE_LINE.match(nx) or nx.startswith("|") \
+                        or _QA_START.match(nx) or sum(len(b) for b in block) + len(nx) > size:
+                    break
+                block.append(nx)
+                i += 1
+            s = "\n".join(block)
+        pieces = [s] if len(s) <= size else _split_long_paragraph(s, size)
+        for k, pc in enumerate(pieces):
+            units.append((pc, ppath, page, "para", 0, k > 0))
+        i += 1
+    return units, title
+
+
+def split_marked(content: str, size: int, overlap: int, doc_title: str = "") -> list[Piece]:
+    """带标记的正文 → 切片。与 split_chunks 的差别：
+    ① 标题带路径：每片记「›」连起来的章节路径，正文里保留标题行；
+    ② 一二级标题另起一片（当前片还很短时不另起），三四级标题只在当前片过四成时另起；
+    ③ 表格按行组切片，每组都带表头与分隔行（拼回再切仍是表）；④ 「问：/Q:」与它的回答是同一个单元（问答不拆开）；
+    ⑤ 只有同一段被切开时相邻片才带重叠（结构已经把边界划清，段与段之间不重复）；
+    ⑥ 页标记【第N页】留在正文里（拼回全文、读原文时页码不丢），上下文行只记「文档 › 章节」。"""
+    units, title = _parse_units(content or "", size)
+    root = title or (doc_title or "").strip()
+    out: list[Piece] = []
+    cur: list[tuple] = []
+
+    def cur_len() -> int:
+        return sum(len(u[0]) for u in cur) + max(0, len(cur) - 1)
+
+    def flush() -> None:
+        if not cur:
+            return
+        # 路径取「片里最后一个一二级标题之后的第一段」的（没有就取第一段）：标题前带进来的零碎不决定路径
+        last_h = max((k for k, u in enumerate(cur) if u[3] == "heading" and u[4] <= 2), default=-1)
+        first = next((u for u in cur[last_h + 1:] if u[3] in ("para", "table")), None) \
+            or next((u for u in cur if u[3] in ("para", "table")), cur[-1])
+        ppath = first[1] or cur[-1][1]
+        parts = ([root] if (root and ppath) else []) + list(ppath)
+        out.append(Piece("\n".join(u[0] for u in cur), " › ".join(parts),
+                         tuple(sorted({u[2] for u in cur if u[2]}))))
+
+    for u in units:
+        if u[3] == "heading":
+            if cur and cur_len() >= size * 0.15 and (u[4] <= 2 or cur_len() >= size * 0.4):
+                flush()
+                cur = []
+            cur.append(u)
+            continue
+        if u[3] == "page":                            # 页标记不另起一片，跟着当前片走（当前片放不下才另起）
+            if cur and cur_len() + 1 + len(u[0]) > size:
+                flush()
+                cur = []
+            cur.append(u)
+            continue
+        if cur and cur_len() + 1 + len(u[0]) > size:
+            if not all(x[3] in ("heading", "page") for x in cur):
+                flush()                            # 片里只有标题 / 页标记时不单独成片：带着它们开新片（允许略超）
+                cur = []
+            if u[5] and out:                          # 同一段被切开：新片开头重复上一片结尾（句界处）
+                tail = _tail_at_sentence(out[-1].content, overlap)
+                if tail:
+                    cur.append((tail, u[1], u[2], "para", 0, True))
+        cur.append(u)
+    flush()
+    return out
 
 
 def json_loose(s: str):

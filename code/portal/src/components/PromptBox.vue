@@ -38,15 +38,17 @@
         <el-icon :size="17"><Plus /></el-icon>
       </button>
 
-      <!-- 知识范围：未选择＝直接回答；选了库＝从库里找依据并逐条注明出处 -->
-      <el-popover :placement="variant === 'hero' ? 'bottom-start' : 'top-start'" :width="316" trigger="click" popper-class="hh-pbpop">
+      <!-- 知识范围：未选择＝直接回答；选了库＝从库里找依据并逐条注明出处
+           面板往哪边开、开多高由 fitPop 按按钮上下的剩余空间定（D159：此前首页固定向下 + 固定 380 磅，窗口矮一点就被窗口底边截住） -->
+      <el-popover :placement="pop.kb.place" :width="316" trigger="click" popper-class="hh-pbpop" @before-enter="fitPop('kb')">
         <template #reference>
-          <button class="hh-pillbtn" :class="{ muted: !kbSels.length }" type="button"
-                  :title="kbSels.length ? '本次任务查找的知识范围，点击调整' : '选择知识库后，回答会从库里查找依据并注明出处；也可以在输入框里打 @'">
+          <button ref="kbBtnEl" class="hh-pillbtn" :class="{ muted: !kbSels.length }" type="button"
+                  :title="kbSels.length ? '本次任务查找的知识范围，点击调整' : '选择知识库后，回答会从库里查找依据并注明出处；也可以在输入框里打 @'"
+                  @pointerdown="fitPop('kb')">
             <el-icon :size="14"><Collection /></el-icon>知识范围：{{ scopeLabel }}<el-icon class="car" :size="12"><ArrowDown /></el-icon>
           </button>
         </template>
-        <div class="pop">
+        <div class="pop" :style="{ maxHeight: pop.kb.max + 'px' }">
           <button type="button" class="pop-i" :class="{ sel: allOn }" @click="$emit('set-kbs', kbs.map(k => k.id))">
             <el-icon :size="14"><Files /></el-icon><span class="nm">全部知识库</span><span class="tag">{{ kbs.length }} 个</span>
           </button>
@@ -60,14 +62,15 @@
       </el-popover>
 
       <!-- 模型：自动（默认）/ 高级指定（D155：「深度模式」开关已去掉——它绑死一个模型；要不要用工具由模型自己判断） -->
-      <el-popover :placement="variant === 'hero' ? 'bottom-end' : 'top-end'" :width="304" trigger="click" popper-class="hh-pbpop">
+      <el-popover :placement="pop.model.place" :width="304" trigger="click" popper-class="hh-pbpop" @before-enter="fitPop('model')">
         <template #reference>
-          <button class="hh-pillbtn" type="button" :disabled="!modelsLive"
-                  :title="modelsLive ? '模型：自动用快速档，也可以指定；查知识库、出文件、改文件这些事平台会按需要自动调用工具，不用手动切换' : '推理服务未接入，请联系系统管理员'">
+          <button ref="modelBtnEl" class="hh-pillbtn" type="button" :disabled="!modelsLive"
+                  :title="modelsLive ? '模型：自动用快速档，也可以指定；查知识库、出文件、改文件这些事平台会按需要自动调用工具，不用手动切换' : '推理服务未接入，请联系系统管理员'"
+                  @pointerdown="fitPop('model')">
             <el-icon :size="14"><Cpu /></el-icon>{{ modelLabel }}<el-icon class="car" :size="12"><ArrowDown /></el-icon>
           </button>
         </template>
-        <div class="pop">
+        <div class="pop" :style="{ maxHeight: pop.model.max + 'px' }">
           <button type="button" class="pop-i" :class="{ sel: isAuto }" @click="$emit('pick-mode', 'auto')">
             <el-icon :size="14"><Cpu /></el-icon>
             <span class="nm">自动<small class="d">用快速档模型，日常问题快速作答</small></span>
@@ -180,6 +183,29 @@ const allOn = computed(() => props.kbs.length > 0 && props.kbSels.length === pro
 const isAuto = computed(() => props.modelsLive && (!props.modelSel || props.modelSel === props.fastModel))
 const modelLabel = computed(() => !props.modelsLive ? '未接入'
   : isAuto.value ? '自动' : props.modelSel)
+
+/** 弹出面板（知识范围 / 模型）往哪边开、开多高：按按钮上下的剩余空间定——内容放得下就按原偏好（首页向下、对话页底部
+ *  向上），放不下就开向空间大的一边，面板高度按那一侧的空间封顶（装不下才在面板里滚动）。
+ *  D159（用户反馈「知识库的选取默认是下面展开，都看不全」）：此前按位置写死方向、面板固定 380 磅高，窗口矮一点
+ *  面板就被窗口底边截住。按下按钮时量一次（在弹层打开之前），before-enter 再量一次兜键盘触发。 */
+const kbBtnEl = ref(), modelBtnEl = ref()
+const POP_ROW = 38                                   // 面板一行的大致高度（磅）：估内容自然高度用
+const pop = reactive({
+  kb: { place: props.variant === 'hero' ? 'bottom-start' : 'top-start', max: 380 },
+  model: { place: props.variant === 'hero' ? 'bottom-end' : 'top-end', max: 380 },
+})
+function fitPop(kind) {
+  const el = kind === 'kb' ? kbBtnEl.value : modelBtnEl.value
+  if (!el || typeof window === 'undefined') return
+  const r = el.getBoundingClientRect(), gap = 24
+  const below = window.innerHeight - r.bottom - gap, above = r.top - gap
+  const rows = (kind === 'kb' ? props.kbs.length : props.models.length) + 2      // 首项（全部 / 自动）+ 底部链接
+  const want = rows * POP_ROW + 16
+  const preferBelow = props.variant === 'hero'
+  const useBelow = want <= (preferBelow ? below : above) ? preferBelow : below >= above
+  pop[kind].place = (useBelow ? 'bottom' : 'top') + (kind === 'kb' ? '-start' : '-end')
+  pop[kind].max = Math.max(200, Math.min(620, useBelow ? below : above) - 14)
+}
 
 // ---------- 联想菜单（/ 技能、@ 知识库）----------
 const menu = reactive({ open: false, kind: 'skill', start: 0, idx: 0, items: [] })

@@ -12,6 +12,7 @@ import asyncio
 import base64
 import datetime as dt
 import os
+import re
 
 import numpy as np
 from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
@@ -28,9 +29,10 @@ from ..seed import pseudo_vec
 # D73：文本三件套已转正迁出 textproc，私有名别名过渡（下次动 kb 顺手转正调用点）
 from ..textproc import (KB_CHUNK_OVERLAP, KB_CHUNK_SIZE,
                         extract_text_detail as _extract_text_detail,
+                        has_markers, indexed_text, split_marked,
                         split_chunks as _split_chunks,
                         unsupported_reason as _unsupported_reason)
-from .. import lexindex
+from .. import kbparse, lexindex
 from ..audit import write as audit_write
 # A7：检索管线与可见性迁出至 retrieval，embedding 客户端迁出至 embedding；
 # 本文件只保留入库/导出/库管理端点。私有名保留给既有调用点（tools/*、sched）
@@ -92,6 +94,51 @@ async def _sync_vec(s: AsyncSession, chunks: list) -> None:
                 {"v": lit, "i": ch.id})
         except Exception:
             continue
+
+
+# ---------- D157 结构化入库：版面解析 → 带上下文行的切片（四处入库同一口径） ----------
+
+_CHARS = re.compile(r"[\u3400-\u9fffA-Za-z0-9]")
+
+
+def _n_chars(s: str) -> int:
+    """实质字数（汉字 / 字母 / 数字）：比较两份解析结果时用，空白与标点不算。"""
+    return len(_CHARS.findall(s or ""))
+
+
+def _parse_summary(info: dict | None) -> dict:
+    """落进 Document.meta["parse"] 的摘要：解析后端、表格数、标题数；回落时记原因。"""
+    info = info or {}
+    if info.get("skip"):
+        return {"skip": info["skip"], "why": str(info.get("why", ""))[:120]}
+    return {"backend": info.get("backend", ""), "tables": int(info.get("tables", 0)),
+            "headings": int(info.get("headings", 0)), "pages": int(info.get("pages", 0))}
+
+
+def _is_structured(meta: dict | None) -> bool:
+    """这篇文档的正文是不是带标记的结构化正文（版面解析过）：重解析 / 按库重建时据此选切块口径。"""
+    p = (meta or {}).get("parse") if isinstance(meta, dict) else None
+    return bool(isinstance(p, dict) and not p.get("skip"))
+
+
+def _split_for_kb(content: str, title: str, structured: bool,
+                  size: int = KB_CHUNK_SIZE) -> list[tuple[str, str]]:
+    """知识库入库 / 重切的切片 (正文, 上下文行)：结构化文档走结构化切块并带上下文行；
+    其余（粘贴的文本、Excel、扫描件）走原切块，上下文行为空、切片一个字不变。"""
+    if structured and has_markers(content):
+        return [(p.content, p.ctx) for p in split_marked(content, size, KB_CHUNK_OVERLAP, title)]
+    return [(c, "") for c in _split_chunks(content, size, KB_CHUNK_OVERLAP)]
+
+
+async def _build_chunks(doc_id: int, content: str, title: str, structured: bool,
+                        embed_model: str, size: int = KB_CHUNK_SIZE) -> tuple[list[Chunk], dict]:
+    """切块 → 向量化 → Chunk 行。向量化的输入是「上下文行 + 正文」（标题与章节参与语义），
+    正文列保持干净。返回 (切片行, 向量化信息)；调用方 flush 后再 _sync_vec / lexindex.add。"""
+    pairs = _split_for_kb(content, title, structured, size)
+    einfo: dict = {}
+    embs = await embed_chunks(embed_model, [indexed_text(c, t) for t, c in pairs], einfo)
+    return [Chunk(doc_id=doc_id, chunk_no=i, content=t, ctx=c, page_no=i, embedding=embs[i - 1])
+            for i, (t, c) in enumerate(pairs, 1)], einfo
 
 
 async def _edit_ids(s: AsyncSession, u: User) -> set[int]:
@@ -223,22 +270,24 @@ async def add_document(body: DocIn, u: User = Depends(require_menu("kb"))):
             lines = [ln for ln in body.content.splitlines() if ln.strip()]
             chunks = [", ".join(lines)] if lines else []
         else:
-            chunks = _split_chunks(body.content, body.chunk_size, KB_CHUNK_OVERLAP)
-        embs = await embed_chunks(kb.embed_model or "", chunks)
-        new_chunks = []
-        for i, c in enumerate(chunks, 1):
-            nc = Chunk(doc_id=doc.id, chunk_no=i, content=c, page_no=i,
-                       embedding=embs[i - 1])
+            chunks = None                       # 正文：走统一切块（D157；粘贴的文本不做版面解析）
+        if chunks is None:
+            new_chunks, _ei = await _build_chunks(doc.id, body.content, body.title, False,
+                                                  kb.embed_model or "", body.chunk_size)
+        else:
+            embs = await embed_chunks(kb.embed_model or "", chunks)
+            new_chunks = [Chunk(doc_id=doc.id, chunk_no=i, content=c, page_no=i, embedding=embs[i - 1])
+                          for i, c in enumerate(chunks, 1)]
+        for nc in new_chunks:
             s.add(nc)
-            new_chunks.append(nc)
         await s.flush()                  # flush 后 chunk 才有 id，_sync_vec 才能回填 vec
         await _sync_vec(s, new_chunks)
         await lexindex.add(s, new_chunks)   # D152 词法倒排
         await audit_write(s, u.username, "kb_upload",
                           f"doc={doc.title}", {"kb": kb.name,
-                                               "kind": body.kind, "chunks": len(chunks)})
+                                               "kind": body.kind, "chunks": len(new_chunks)})
         await s.commit()
-        return {"id": doc.id, "title": doc.title, "kind": body.kind, "chunks": len(chunks)}
+        return {"id": doc.id, "title": doc.title, "kind": body.kind, "chunks": len(new_chunks)}
 
 
 _IMG_EXTS = (".jpg", ".jpeg", ".png", ".bmp", ".webp", ".tif", ".tiff")
@@ -342,6 +391,16 @@ async def _ingest_bytes(s, kb, name: str, data: bytes, results: list, new_chunks
         # （开发规范 §3 async 纪律；一批 PDF 入库期间全站请求与对话流都会冻结）。
         # 读不出来时带原因返回，逐文件告知用户（扫描件/加密/损坏各说各的）
         content, why = await asyncio.to_thread(_extract_text_detail, tmp.name, name)
+        # D157：知识库入库对 PDF / Word 多做一遍版面解析（表格还原、标题层级、页码 → 带上下文行的切片）。
+        # 不用它的情况：解析不出 / 超页数或超时；纯文字层里带文字识别或图纸识别结果的（那部分内容不在版面里，
+        # 用版面解析会丢）；实质字数不到纯文字层的七成。对话附件不走这条——附件原文要原样给模型 / 重新出稿。
+        parse: dict = {}
+        if content.strip() and "【图片" not in content and "【图纸识别】" not in content:
+            s_text, s_info = await asyncio.to_thread(kbparse.extract_structured, tmp.name, data)
+            if s_text and _n_chars(s_text) >= _n_chars(content) * 0.7:
+                content, parse = s_text, s_info
+            elif s_info.get("skip") in ("limit", "error"):
+                parse = s_info
         # D108 deep：图片/图纸 VL 富提取与 OCR 合并（图纸语义：标题栏/明细表）
         if deep and low.endswith(_IMG_EXTS):
             vl = await _vl_enrich(tmp.name, name, username)
@@ -356,19 +415,18 @@ async def _ingest_bytes(s, kb, name: str, data: bytes, results: list, new_chunks
     title = os.path.splitext(name)[0][:120] or name[:120]
     doc = Document(kb_id=kb.id, title=title, version=1, enabled=True,
                    updated_at=dt.datetime.now().strftime("%Y-%m-%d"),
-                   kind="doc", meta={"filename": name})
+                   kind="doc", meta={"filename": name, **({"parse": _parse_summary(parse)} if parse else {})})
     s.add(doc)
     await s.flush()
-    chunks = _split_chunks(content, KB_CHUNK_SIZE, KB_CHUNK_OVERLAP)
-    _einfo: dict = {}
-    embs = await embed_chunks(kb.embed_model or "", chunks, _einfo)
-    for i, c in enumerate(chunks, 1):
-        nc = Chunk(doc_id=doc.id, chunk_no=i, content=c, page_no=i,
-                   embedding=embs[i - 1])
+    new_rows, _einfo = await _build_chunks(doc.id, content, title, _is_structured(doc.meta),
+                                           kb.embed_model or "")
+    new_chunks.extend(new_rows)
+    for nc in new_rows:
         s.add(nc)
-        new_chunks.append(nc)
     results.append({"filename": name, "ok": True, "title": title,
-                    "doc_id": doc.id, "chunks": len(chunks),
+                    "doc_id": doc.id, "chunks": len(new_rows),
+                    **({"parse": {"tables": parse.get("tables", 0), "headings": parse.get("headings", 0)}}
+                       if _is_structured(doc.meta) else {}),
                     # 向量化降级明示：库配了真向量模型但本次调用失败/超时，暂以伪向量入库
                     **({"warn": "向量化端点超时或不可用，已暂以词袋伪向量入库（语义检索"
                                 "质量下降）；请稍后对该条目「重解析」换成真向量"}
@@ -610,24 +668,20 @@ async def reparse_document(doc_id: int, u: User = Depends(require_menu("kb"))):
         # 旧切片批量删除（原为逐个加载再逐条 DELETE）
         await s.execute(delete(Chunk).where(Chunk.doc_id == doc_id)
                         .execution_options(synchronize_session=False))
-        chunks = _split_chunks(content, KB_CHUNK_SIZE, KB_CHUNK_OVERLAP)
-        _einfo: dict = {}
-        embs = await embed_chunks(kb.embed_model or "", chunks, _einfo)
-        new_chunks = []
-        for i, c in enumerate(chunks, 1):
-            nc = Chunk(doc_id=d.id, chunk_no=i, content=c, page_no=i,
-                       embedding=embs[i - 1])
+        # D157：版面解析过的文档按结构化口径重切（标题路径 / 表格行组），其余照旧
+        new_chunks, _einfo = await _build_chunks(d.id, content, d.title, _is_structured(d.meta),
+                                                 kb.embed_model or "")
+        for nc in new_chunks:
             s.add(nc)
-            new_chunks.append(nc)
         await s.flush()                  # flush 后 chunk 才有 id，_sync_vec 才能回填 vec
         await _sync_vec(s, new_chunks)
         await lexindex.add(s, new_chunks)   # D152 词法倒排
         d.version = (d.version or 1) + 1
         d.updated_at = dt.datetime.now().strftime("%Y-%m-%d")
         await audit_write(s, u.username, "kb_doc_reparse",
-                          f"doc={d.title}", {"kb": kb.name, "chunks": len(chunks)})
+                          f"doc={d.title}", {"kb": kb.name, "chunks": len(new_chunks)})
         await s.commit()
-        return {"ok": True, "chunks": len(chunks), "version": d.version,
+        return {"ok": True, "chunks": len(new_chunks), "version": d.version,
                 "embed": _einfo.get("mode")}   # real=真向量 / fallback=向量化失败暂用伪向量
 
 
@@ -732,14 +786,10 @@ async def _run_reindex_job(job_id: int, kb_id: int, username: str) -> None:
                     continue
                 await s.execute(delete(Chunk).where(Chunk.doc_id == d.id)
                                 .execution_options(synchronize_session=False))
-                chunks = _split_chunks(content, KB_CHUNK_SIZE, KB_CHUNK_OVERLAP)
-                _einfo: dict = {}
-                embs = await embed_chunks(kb.embed_model or "", chunks, _einfo)
-                new_chunks = []
-                for i, c in enumerate(chunks, 1):
-                    nc = Chunk(doc_id=d.id, chunk_no=i, content=c, page_no=i, embedding=embs[i - 1])
+                new_chunks, _einfo = await _build_chunks(d.id, content, d.title, _is_structured(d.meta),
+                                                         kb.embed_model or "")
+                for nc in new_chunks:
                     s.add(nc)
-                    new_chunks.append(nc)
                 await s.flush()
                 await _sync_vec(s, new_chunks)
                 await lexindex.add(s, new_chunks)   # D152 词法倒排
@@ -747,7 +797,7 @@ async def _run_reindex_job(job_id: int, kb_id: int, username: str) -> None:
                 d.updated_at = dt.datetime.now().strftime("%Y-%m-%d")
                 job.done += 1
                 job.results = (list(job.results or []) + [
-                    {"doc": d.title, "ok": True, "chunks": len(chunks), "before": len(old),
+                    {"doc": d.title, "ok": True, "chunks": len(new_chunks), "before": len(old),
                      "embed": _einfo.get("mode") or "pseudo"}])[-50:]
                 await s.commit()
         async with async_session() as s:

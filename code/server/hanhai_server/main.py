@@ -84,6 +84,13 @@ async def lifespan(app: FastAPI):
             # D156 自建专家 / 技能绑定知识库（id 列表 + 用途：basis 依据 / ref 参考）
             "ALTER TABLE agents ADD COLUMN kb_ids JSON",
             "ALTER TABLE agents ADD COLUMN kb_mode VARCHAR(16) DEFAULT 'ref'",
+            # D157 结构化切片的上下文行（「文档 › 章节 › 页码」；可空，存量切片没有）
+            "ALTER TABLE chunks ADD COLUMN ctx TEXT",
+            # D158 智能任务 / 定时任务：多选知识库（id 清单）+ 指定模型
+            "ALTER TABLE agent_tasks ADD COLUMN kb_ids JSON",
+            "ALTER TABLE agent_tasks ADD COLUMN model VARCHAR(64) DEFAULT ''",
+            "ALTER TABLE sched_tasks ADD COLUMN kb_ids JSON",
+            "ALTER TABLE sched_tasks ADD COLUMN model VARCHAR(64) DEFAULT ''",
         ):
             # D81 修正：每条 DDL 独立事务——PG 下同事务首个报错（列已存在）会中止
             # 整个事务并把 create_all 的新表一并回滚（gen_jobs 消失事故的根因）
@@ -205,7 +212,7 @@ async def lifespan(app: FastAPI):
     await engine.dispose()
 
 
-APP_VERSION = "0.9.76"   # 版本号单一来源：FastAPI() 与 /healthz 共用（升版时与 admin.py /status、portal/package.json 一并改）
+APP_VERSION = "0.9.77"   # 版本号单一来源：FastAPI() 与 /healthz 共用（升版时与 admin.py /status、portal/package.json 一并改）
 
 
 def docs_urls(dev: bool) -> dict:

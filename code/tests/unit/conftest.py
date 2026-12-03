@@ -68,5 +68,6 @@ async def _wipe():
     import sqlalchemy as sa
     from hanhai_server import db
     async with db.engine.begin() as conn:
-        for t in ("sched_runs", "sched_tasks", "audit_logs", "kb_spaces", "users"):
+        for t in ("sched_runs", "sched_tasks", "agent_tasks", "notifications", "chunks", "documents",
+                  "audit_logs", "kb_spaces", "users"):
             await conn.execute(sa.text(f"DELETE FROM {t}"))

@@ -11,7 +11,7 @@ import time
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
-from sqlalchemy import case, delete, func, select
+from sqlalchemy import case, delete, func, or_, select
 
 from .. import config as cfg
 from ..audit import write
@@ -115,27 +115,33 @@ async def _execute(task_id: int) -> None:
                 # 存量任务不能再以该身份检索（藏入口不拦请求＝假权限，与接口闸门同口径）
                 if not {"sched", "kb"} <= set(cfg.effective_menus(owner.role)):
                     run.err = "创建人角色已无「定时任务」或「知识库」菜单，本次未执行——请联系保密管理员恢复权限"
-                elif t.kb_id not in await _visible_ids(s, owner):
-                    run.err = "知识库授权已变更（不再对该账号开放），本次未执行——请编辑任务重选库"
                 else:
                     from ..db import Chunk, Document, KbSpace
-                    rows = (await s.execute(
-                        select(Chunk, Document)
-                        .join(Document, Chunk.doc_id == Document.id)
-                        .where(Document.status == "active",
-                               Document.enabled == True,      # noqa: E712
-                               Document.kb_id == t.kb_id))).all()
-                    from ..embedding import query_vecs_for
-                    kb_row = await s.get(KbSpace, t.kb_id)
-                    qvs = await query_vecs_for(t.query, rows,
-                                               kb_row.embed_model if kb_row else "")
-                    hits = _rank(t.query, rows, 5, qvs)
-                    ctx = "".join(
-                        f"[{i}] {r['doc_title']} 第 {r['page_no']} 段：{r['content']}\n"
-                        for i, r in enumerate(hits, 1))
-                    run.records = hits
-                    _chain = build_chain(cfg.user_default_model(t.username), t.username)
-                    if _chain:
+                    # D158：多库任务——逐个复核授权，只跑仍对该账号开放的库；一个不剩才算授权变更
+                    vis = await _visible_ids(s, owner)
+                    ids = [k for k in _task_kbs(t) if k in vis]
+                    if not ids:
+                        run.err = "知识库授权已变更（不再对该账号开放），本次未执行——请删除后重建任务"
+                    else:
+                        rows = (await s.execute(
+                            select(Chunk, Document)
+                            .join(Document, Chunk.doc_id == Document.id)
+                            .where(Document.status == "active",
+                                   Document.enabled == True,      # noqa: E712
+                                   Document.kb_id.in_(ids)))).all()
+                        from ..embedding import query_vecs_for
+                        # 向量化模型提示取首个库的（混用不同向量化模型的库，按切片实际维度各算各的查询向量）
+                        kb_row = await s.get(KbSpace, ids[0])
+                        qvs = await query_vecs_for(t.query, rows,
+                                                   kb_row.embed_model if kb_row else "")
+                        hits = _rank(t.query, rows, 5, qvs)
+                        ctx = "".join(
+                            f"[{i}] {r['doc_title']} 第 {r['page_no']} 段：{r['content']}\n"
+                            for i, r in enumerate(hits, 1))
+                        run.records = hits
+                        # D158：任务指定了模型就用它（建任务时已校验在其对话名单内），否则该账号默认
+                        _chain = build_chain(t.model or cfg.user_default_model(t.username), t.username)
+                    if ids and _chain:      # 一个库都不剩（授权变更）时只留上面的失败原因，不进模型
                         prompt = (f"你是涉密内网知识助手，仅依据以下引用内容回答，逐条标注出处；"
                                   f"没有依据就直说不知道。\n\n引用：\n{ctx or '（无）'}\n\n问题：{t.query}")
                         _stats: dict = {}
@@ -149,7 +155,7 @@ async def _execute(task_id: int) -> None:
                                                   prompt, run.answer, scene="sched")
                         except Exception as e:
                             run.err = f"模型调用失败：{str(e)[:120]}"
-                    else:
+                    elif ids:                # 有库可查但没有模型端点 → 直接把依据交出来（模拟模式）
                         run.answer = (f"根据现行制度（命中 {len(hits)} 条依据）：\n"
                                       + "".join(f"[{i}] {r['doc_title']} 第 {r['page_no']} 段："
                                                 f"{r['content']}\n" for i, r in enumerate(hits, 1))
@@ -175,24 +181,45 @@ async def _execute(task_id: int) -> None:
 # ---------- 回收助手（删库 / 删号时由 social.admin 在同一事务内调用）----------
 
 async def purge_tasks_for_kb(s, kb_id: int, kb_name: str = "") -> int:
-    """删库前回收引用该库的定时任务（含运行记录）并通知任务主，返回移除条数。
+    """删库前回收引用该库的定时任务（含运行记录）并通知任务主，返回整条移除的条数。
 
     sched_tasks.kb_id 有外键指向 kb_spaces：不先清理，删库会在提交时外键违例（500）。
-    好友在被共享的库上建的定时任务也一并移除（库没了任务无从执行）。"""
+    好友在被共享的库上建的定时任务也一并移除（库没了任务无从执行）。
+    D158 多库任务：还选了别的库的只摘掉被删的这个继续跑（kb_id 改指剩下的首个库）；
+    只用这一个库的才整条移除。"""
+    from ..db import KbSpace
     rows = (await s.execute(
-        select(SchedTask.username, SchedTask.name).where(SchedTask.kb_id == kb_id))).all()
-    if not rows:
-        return 0
-    await s.execute(delete(SchedRun).where(SchedRun.task_id.in_(
-        select(SchedTask.id).where(SchedTask.kb_id == kb_id)))
-        .execution_options(synchronize_session=False))
-    await s.execute(delete(SchedTask).where(SchedTask.kb_id == kb_id)
-                    .execution_options(synchronize_session=False))
-    for owner, name in rows:
-        s.add(Notification(username=owner, title="定时任务已移除",
-                           body=f"「{name}」所用的知识库「{kb_name or kb_id}」已被删除，任务随之移除",
+        select(SchedTask).where(or_(SchedTask.kb_id == kb_id,
+                                    SchedTask.kb_ids.isnot(None))))).scalars().all()
+    gone: list[SchedTask] = []
+    trimmed: list[tuple[str, str, int]] = []
+    for t in rows:
+        ids = _task_kbs(t)
+        if kb_id not in ids:
+            continue
+        rest = [i for i in ids if i != kb_id]
+        if rest:
+            alive = set((await s.execute(
+                select(KbSpace.id).where(KbSpace.id.in_(rest)))).scalars().all())
+            rest = [i for i in rest if i in alive]
+        if rest:
+            t.kb_ids, t.kb_id = rest, rest[0]      # 外键改指仍存在的库
+            trimmed.append((t.username, t.name, len(rest)))
+        else:
+            gone.append(t)
+    for t in gone:
+        await s.execute(delete(SchedRun).where(SchedRun.task_id == t.id)
+                        .execution_options(synchronize_session=False))
+        await s.delete(t)
+        s.add(Notification(username=t.username, title="定时任务已移除",
+                           body=f"「{t.name}」所用的知识库「{kb_name or kb_id}」已被删除，任务随之移除",
                            ts=dt.datetime.now().strftime("%m-%d %H:%M")))
-    return len(rows)
+    for owner, name, n in trimmed:
+        s.add(Notification(username=owner, title="定时任务已调整",
+                           body=f"「{name}」所用的知识库「{kb_name or kb_id}」已被删除，"
+                                f"任务改为只在其余 {n} 个库运行",
+                           ts=dt.datetime.now().strftime("%m-%d %H:%M")))
+    return len(gone)
 
 
 async def purge_tasks_for_user(s, username: str) -> int:
@@ -328,14 +355,33 @@ async def scheduler_loop() -> None:
 class TaskIn(BaseModel):
     name: str
     query: str
-    kb_id: int
+    kb_id: int | None = None          # 单库写法（旧前端 / 脚本仍可用）；与 kb_ids 合并
+    kb_ids: list[int] | None = None   # D158：多选知识库（至少一个）
     rule: dict
     enabled: bool = True
+    model: str = ""                   # D158：指定模型（空 = 该账号默认；须在其对话名单内）
 
 
-def _task_out(t: SchedTask, kb_name: str = "") -> dict:
+def _task_kbs(t: SchedTask) -> list[int]:
+    """任务的知识库清单（D158）：优先 kb_ids；D158 之前的旧任务只有单库 kb_id。"""
+    ids: list[int] = []
+    for x in (t.kb_ids or [t.kb_id]):
+        try:
+            v = int(x)
+        except (TypeError, ValueError):
+            continue
+        if v > 0 and v not in ids:
+            ids.append(v)
+    return ids
+
+
+def _task_out(t: SchedTask, names: dict) -> dict:
+    ids = _task_kbs(t)
     return {"id": t.id, "name": t.name, "query": t.query, "kb_id": t.kb_id,
-            "kb_name": kb_name, "rule": t.rule, "rule_text": rule_text(t.rule),
+            "kb_ids": ids, "kb_name": names.get(t.kb_id, f"#{t.kb_id}"),
+            "kb_names": [names.get(i, f"#{i}") for i in ids],
+            "model": t.model or "",
+            "rule": t.rule, "rule_text": rule_text(t.rule),
             "enabled": t.enabled, "next_run": t.next_run,
             "last_run": t.last_run, "last_status": t.last_status}
 
@@ -361,7 +407,7 @@ async def list_tasks(u=Depends(current_user)):
         ).all()}
         out = []
         for t in tasks:
-            d = _task_out(t, names.get(t.kb_id, f"#{t.kb_id}"))
+            d = _task_out(t, names)
             n, ok_n = stat.get(t.id, (0, 0))
             d["runs_count"] = n
             d["ok_count"] = ok_n
@@ -376,17 +422,36 @@ async def create_task(b: TaskIn, u=Depends(current_user)):
     if not (b.name or "").strip() or not (b.query or "").strip():
         raise HTTPException(400, "名称与提问内容不能为空")
     rule = _validate_rule(b.rule)
+    ids: list[int] = []
+    for x in [b.kb_id, *(b.kb_ids or [])]:
+        try:
+            v = int(x)
+        except (TypeError, ValueError):
+            continue
+        if v > 0 and v not in ids:
+            ids.append(v)
+    if not ids:
+        raise HTTPException(400, "请选择知识库")
+    ids = ids[:20]
+    # D158：指定模型须在该账号的对话名单内（与智能任务 / 对话接口同口径，绕不过「按人开放」）
+    if b.model and b.model not in set(cfg.user_model_names(u.username, "chat")):
+        raise HTTPException(400, f"模型 {b.model} 不可用（未开放或不属于对话类型）")
     async with async_session() as s:
+        from ..db import KbSpace
         vis = await _visible_ids(s, u)
-        if b.kb_id not in vis:
+        if any(k not in vis for k in ids):
             raise HTTPException(403, "只能选择您被授权的知识库")
+        names = {k.id: k.name for k in (await s.execute(
+            select(KbSpace).where(KbSpace.id.in_(ids)))).scalars()}
         t = SchedTask(username=u.username, name=b.name.strip()[:64], query=b.query.strip()[:500],
-                      kb_id=b.kb_id, rule=rule, enabled=b.enabled,
+                      kb_id=ids[0], kb_ids=ids, model=b.model, rule=rule, enabled=b.enabled,
                       next_run=_next_run(rule, dt.datetime.now()) if b.enabled else "",
                       created_at=dt.datetime.now().strftime("%Y-%m-%d %H:%M"))
         s.add(t)
         await s.flush()
-        await write(s, u.username, "sched_add", f"{t.name} {rule_text(rule)}")
+        await write(s, u.username, "sched_add",
+                    f"{t.name} {rule_text(rule)} · 库 {'、'.join(names.get(i, f'#{i}') for i in ids)}"
+                    + (f" · {b.model}" if b.model else ""))
         await s.commit()
         return {"id": t.id}
 

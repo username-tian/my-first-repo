@@ -463,8 +463,11 @@ nav.bench { flex: none; max-height: 48%; overflow-y: auto; }
 
 /* 主区 */
 .right { position: relative; display: flex; flex-direction: column; min-width: 0; min-height: 0; }
-.main { flex: 1; overflow-y: auto; padding: 20px 22px; }
-.main.bare { padding: 0; overflow: hidden; }   /* 对话（任务工作台）页自己铺满 */
+/* D158：主区滚动条槽位常驻——内容在一屏上下切换（展开/收起详情）时纵向滚动条出现又消失，
+   可视宽度跟着变，居中的页面内容就左右挪 8px。槽位预留后宽度恒定；不支持该属性的旧内核退回常显滚动条 */
+.main { flex: 1; overflow-y: auto; padding: 20px 22px; scrollbar-gutter: stable; }
+@supports not (scrollbar-gutter: stable) { .main { overflow-y: scroll; } }
+.main.bare { padding: 0; overflow: hidden; scrollbar-gutter: auto; }   /* 对话（任务工作台）页自己铺满（不留滚动条槽） */
 .gwm { position: fixed; inset: 0; z-index: 2100; pointer-events: none; background-repeat: repeat; background-size: 240px 160px; }
 
 /* 通知弹层 */

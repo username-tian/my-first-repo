@@ -8,10 +8,11 @@
   recall    可见性 → 加载切片 → 查询向量 → D80 SQL 向量腿候选
   fuse      向量 top-N ∪ BM25 top-N → RRF(k=60) 融合序
   rerank    本机 bge-reranker 精排（不可用则融合序即终序，保留向量分供闸门分档；D147 按预算只精排前段）
-  expand    邻块扩展（A4 接入点；本轮恒等）
-  assemble  截断 top_k → records
+  expand    邻块扩展（D157：排第一的命中够强时，带上它在同一篇里的前后片，接在 top_k 之后）
+  assemble  截断 top_k → records（+ 邻片）
 
 宽取样（wide）不走融合/重排：按文档平衡取样即终序（D40）。
+切片文本统一经 _ctext：带上下文行（D157「文档 › 章节」）的切片，BM25 / 记录正文都按「上下文行 + 正文」算。
 """
 import asyncio
 import base64
@@ -37,8 +38,14 @@ from .db import (Chunk, Document, IS_PG, KbGrant, KbShare, KbSpace, Team, TeamMe
 from .embedding import _PGVEC_DIM, _default_embed_model, query_vecs_for, true_embed_texts
 from .seed import pseudo_vec
 from .textproc import bm25_tokens as _bm25_tokens
+from .textproc import indexed_text
 
 log = logging.getLogger(__name__)
+
+
+def _ctext(ch) -> str:
+    """切片进 BM25 / 记录正文的文本：有上下文行（D157）就拼在正文前面（与向量化、词法倒排同一口径）。"""
+    return indexed_text(getattr(ch, "ctx", "") or "", ch.content or "")
 
 
 # ---------- 可见性（与 social.py 的共享/发布状态机、admin.py 的团队授权联动） ----------
@@ -116,7 +123,7 @@ def _rank(query: str, rows: list, top_k: int, qvs: dict | None = None) -> list[d
     # dim 随记录返回：chat 的相关性闸门按维度取阈值（2048 伪向量 / 1024 真向量分档）
     return [{"score": round(sc, 4), "dim": len(np.frombuffer(base64.b64decode(ch.embedding),
                                                              dtype=np.float32)),
-             "content": ch.content, "page_no": ch.page_no,
+             "content": _ctext(ch), "page_no": ch.page_no,
              "doc_title": doc.title, "doc_id": doc.id}
             for sc, ch, doc in scored[:top_k] if sc > 0.02]
 
@@ -150,7 +157,7 @@ def _rank_wide(query: str, rows: list, max_docs: int = 16,
     out, used = [], 0
     for _best, doc, lst in docs[:max_docs]:
         for _sc, ch in lst:
-            txt = ch.content[:chunk_chars]
+            txt = _ctext(ch)[:chunk_chars]
             # 不带 score：归纳取样按覆盖选片，分数对用户无意义（显示 0 反而误导）
             out.append({"content": txt,
                         "page_no": ch.page_no, "doc_title": doc.title, "doc_id": doc.id})
@@ -192,11 +199,12 @@ def _bm25_rank(query: str, rows: list, top_n: int) -> list[tuple]:
     tfs: list[tuple[int, dict]] = []
     total_dl = 0
     for ch, _doc in rows:
-        _h = hash(ch.content or "")     # D152：连同内容哈希校验——切片重切 / 删除后主键可能复用（SQLite），
+        _t = _ctext(ch)                 # D157：上下文行一起进词频（与词法倒排 / 向量化同一口径）
+        _h = hash(_t)                   # D152：连同内容哈希校验——切片重切 / 删除后主键可能复用（SQLite），
         item = _tf_cache.get(ch.id)     # 只按 id 缓存会把旧词频安到新切片上
         if item is None or item[0] != _h:
             tf: dict[str, int] = {}
-            for w in _bm25_tokens(ch.content or ""):
+            for w in _bm25_tokens(_t):
                 w = sys.intern(w)
                 tf[w] = tf.get(w, 0) + 1
             item = (_h, sum(tf.values()), tf)   # 文档长度＝token 总数（含重复）
@@ -403,7 +411,7 @@ async def _rerank_scores(query: str, docs: list[str]) -> list[float | None] | No
 def _rec(ch, doc, score, scorer: str) -> dict:
     return {"score": score,
             "dim": len(np.frombuffer(base64.b64decode(ch.embedding), dtype=np.float32)),
-            "content": ch.content, "page_no": ch.page_no,
+            "content": _ctext(ch), "page_no": ch.page_no,
             "doc_title": doc.title, "doc_id": doc.id, "scorer": scorer}
 
 
@@ -531,6 +539,7 @@ class RetrContext:
     vec_cand: list | None = None             # D80 SQL 向量腿 [(sim, ch, doc)]；None=内存余弦
     order: list = field(default_factory=list)            # 融合序 [rrf, ch, doc, vec_score]
     ranked: list = field(default_factory=list)           # 精排序 [(score, scorer, ch, doc)]
+    neighbours: list = field(default_factory=list)       # D157 邻片 [(score, "neighbor", ch, doc)]
     records: list[dict] = field(default_factory=list)    # 终序
     elapsed_ms: int = 0
     narrow: bool = False       # D152：走了大库窄候选路径（压测 / 诊断用）
@@ -670,13 +679,16 @@ class Retriever:
                 if qv is not None:
                     vec.append((_cos(qv, v), ch, doc))
         vec.sort(key=lambda x: -x[0])
+        # D157：纯 BM25 命中的片也带上它真实的余弦——重排不可用 / 超出重排预算时它们按向量分过闸门，
+        # 此前恒记 0 分被直接丢掉（编号、型号这类词面精确命中恰恰常是纯 BM25 命中）
+        cos_all = {ch.id: sc for sc, ch, _doc in vec}
         vec = vec[:n_cand]
         bm = _bm25_rank(ctx.query, rows, n_cand)
         fused: dict[int, list] = {}             # chunk.id → [rrf, ch, doc, vec_score]
         for rank, (sc, ch, doc) in enumerate(vec):
             fused.setdefault(ch.id, [0.0, ch, doc, sc])[0] += 1.0 / (60 + rank + 1)
         for rank, (_sc, ch, doc) in enumerate(bm):
-            fused.setdefault(ch.id, [0.0, ch, doc, 0.0])[0] += 1.0 / (60 + rank + 1)
+            fused.setdefault(ch.id, [0.0, ch, doc, cos_all.get(ch.id, 0.0)])[0] += 1.0 / (60 + rank + 1)
         ctx.order = sorted(fused.values(), key=lambda x: -x[0])[:n_cand]
 
     async def rerank(self, ctx: RetrContext) -> None:
@@ -698,12 +710,39 @@ class Retriever:
         ctx.ranked = out
 
     async def expand(self, ctx: RetrContext, s: AsyncSession) -> None:
-        """阶段 5 · 邻块扩展。本轮恒等（A4 接入点）。"""
+        """阶段 5 · 邻片扩展（D157）。排第一的命中够强（重排分 ≥ _NB_MIN）时，把它在同一篇文档里的前后片
+        带上（合计不超过 _NB_CHARS 字、至多 2 片、已在结果里的不重复带），接在 top_k 之后——条款 / 表格被切在
+        两片里时，模型能读到完整的前后文。重排不可用时融合序的向量分与重排分不可比，不扩展；
+        归纳宽取样（top_k ≥ 8 的任务）本身片数多，也不扩展。HANHAI_RETR_NEIGHBORS=0 关闭。"""
+        if not _NB_ON or not ctx.ranked or ctx.q.top_k >= 8:
+            return
+        score, scorer, ch, _doc = ctx.ranked[0]
+        if scorer != "rerank" or score < _NB_MIN or not ch.chunk_no:
+            return
+        have = {c.id for _s, _r, c, _d in ctx.ranked[:ctx.q.top_k]}     # 只避让进得了 top_k 的；排在后面的照带
+        rows = (await s.execute(
+            select(Chunk, Document).join(Document, Chunk.doc_id == Document.id)
+            .where(Chunk.doc_id == ch.doc_id, Chunk.chunk_no.in_([ch.chunk_no - 1, ch.chunk_no + 1])))).all()
+        nb, used = [], 0
+        for c, d in sorted(rows, key=lambda x: x[0].chunk_no):
+            if c.id in have:
+                continue
+            used += len(c.content or "")
+            if used > _NB_CHARS:
+                break
+            nb.append((round(float(score) * 0.9, 4), "neighbor", c, d))
+        ctx.neighbours = nb
 
     def assemble(self, ctx: RetrContext) -> None:
-        """阶段 6 · 截断 top_k → records。"""
+        """阶段 6 · 截断 top_k → records；邻片接在后面并带 nb=1。"""
         ctx.records = [_rec(ch, doc, sc, scorer)
                        for sc, scorer, ch, doc in ctx.ranked][:ctx.q.top_k]
+        ctx.records += [{**_rec(ch, doc, sc, scorer), "nb": 1} for sc, scorer, ch, doc in ctx.neighbours]
+
+
+_NB_MIN = 0.4        # 排第一的命中的重排分至少这么多才带邻片（弱命中带出来的多半是噪声）
+_NB_CHARS = 900      # 邻片合计字数上限
+_NB_ON = os.environ.get("HANHAI_RETR_NEIGHBORS", "1") != "0"
 
 
 async def retrieve(q: RetrQuery, u: User) -> dict:

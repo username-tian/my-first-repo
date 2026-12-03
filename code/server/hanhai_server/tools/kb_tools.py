@@ -84,12 +84,18 @@ async def kb_search(args: dict, ctx) -> dict:
 
 
 @tool("list_kbs",
-      desc="列出当前账号可见的知识库名称与简介——先看有什么库再检索。",
+      desc="列出当前账号可见的知识库名称与简介——先看有什么库再检索。"
+           "用户在界面上选了知识库时，只列出所选的库。",
       params={"type": "object", "properties": {}},
       label="查看知识库列表", timeout=10)
 async def list_kbs(args: dict, ctx) -> dict:
+    # D158：本轮 / 本任务限定了库 → 只列所选库（范围用户已定，免得模型照着别的库点名再吃一次拒绝）
+    _scope = _scope_ids(ctx, False)
     async with async_session() as s:
         kbs = await visible_kbs(s, ctx.user)
+    if _scope:
+        _sel = set(_scope)
+        kbs = [k for k in kbs if k.id in _sel]
     return {"result": json.dumps([{"name": k.name, "note": (k.note or "")[:60]}
                                   for k in kbs], ensure_ascii=False)}
 

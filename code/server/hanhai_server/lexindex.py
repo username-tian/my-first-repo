@@ -13,7 +13,7 @@ import sqlalchemy as sa
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from .db import Chunk, ChunkTerm, Document, async_session
-from .textproc import bm25_tokens
+from .textproc import bm25_tokens, indexed_text
 
 TERM_MAX = 16
 _state = "unknown"       # unknown=下次查询时查库 / complete=全部切片都有词项 / incomplete=补齐中
@@ -46,10 +46,15 @@ def mark_dirty() -> None:
 
 
 async def add(s: AsyncSession, items) -> int:
-    """给刚入库的切片写词项。items：[(chunk_id, content)] 或带 id / content 属性的 Chunk 对象。返回写了几行。"""
+    """给刚入库的切片写词项。items：[(chunk_id, content)] / [(chunk_id, content, ctx)] 或带 id / content
+    （/ ctx）属性的 Chunk 对象；有上下文行的按「上下文行 + 正文」取词项（D157，与 BM25 / 向量化同一口径）。
+    返回写了几行。"""
     rows = []
     for it in items:
-        cid, content = (it if isinstance(it, tuple) else (it.id, it.content))
+        if isinstance(it, tuple):
+            cid, content = it[0], indexed_text(it[2], it[1]) if len(it) > 2 else it[1]
+        else:
+            cid, content = it.id, indexed_text(getattr(it, "ctx", ""), it.content)
         if cid is None:
             raise ValueError("切片还没有 id：先 flush 再写词项")
         rows += [ChunkTerm(term=t, chunk_id=cid) for t in terms_of(content)]
@@ -98,7 +103,7 @@ async def backfill_missing(batch: int = 500) -> int:
     while True:
         async with async_session() as s:
             rows = (await s.execute(
-                sa.select(Chunk.id, Chunk.content)
+                sa.select(Chunk.id, Chunk.content, Chunk.ctx)
                 .outerjoin(ChunkTerm, ChunkTerm.chunk_id == Chunk.id)
                 .where(ChunkTerm.chunk_id.is_(None), Chunk.id > last)
                 .order_by(Chunk.id).limit(batch))).all()

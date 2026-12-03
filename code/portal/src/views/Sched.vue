@@ -30,7 +30,7 @@
       <div v-if="!loading && !tasks.length" class="hero-empty">
         <el-icon :size="44"><AlarmClock /></el-icon>
         <h3>安排你的第一条定时任务</h3>
-        <p>选一个知识库、写一个问题，平台到点自动以你的身份检索作答——<br />
+        <p>选一个或多个知识库、写一个问题，平台到点自动以你的身份检索作答——<br />
           每日晨报、每周制度摘要、按小时轮巡，结果留痕可随时回看。</p>
         <el-button type="primary" @click="openCreate"><el-icon><Plus /></el-icon>新建定时任务</el-button>
       </div>
@@ -42,7 +42,7 @@
               <b>{{ row.name }}</b>
               <el-tag size="small" effect="plain" class="rtag">{{ ruleBadge(row.rule) }}</el-tag>
             </div>
-            <div class="tr">{{ row.rule_text }} · {{ row.kb_name }}</div>
+            <div class="tr">{{ row.rule_text }} · {{ kbLine(row) }}<template v-if="row.model"> · {{ row.model }}</template></div>
           </template>
         </el-table-column>
         <el-table-column prop="query" label="提问内容" min-width="180" show-overflow-tooltip />
@@ -99,11 +99,19 @@
                     placeholder="到点后会以你的身份在该知识库中检索并回答的问题" />
         </el-form-item>
         <el-form-item label="知识库">
-          <el-select v-model="form.kb_id" placeholder="选择知识库" style="width:100%">
+          <el-select v-model="form.kb_ids" multiple collapse-tags collapse-tags-tooltip :max-collapse-tags="2"
+                     filterable placeholder="选择知识库（可多选）" style="width:100%">
             <el-option v-for="k in kbs" :key="k.id" :value="k.id" :label="k.name">
               <span style="float:left">{{ k.name }}</span>
               <span class="optag">{{ k.tag }}</span>
             </el-option>
+          </el-select>
+        </el-form-item>
+        <!-- D158：到点回答用的模型（不选 = 账号默认） -->
+        <el-form-item label="回答模型">
+          <el-select v-model="form.model" placeholder="账号默认" style="width:100%">
+            <el-option :value="DEFAULT" :label="`账号默认${modelsDefault ? `（${modelsDefault}）` : ''}`" />
+            <el-option v-for="m in models" :key="m" :value="m" :label="m" />
           </el-select>
         </el-form-item>
         <el-form-item label="重复规则">
@@ -171,7 +179,16 @@ const tasks = ref([]), kbs = ref([]), loading = ref(false)
 const dlg = ref(false), saving = ref(false)
 const drawer = ref(false), cur = ref(null), runs = ref([]), runsLoading = ref(false)
 const tab = ref('all'), kw = ref('')
-const form = reactive({ name: '', query: '', kb_id: null, kind: 'daily', time: '08:30', weekdays: [1], hours: 6, enabled: true })
+const DEFAULT = '_default'     // 模型下拉里「账号默认」的占位值（D158；空串在下拉里会当成没选）
+const models = ref([]), modelsDefault = ref('')
+// D158：知识库多选（kb_ids）；model 为 DEFAULT 时按账号默认提交
+const form = reactive({ name: '', query: '', kb_ids: [], model: DEFAULT, kind: 'daily', time: '08:30', weekdays: [1], hours: 6, enabled: true })
+
+/** 任务行里的库名：多库任务列出全部（D158），旧任务只有 kb_name 一个 */
+function kbLine(row) {
+  const names = (row.kb_ids && row.kb_ids.length) ? row.kb_names : [row.kb_name]
+  return (names || []).filter(Boolean).join('、') || '未选知识库'
+}
 
 /* —— 概览与筛选（D56）—— */
 const runEnabled = computed(() => tasks.value.filter(t => t.enabled).length)
@@ -210,12 +227,12 @@ function relNext(next) {
   return `${day} ${next.slice(11)}（${m} 分钟后）`
 }
 const rulePreview = computed(() => {
-  const kb = kbs.value.find(k => k.id === form.kb_id)
+  const names = form.kb_ids.map(id => (kbs.value.find(k => k.id === id) || {}).name || `#${id}`)
   const when = form.kind === 'daily' ? `每天 ${form.time}`
     : form.kind === 'weekly'
       ? `每周${form.weekdays.map(d => WD[d - 1]).join('')} ${form.time}`
       : `每隔 ${form.hours} 小时`
-  return `将${when}在「${kb ? kb.name : '未选知识库'}」自动检索并回答${form.query.trim() ? `：「${form.query.trim().slice(0, 24)}${form.query.trim().length > 24 ? '…' : ''}」` : ''}，结果与引用留痕，站内通知你。`
+  return `将${when}在「${names.length ? names.join('、') : '未选知识库'}」自动检索并回答${form.query.trim() ? `：「${form.query.trim().slice(0, 24)}${form.query.trim().length > 24 ? '…' : ''}」` : ''}，结果与引用留痕，站内通知你。`
 })
 
 async function load() {
@@ -225,23 +242,31 @@ async function load() {
 }
 async function loadKbs() {
   try {
-    const list = await api('/api/kb/spaces')
+    const list = await api('/api/kb/spaces', { silent: true })
     kbs.value = list.map(k => ({ id: k.id, name: k.name, tag: k.mine ? '我的' : k.shared_to_me ? '共享' : '组织' }))
   } catch (e) { /* */ }
 }
+async function loadModels() {
+  try {
+    const m = await api('/api/llm/models', { silent: true })
+    models.value = m.models || []
+    modelsDefault.value = m.default || ''
+  } catch (e) { /* 拿不到名单：只能走账号默认 */ }
+}
 function openCreate() {
-  Object.assign(form, { name: '', query: '', kb_id: null, kind: 'daily', time: '08:30', weekdays: [1], hours: 6, enabled: true })
+  Object.assign(form, { name: '', query: '', kb_ids: [], model: DEFAULT, kind: 'daily', time: '08:30', weekdays: [1], hours: 6, enabled: true })
   dlg.value = true
 }
 async function save() {
   if (!form.name.trim() || !form.query.trim()) return ElMessage.warning('名称与提问内容必填')
-  if (!form.kb_id) return ElMessage.warning('请选择知识库')
+  if (!form.kb_ids.length) return ElMessage.warning('请选择知识库')
   const rule = form.kind === 'daily' ? { kind: 'daily', time: form.time }
     : form.kind === 'weekly' ? { kind: 'weekly', time: form.time, weekdays: form.weekdays }
     : { kind: 'interval', hours: form.hours }
   saving.value = true
   try {
-    await api('/api/sched', { method: 'POST', body: { name: form.name, query: form.query, kb_id: form.kb_id, rule, enabled: form.enabled } })
+    await api('/api/sched', { method: 'POST', body: { name: form.name, query: form.query, kb_ids: form.kb_ids,
+      model: form.model === DEFAULT ? '' : form.model, rule, enabled: form.enabled } })
     ElMessage.success('定时任务已创建' + (form.enabled ? '，将按规则自动运行' : '（已停用）'))
     dlg.value = false
     await load()
@@ -281,7 +306,7 @@ async function showRuns(row) {
   catch (e) { ElMessage.error(String(e.message || e)) }
   finally { runsLoading.value = false }
 }
-onMounted(() => { load(); loadKbs() })
+onMounted(() => { load(); loadKbs(); loadModels() })
 </script>
 
 <style scoped>
