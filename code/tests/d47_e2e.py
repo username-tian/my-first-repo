@@ -5,7 +5,6 @@
 直接跑在 dev 后端 127.0.0.1:8000（需 llama-server 8081 在线才有真向量路径）。"""
 import os
 import json
-import sqlite3
 from _db import db_conn as _db_db_conn  # D80 双库路由
 import time
 import urllib.error
@@ -100,7 +99,9 @@ def main():
     # 并发上限：设为 2 → zhang 连登 3 次 → 第 1 个 token 应被顶替（401），最新 token 可用
     st, _ = call("POST", "/api/session/policy", {"max_sessions": 2, "inactive_days": 0}, t=tsec)
     check("S4 设置并发上限=2 成功", st == 200, st)
-    t1 = login("zhang"); t2 = login("zhang"); t3 = login("zhang")
+    t1 = login("zhang")
+    login("zhang")                     # t2 被顶替，令牌本身不再使用
+    t3 = login("zhang")
     time.sleep(0.3)
     st1, _ = call("GET", "/api/chat/history", t=t1)
     st3, _ = call("GET", "/api/chat/history", t=t3)
@@ -120,7 +121,8 @@ def main():
     conn = _db_db_conn()
     conn.execute("UPDATE users SET last_active = ? WHERE username = 't_idle47'",
                  (int((time.time() - 40 * 86400) * 1000),))
-    conn.commit(); conn.close()
+    conn.commit()
+    conn.close()
     st, r = call("POST", "/api/auth/login", {"username": "t_idle47", "password": creds.created_pwd()})
     check("S10 连续40天未活跃 → 登录 403 自动停用", st == 403 and "自动停用" in str(r.get("detail", "")), (st, r))
     st, _ = call("GET", "/api/chat/history", t=tt)
@@ -178,7 +180,6 @@ def main():
             (kid,)).fetchall()
         if rows:
             import base64
-            import struct
             dims[tag] = len(base64.b64decode(rows[0][0])) // 4
     conn.close()
     check("V3 伪向量库维度 2048", dims.get("pseudo") == 2048, dims)

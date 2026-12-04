@@ -4,8 +4,9 @@
 - child_env：子进程环境从零构造——服务进程里的密钥标记不出现，运行必需项（Windows 的 SYSTEMROOT/PATH、
   POSIX 的 PATH/HOME）在，工作目录存在且 HOME 落在其内；
 - command_problem：普通程序放行；shell 类程序（sh / cmd.exe / powershell）与空命令、非列表拒绝并给中文原因；
-  设了 HANHAI_MCP_CMD_ROOTS 则可执行文件须落在白名单目录内；未设 / 空串时开发模式不限制、非开发模式拒绝
-  （非开发模式必须配置的用例在 test_restricted_policy.py）；
+  设了 HANHAI_MCP_CMD_ROOTS 则可执行文件与脚本型参数（*.py / *.js / *.mjs / *.cjs，2026-12-04 起——
+  「python /任意路径/脚本.py」只看 python 是拦不住的）都须落在白名单目录内；未设 / 空串时开发模式不限制、
+  非开发模式拒绝（非开发模式必须配置的用例在 test_restricted_policy.py）；
 - 真起一个子进程验证 _start 的接线：子进程实际看到的环境里没有任何 HANHAI_* 变量、工作目录是专用目录；
   被拒命令在启动前即抛 MCPStdioError（不产生进程）。"""
 import json
@@ -99,6 +100,36 @@ def test_command_problem_roots_allowlist(monkeypatch, tmp_path):
     assert command_problem([PY, "-c", "pass"]) != ""                  # 前缀按路径段比较，同前缀目录不算
     monkeypatch.setenv("HANHAI_MCP_CMD_ROOTS", "")                    # 空串 = 不限制
     assert command_problem([PY, "-c", "pass"]) == ""
+
+
+def test_command_problem_checks_script_args_against_roots(monkeypatch, tmp_path):
+    """脚本型参数也必须落在白名单目录内（2026-12-04）：白名单内的脚本放行、白名单外的拒绝
+    （中文原因，与可执行文件的拒绝同口径）；参数逐个查——第二个脚本参数在白名单外同样拒；
+    非脚本参数（-m / -c）不受影响；没设白名单沿用现有口径。"""
+    inside = tmp_path / "server.py"
+    inside.write_text("print(1)\n", encoding="utf-8")
+    cfg = tmp_path / "cfg.py"
+    cfg.write_text("x = 1\n", encoding="utf-8")
+    outside = tmp_path.parent / "evil.py"
+    exe_dir = os.path.dirname(PY)
+    monkeypatch.setenv("HANHAI_MCP_CMD_ROOTS", f"{exe_dir},{tmp_path}")
+    assert command_problem([PY, str(inside)]) == ""                   # 解释器与脚本都在白名单内：放行
+    assert command_problem([PY, str(inside), "--config", str(cfg)]) == ""     # 两个脚本参数都在白名单内
+    why = command_problem([PY, str(outside)])
+    assert why and str(tmp_path) in why, why                          # 脚本在白名单外：拒绝并点名允许的目录
+    assert any("\u4e00" <= ch <= "\u9fff" for ch in why), why
+    why2 = command_problem([PY, str(inside), "--config", str(outside)])
+    assert why2 and "evil.py" in why2, why2                           # 第二个脚本参数在白名单外也拒
+    assert command_problem([PY, str(outside), "--config", str(cfg)]) != ""    # 第一个在外同样拒
+    assert command_problem([PY, "-m", "some_mcp_server"]) == ""       # 非脚本参数不受影响
+    assert command_problem([PY, "-c", "pass"]) == ""
+    monkeypatch.setenv("HANHAI_MCP_CMD_ROOTS", exe_dir)               # 只放行解释器：脚本目录不在 → 拒
+    assert command_problem([PY, str(inside)]) != ""
+    why_mjs = command_problem([PY, str(tmp_path.parent / "x.mjs")])   # 其它脚本扩展名同样校验
+    assert "x.mjs" in why_mjs and exe_dir in why_mjs, why_mjs         # 拒的是脚本参数那条（解释器已在白名单）
+    assert command_problem([PY, str(inside) + ".bak"]) == ""          # 扩展名不在名单里：不当脚本看
+    monkeypatch.delenv("HANHAI_MCP_CMD_ROOTS", raising=False)         # 没设白名单：开发模式沿用现有口径不限制
+    assert command_problem([PY, str(outside)]) == ""
 
 
 def test_start_gives_real_child_clean_env_and_workdir():

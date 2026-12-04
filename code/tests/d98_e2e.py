@@ -134,7 +134,7 @@ try:
                 d = json.loads(ln.decode("utf-8", "replace")[6:])
                 if d.get("type") == "done":
                     ok_stream = True
-except Exception as e:
+except Exception:
     ok_stream = False
 check("对话流完成（30B）", ok_stream)
 st, r = call("GET", "/api/memory", None, tz)

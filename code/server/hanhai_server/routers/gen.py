@@ -1,7 +1,9 @@
 """生成类能力路由（D81 能力面板接真）：文转图 t2i / 视频制作 vid。
 
 治理约束：
-- 真实闸门是「模型服务注册了对应类型端点」（无端点 400 明确报错，能力开关只是前端入口显隐）；
+- 两道闸门（接口与入口同一道，D129）：菜单闸门 gent2i / genvid（保密管理员在「角色与权限」
+  按角色开放，提交 / 列表 / 详情 / 产物四个接口同一道，2026-12-04 打分整改 4-2 起补齐后三个——
+  此前列表 / 详情 / 产物只挂登录校验）；真实闸门是「模型服务注册了对应类型端点」（无端点 400 明确报错）；
 - 任务留痕：GenJob 表（queued/running/done/failed）+ 提交/下载写审计 + 站内通知；
 - 并发护栏：每账号每类型进行中（queued+running）≤3，超出 400 防滥用；
 - 产物带水印：PNG 右下角「内部 · 账号 · 日期」（思源黑体，涉密口径）；视频为渲染端
@@ -23,6 +25,7 @@ from ..auth import current_user
 from ..bgtask import spawn
 from ..db import GenJob, Notification, User, async_session
 from ..llm_client import gen_image, gen_video
+from ..textproc import content_sig
 
 router = APIRouter(prefix="/api/gen", tags=["gen"])
 
@@ -145,15 +148,19 @@ async def _run_gen(job_id: int, size: str = "512x512", seconds: int = 2):
                 await s.commit()
 
 
+def _need_menu(u: User, key: str, label: str):
+    """D87 菜单闸门（2026-12-04 打分整改 4-2 起提交 / 列表 / 详情 / 产物同一道）：生成属受控能力，
+    须保密管理员在「角色与权限」为本角色开放对应菜单（gent2i / genvid）——藏入口不拦请求＝假权限。
+    接口与入口同一道闸门（D129）。"""
+    if key not in cfg.effective_menus(u.role):
+        raise HTTPException(403, f"未开通「{label}」菜单，请联系保密管理员在角色与权限中开放")
+
+
 async def _submit(kind: str, body: GenIn, u: User) -> dict:
     prompt = body.prompt.strip()
     if not 0 < len(prompt) <= 2000:
         raise HTTPException(400, "提示词长度须在 1-2000 字之间")
-    # D87 菜单闸门：生成属受控能力，须保密管理员在「角色与权限」为本角色开放
-    # 对应菜单（gent2i/genvid）——此前任何人可直调 API 提交，藏入口不拦请求=假权限
-    _menu_key = {"t2i": "gent2i", "vid": "genvid"}[kind]
-    if _menu_key not in cfg.effective_menus(u.role):
-        raise HTTPException(403, f"未开通「{_KINDS[kind]}」菜单，请联系保密管理员在角色与权限中开放")
+    _need_menu(u, {"t2i": "gent2i", "vid": "genvid"}[kind], _KINDS[kind])
     if kind == "t2i" and body.size not in ("512x512", "768x768"):
         raise HTTPException(400, "尺寸仅支持 512x512 / 768x768")
     if kind == "vid" and not 1 <= body.seconds <= 5:
@@ -176,7 +183,8 @@ async def _submit(kind: str, body: GenIn, u: User) -> dict:
                    owner=u.username,
                    created_at=dt.datetime.now().strftime("%m-%d %H:%M"))
         s.add(j)
-        await write(s, u.username, f"gen_{kind}", prompt[:60])
+        await write(s, u.username, f"gen_{kind}", content_sig(prompt),
+                    {"model": body.model or cfg.user_default_model(u.username)})
         await s.commit()
         job_id = j.id
     spawn(_run_gen(job_id, body.size, body.seconds))
@@ -204,7 +212,14 @@ def _job_dict(j: GenJob) -> dict:
 
 @router.get("/jobs")
 async def list_jobs(kind: str = "", u: User = Depends(current_user)):
-    """本人生成任务列表（最近 20 条）。"""
+    """本人生成任务列表（最近 20 条）。菜单口径与提交一致：按 kind 参数判 gent2i / genvid；
+    不带 kind（混合列表）须两个菜单任一在册。"""
+    if kind == "t2i":
+        _need_menu(u, "gent2i", _KINDS["t2i"])
+    elif kind == "vid":
+        _need_menu(u, "genvid", _KINDS["vid"])
+    elif not {"gent2i", "genvid"} & set(cfg.effective_menus(u.role)):
+        _need_menu(u, "gent2i", _KINDS["t2i"])
     async with async_session() as s:
         q = select(GenJob).where(GenJob.owner == u.username)
         if kind in ("t2i", "vid"):
@@ -215,19 +230,27 @@ async def list_jobs(kind: str = "", u: User = Depends(current_user)):
 
 @router.get("/jobs/{job_id}")
 async def job_status(job_id: int, u: User = Depends(current_user)):
+    # 菜单先于 404（与依赖式闸门同口径）：两个生成菜单都不在册 → 403，探不到任务存在性；
+    # 有任一菜单才落到资源判定的 404，再按任务自身 kind 细判菜单
+    if not {"gent2i", "genvid"} & set(cfg.effective_menus(u.role)):
+        raise HTTPException(403, "未开通「文生图 / 视频制作」菜单，请联系保密管理员在角色与权限中开放")
     async with async_session() as s:
         j = await s.get(GenJob, job_id)
         if not j or j.owner != u.username:
             raise HTTPException(404, "任务不存在")   # 资源型 404：不泄露他人任务存在性
+        _need_menu(u, "gent2i" if j.kind == "t2i" else "genvid", _KINDS.get(j.kind, j.kind))
         return _job_dict(j)
 
 
 @router.get("/jobs/{job_id}/artifact")
 async def job_artifact(job_id: int, u: User = Depends(current_user)):
+    if not {"gent2i", "genvid"} & set(cfg.effective_menus(u.role)):
+        raise HTTPException(403, "未开通「文生图 / 视频制作」菜单，请联系保密管理员在角色与权限中开放")
     async with async_session() as s:
         j = await s.get(GenJob, job_id)
         if not j or j.owner != u.username:
             raise HTTPException(404, "任务不存在")
+        _need_menu(u, "gent2i" if j.kind == "t2i" else "genvid", _KINDS.get(j.kind, j.kind))
         if j.status == "running" or j.status == "queued":
             raise HTTPException(409, "产物仍在生成中，请稍候再试")
         if not j.artifact or not os.path.isfile(j.artifact):

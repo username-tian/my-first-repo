@@ -7,17 +7,41 @@ on:
     branches: [main]
 
 # D129：此前这份 CI 实际跑不起来——安装的依赖与 requirements.txt 对不上，导入检查不设开发模式
-# （config 的启动闸直接抛错），且不跑任何测试。现在四件事：静态检查、单元测试、语法与导入检查、钩子自检，
-# 全程只连临时 SQLite，不需要 PostgreSQL / 模型 / 任何密钥。
+# （config 的启动闸直接抛错），且不跑任何测试。现在五件事：静态检查、单元测试（临时 SQLite）、
+# 迁移用例在 services 的 PostgreSQL 16 上实跑一遍、语法与导入检查、钩子自检。
+# 业务进程仍全程只连临时 SQLite、不需要任何密钥；PostgreSQL 只被 unit/test_pg_migrations.py 经
+# HANHAI_TEST_PG_*（变量说明见 code/tests/conftest.py）直连，用于数据库版本化迁移（D160）的真 PG 覆盖。
 env:
   HANHAI_ALLOW_DEV: "1"        # 仅放行 SQLite 回落；不放种子数据（HANHAI_SEED 保持关）
   HANHAI_FORCE_SQLITE: "1"
   HANHAI_DB_PATH: ${{ github.workspace }}/.ci/ci.db
+  # 迁移实跑用的 PG 连接信息，只走环境变量、不写进任何 .py。口令只是本次 job 里一次性容器的口令，
+  # 不是任何真实凭据；services 里引用不了 env 上下文，只能与下面 POSTGRES_PASSWORD 同值两处写。
+  HANHAI_TEST_PG_HOST: "127.0.0.1"
+  HANHAI_TEST_PG_PORT: "5432"
+  HANHAI_TEST_PG_USER: "postgres"
+  HANHAI_TEST_PG_PASSWORD: "ci-throwaway-pg16"
+  HANHAI_TEST_PG_DB: "hanhai_ci"
 
 jobs:
   backend:
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    services:
+      # 迁移实跑用 PG（大版本 16，与交付一致）；只在本 job 生命周期内存在，用完即弃。
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: ci-throwaway-pg16      # 与 HANHAI_TEST_PG_PASSWORD 同值（见上）
+          POSTGRES_DB: hanhai_ci
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 10
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -31,7 +55,8 @@ jobs:
           pip install --quiet -r code/server/requirements.txt -r code/server/requirements-dev.txt
 
       - name: 静态检查（ruff，按 code/server/ruff.toml）
-        run: ruff check code/server/hanhai_server code/tests/unit --config code/server/ruff.toml
+        # 2026-12-04 起范围含整个 code/tests（端到端脚本同受静态检查；此前只查 hanhai_server 与 tests/unit）
+        run: ruff check code/server/hanhai_server code/tests --config code/server/ruff.toml
 
       - name: 提交前钩子自检（与 .githooks/pre-commit 同一份脚本在 Linux 上跑一遍）
         # 钩子只做 ruff + 内存语法编译（不连库、不写 .pyc）。放到 CI 里是为了让它的 sh 兼容性
@@ -47,7 +72,7 @@ jobs:
           cd code/server
           python -c "import asyncio, json; from hanhai_server import codesandbox as c; print('本机隔离能力：', json.dumps(asyncio.run(c.status(force=True)), ensure_ascii=False))"
 
-      - name: 单元测试（临时 SQLite，不连任何真实库）
+      - name: 单元测试（业务进程只连临时 SQLite；迁移用例另在 services 的 PostgreSQL 16 上实跑一遍）
         run: |
           cd code/tests
           python -m pytest

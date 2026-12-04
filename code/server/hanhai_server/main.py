@@ -26,6 +26,15 @@ from .routers import sbox as sbox_api
 from . import experts, sandbox, security, skills
 
 
+async def _recover_zombies(msg: str, recover) -> int:
+    """启动期僵尸任务回收的公共句式（此前四段近似代码各写一遍，打分 3-3）：跑模块的回收函数，
+    恢复数非零时打一行启动日志（msg 用 {} 占位恢复数）。返回恢复数。"""
+    n = await recover()
+    if n:
+        print(f"[hanhai] 已恢复 {msg.format(n)}")
+    return n
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     # sys 在页面发起的恢复：暂存副本在首个数据库连接前原子替换（重启生效；
@@ -59,28 +68,21 @@ async def lifespan(app: FastAPI):
     async with async_session() as s:
         from .seed import seed
         await seed(s)
-    # 僵尸任务恢复：上次进程退出时遗留的 running 任务重置为 failed
+    # 僵尸任务恢复：上次进程退出时遗留的 running 任务重置为 failed。
+    # 沙箱 / 标书 / 智能体 / 科研四类同一句式，收进 _recover_zombies（打印文案保持原样，
+    # 运维 grep 启动日志不受影响）：
+    from .routers.agent_tasks import recover_zombie_tasks as _rz_agent   # D107：不留假活动
+    from .routers.bid import recover_zombie_tasks as _rz_bid
+    from .routers.research import recover_zombie_tasks as _rz_research   # D123：立项/结题审查、申报成册
     from .sandbox import recover_zombie_jobs
-    recovered = await recover_zombie_jobs()
-    if recovered:
-        print(f"[hanhai] 已恢复 {recovered} 个僵尸任务（running → failed）")
-    from .routers.bid import recover_zombie_tasks
-    recovered_bid = await recover_zombie_tasks()
-    if recovered_bid:
-        print(f"[hanhai] 已恢复 {recovered_bid} 个僵尸标书任务")
-    # D107 长程智能体任务：上次进程遗留的 running → failed（不留假活动）
-    from .routers.agent_tasks import recover_zombie_tasks as _recover_agent
-    _ra = await _recover_agent()
-    if _ra:
-        print(f"[hanhai] 已恢复 {_ra} 个中断的智能体任务（标记失败）")
-    # D123 科研任务僵尸回收（立项/结题审查、申报成册）
-    from .routers.research import recover_zombie_tasks as _recover_research
-    _rr = await _recover_research()
-    if _rr:
-        print(f"[hanhai] 已恢复 {_rr} 个中断的科研任务（标记失败）")
+    await _recover_zombies("{} 个僵尸任务（running → failed）", recover_zombie_jobs)
+    await _recover_zombies("{} 个僵尸标书任务", _rz_bid)
+    await _recover_zombies("{} 个中断的智能体任务（标记失败）", _rz_agent)
+    await _recover_zombies("{} 个中断的科研任务（标记失败）", _rz_research)
     # 生成任务与批量入库任务同样回收——此前启动恢复只覆盖上面 4 张任务表：
     # gen_jobs / kb_ingest_jobs 重启后永远停在 running。前者还占着「每账号进行中 ≤3」
-    # 的名额，攒够后该用户再也提交不了；后者让前端的进度轮询永不退出
+    # 的名额，攒够后该用户再也提交不了；后者让前端的进度轮询永不退出。
+    # 这一段结束态与话术都不同（入库标 done 并补说明、生成标 failed），不并入上式。
     from sqlalchemy import select as _sel_j, update as _sa_update
     from .db import GenJob, KbIngestJob
     _now = __import__("datetime").datetime.now().strftime("%Y-%m-%d %H:%M:%S")
@@ -128,7 +130,7 @@ async def lifespan(app: FastAPI):
     await engine.dispose()
 
 
-APP_VERSION = "0.9.80"   # 版本号单一来源：FastAPI() 与 /healthz 共用（升版时与 admin.py /status、portal/package.json 一并改）
+APP_VERSION = "0.9.81"   # 版本号单一来源：FastAPI() 与 /healthz 共用（升版时与 admin.py /status、portal/package.json 一并改）
 
 
 def docs_urls(dev_docs: bool) -> dict:

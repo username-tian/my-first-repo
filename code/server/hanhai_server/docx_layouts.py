@@ -326,6 +326,7 @@ class _Doc:
         self.st = st
         self.doc = Document()
         self.warnings: list[str] = []
+        self._pending_break = False
         sec = self.doc.sections[0]
         sec.page_width, sec.page_height = Cm(21.0), Cm(29.7)
         sec.top_margin, sec.bottom_margin = Cm(MARGIN_TOP), Cm(MARGIN_BOTTOM)
@@ -418,13 +419,24 @@ class _Doc:
             p = doc.add_paragraph()
             _fmt(p, align=WD_ALIGN_PARAGRAPH.CENTER, line=st.line_pt + 6)
             _fonts(p.add_run(who), st.font_h2, st.sz_body)
-        doc.add_page_break()
+        self._break()
+
+    def _break(self) -> None:
+        """下一部分另起一页。不插入只含分页符的空段落：目录正好排满一页时，那个空段落会被挤到下一页、留下一张白页
+        （实测 21 条目录的 PDF 第 3 页空白）；改成给下一部分的第一个段落设「段前分页」，怎么排都不会多出白页。"""
+        self._pending_break = True
+
+    def _after_break(self, p) -> None:
+        if self._pending_break:
+            p.paragraph_format.page_break_before = True
+            self._pending_break = False
 
     def toc(self, entries: list[dict], page_map: dict | None, *, field: bool, depth: int) -> None:
         st, doc = self.st, self.doc
         if not entries:
             return
         p = doc.add_paragraph()
+        self._after_break(p)
         _fmt(p, align=WD_ALIGN_PARAGRAPH.CENTER, line=st.line_pt, before=6, after=12)
         _fonts(p.add_run(TOC_TITLE), st.font_h1, st.sz_body + 4, bold=True)
         if field:                                             # TOC 域：开头单独一段，缓存结果 = 下面的静态条目，收尾挂在最后一条上
@@ -458,11 +470,12 @@ class _Doc:
                 e = OxmlElement("w:fldChar")
                 e.set(qn("w:fldCharType"), "end")
                 r._r.append(e)
-        doc.add_page_break()
+        self._break()
 
     def summary(self, summary: dict) -> None:
         st, doc = self.st, self.doc
         p = doc.add_paragraph()
+        self._after_break(p)
         _fmt(p, align=WD_ALIGN_PARAGRAPH.CENTER, line=st.line_pt, before=6, after=12)
         _fonts(p.add_run(SUMMARY_TITLE), st.font_h1, st.sz_body + 4, bold=True)
         head = _clean((summary or {}).get("headline"))
@@ -477,6 +490,7 @@ class _Doc:
     def heading(self, level: int, label: str) -> None:
         st = self.st
         p = self.doc.add_heading("", level=level)
+        self._after_break(p)
         _fmt(p, line=st.line_pt, before=12 if level == 1 else 8, after=6 if level == 1 else 4, keep_next=True)
         ea = {1: st.font_h1, 2: st.font_h2, 3: st.font_h3}[level]
         sz = {1: st.sz_h1, 2: st.sz_h2, 3: st.sz_body}[level]
@@ -619,8 +633,9 @@ class _Doc:
         sources = [_clean(s) for s in (sources or []) if _clean(s)]
         if not todo and not sources:
             return
-        doc.add_page_break()
+        self._break()
         p = doc.add_paragraph()
+        self._after_break(p)
         _fmt(p, align=WD_ALIGN_PARAGRAPH.CENTER, line=st.line_pt, before=6, after=12)
         _fonts(p.add_run(APPENDIX_TITLE), st.font_h1, st.sz_body + 4, bold=True)
         if todo:
@@ -685,7 +700,7 @@ def build_docx(spec: dict, *, style_params: dict | None = None, owner: str = "",
         d.toc(entries, page_map, field=toc_field, depth=depth)
     if spec.get("summary"):
         d.summary(spec["summary"])
-        d.doc.add_page_break()
+        d._break()
     no_table = 0
     hs = headings_of(spec)
     for s, h in zip([x for x in spec.get("sections") or [] if isinstance(x, dict)], hs):
@@ -699,8 +714,9 @@ def build_docx(spec: dict, *, style_params: dict | None = None, owner: str = "",
             elif t in ("bullets", "numbered"):
                 d.items(t, b.get("items") or [])
             elif t == "table":
-                no_table += 1
-                d.table(b, no_table)
+                if b.get("rows") and b.get("columns"):         # 没有行 / 列的表画不出来：跳过，也不计入表数
+                    no_table += 1
+                    d.table(b, no_table)
             elif t == "callout":
                 d.callout(b)
             elif t == "kpi":
@@ -764,7 +780,7 @@ def estimate_pages(spec: dict, style_params: dict | None = None) -> tuple[dict, 
     hs = headings_of(spec)
     entries = toc_entries(spec, st) if spec.get("toc", True) is not False else []
     used = float(len(entries) + 2)                           # 封面 1 页 + 目录
-    page = 2 + math.ceil(used / lpp)
+    page = 2 + (math.ceil(used / lpp) if entries else 0)      # 没有目录时不给目录留页（封面 1 页，摘要 / 正文紧接其后）
     if spec.get("summary"):
         page += 1
     page_map: dict[int, int] = {}

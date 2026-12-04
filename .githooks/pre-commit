@@ -21,12 +21,12 @@ fi
 
 echo "[pre-commit] ruff ..."
 if command -v ruff >/dev/null 2>&1; then
-    ruff check code/server/hanhai_server code/tests/unit --config code/server/ruff.toml || {
+    ruff check code/server/hanhai_server code/tests --config code/server/ruff.toml || {
         echo "[pre-commit] 静态检查未通过，提交已拒绝。"
         exit 1
     }
 else
-    "$PY" -m ruff check code/server/hanhai_server code/tests/unit --config code/server/ruff.toml || {
+    "$PY" -m ruff check code/server/hanhai_server code/tests --config code/server/ruff.toml || {
         echo "[pre-commit] 静态检查未通过（或 python 环境里没装 ruff：pip install -r code/server/requirements-dev.txt），提交已拒绝。"
         exit 1
     }

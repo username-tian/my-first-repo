@@ -121,3 +121,67 @@ def path_matches(doc_path, route_path):
     if len(ds) > len(rs):
         return False
     return all(a.startswith("{") or b.startswith("{") or a == b for a, b in zip(ds, rs))
+
+
+def route_guards(app):
+    """每条路由的守卫链（2026-12-04 打分整改 4-2，供 test_route_guards 自检用）。
+
+    递归展开 Depends：require_menu / require_role 闭包（qualname 定名，closure 里取键）、
+    _menu_user（codelab / research 的函数内菜单闸门）一路追到 current_user；路由级
+    dependencies 与端点签名默认值都走一遍。返回 [(方法, 路径, 描述)]，描述形如：
+      "current_user + menu(kb,chat)" / "current_user + role(sec)" / "PUBLIC"
+    login = 描述含 "current_user"；公开 = "PUBLIC"。"""
+    import inspect
+
+    def chain(fn, seen):
+        found = []
+        if fn in seen or not callable(fn):
+            return found
+        seen.add(fn)
+        base = getattr(fn, "__qualname__", "?").split(".")[0]
+        cells = []
+        for c in (getattr(fn, "__closure__", None) or ()):
+            try:
+                cells.append(c.cell_contents)
+            except ValueError:
+                pass
+        if base == "current_user":
+            found.append("current_user")
+        elif base == "_menu_user":
+            found.append("menu_user_fn")       # 函数体内判菜单，链上仍有 current_user
+        elif base == "require_menu":
+            found.append("menu(" + ",".join(str(x) for x in cells) + ")")
+        elif base == "require_role":
+            found.append("role(" + ",".join(str(x) for x in cells) + ")")
+        try:
+            sig = inspect.signature(fn)
+        except (TypeError, ValueError):
+            return found
+        for v in sig.parameters.values():
+            f = getattr(v.default, "dependency", None)
+            if f is not None:
+                found.extend(chain(f, seen))
+        return found
+
+    out = []
+    for m, p, r in iter_routes(app):
+        if not p.startswith("/api/"):
+            continue
+        deps: list[str] = []
+        for dd in (getattr(r, "dependencies", None) or []):
+            f = getattr(dd, "dependency", None)
+            if f is not None:
+                deps.extend(chain(f, set()))
+        ep = getattr(r, "endpoint", None)
+        if ep is not None:
+            try:
+                sig = inspect.signature(ep)
+            except (TypeError, ValueError):
+                sig = None
+            if sig:
+                for v in sig.parameters.values():
+                    f = getattr(v.default, "dependency", None)
+                    if f is not None:
+                        deps.extend(chain(f, set()))
+        out.append((m, p, " + ".join(sorted(set(deps))) or "PUBLIC"))
+    return out

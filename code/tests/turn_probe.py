@@ -54,10 +54,10 @@ def turn(tok, q, conv, tools):
             else:
                 marks.setdefault(t, time.time() - t0)
     marks["closed"] = time.time() - t0
-    f, l, c = marks.get("first", -1), marks.get("last", -1), marks["closed"]
+    f, last, c = marks.get("first", -1), marks.get("last", -1), marks["closed"]
     an = marks.get("answered", -1)        # D128：回答落库即解锁界面（流尾的追问建议不再锁住输入）
     tag = "工具开" if tools else "快路径"
-    print(f"  [{tag}] {q[:16]:<16} 首字 {f:6.2f}s | 末字 {l:6.2f}s | 解锁 {an:6.2f}s | 流关闭 {c:6.2f}s | "
+    print(f"  [{tag}] {q[:16]:<16} 首字 {f:6.2f}s | 末字 {last:6.2f}s | 解锁 {an:6.2f}s | 流关闭 {c:6.2f}s | "
           f"解锁后尾巴 {c - an:5.2f}s | {chars} 字 | suggest={'suggest' in marks}")
     return conv_id
 

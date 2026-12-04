@@ -11,6 +11,9 @@ MCP server 继承服务进程的整份环境（JWT 签名密钥、PG 连接串�
 直接配成命令（argv 列表对 shell 就是任意命令执行）。现在：环境由 codesandbox.sandbox_env
 从零构造、工作目录换成专用目录；shell 类程序一律拒绝；目录白名单 HANHAI_MCP_CMD_ROOTS
 （开发机可选；非开发模式必须配置，2026-12-03 起——未配置时 MCP 一律不启动）。
+2026-12-04：脚本型参数（*.py / *.js / *.mjs / *.cjs）同样校验目录——「python /任意路径/脚本.py」
+只看 python 在不在白名单里是拦不住的，脚本本身也必须落在白名单目录内；参数逐个查，
+两个脚本参数（如 python a.py --config b.py）都得在白名单内。
 """
 import asyncio
 import itertools
@@ -27,6 +30,9 @@ _WORKDIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__
 # 程序本身是 shell 时列表照样等于任意命令（sh -c "…"、cmd /c …）
 _SHELLS = frozenset({"sh", "bash", "dash", "zsh", "ksh", "fish", "cmd", "powershell", "pwsh",
                      "wscript", "cscript", "mshta"})
+# 脚本型参数的扩展名（小写）：参数里以这些结尾的路径视为「要被解释器执行的脚本」，与可执行文件
+# 同样受白名单约束（2026-12-04）
+_SCRIPT_EXTS = (".py", ".js", ".mjs", ".cjs")
 
 
 class MCPStdioError(RuntimeError):
@@ -51,11 +57,24 @@ def _under(path: str, root: str) -> bool:
     return path == r or path.startswith(r.rstrip(os.sep) + os.sep)
 
 
+def _script_outside_roots(command: list, roots: list) -> str:
+    """命令参数里第一个不在白名单目录内的脚本型路径；以 _SCRIPT_EXTS 结尾的参数**逐个**查
+    （「python a.py --config b.py」两个都得在白名单内）。abspath 不要求文件真实存在：
+    启动前再校验一次时口径不变，不存在的路径 fail-closed。"""
+    for a in command[1:]:
+        if isinstance(a, str) and os.path.splitext(a)[1].lower() in _SCRIPT_EXTS:
+            sp = os.path.normcase(os.path.abspath(a))
+            if not any(_under(sp, r) for r in roots):
+                return a
+    return ""
+
+
 def command_problem(command) -> str:
     """D148：命令可直接执行时返回空串，否则返回给 400 用的中文原因（保存配置与启动前共用一把尺子）。
-    HANHAI_MCP_CMD_ROOTS：逗号分隔的目录前缀（建议绝对路径），设了则可执行文件必须落在其一之下。
-    没设 / 为空时：开发机（config.DEV_MODE）不限制；其余一律拒绝——生产模式必须配置目录白名单
-    （2026-12-03 起；此前任何模式下未设都 = 不限制）。"""
+    HANHAI_MCP_CMD_ROOTS：逗号分隔的目录前缀（建议绝对路径），设了则可执行文件**与脚本型参数**
+    （*.py / *.js / *.mjs / *.cjs，2026-12-04 起，逐个查——「python /任意路径/脚本.py」只看 python
+    是拦不住的）必须落在其一之下。没设 / 为空时：开发机（config.DEV_MODE）不限制；其余一律拒绝——
+    生产模式必须配置目录白名单（2026-12-03 起；此前任何模式下未设都 = 不限制）。"""
     if not isinstance(command, list) or not command:
         return "MCP 启动命令必须是非空的参数列表"
     if not isinstance(command[0], str) or not command[0].strip():
@@ -71,6 +90,10 @@ def command_problem(command) -> str:
         exe = os.path.normcase(os.path.abspath(_exe(command)))
         if not any(_under(exe, r) for r in roots):
             return f"MCP 命令「{command[0]}」不在允许的目录内（仅限：{', '.join(roots)}）"
+        script = _script_outside_roots(command, roots)
+        if script:
+            return (f"MCP 命令参数「{script}」是脚本路径，不在允许的目录内（仅限：{', '.join(roots)}）；"
+                    "解释器在白名单里不等于脚本也在，请把脚本放进允许的目录")
     return ""
 
 

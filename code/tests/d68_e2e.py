@@ -7,7 +7,6 @@
 """
 import json
 import os
-import sqlite3
 from _db import db_conn  # D80 双库路由
 import urllib.error
 import urllib.request
@@ -44,8 +43,8 @@ def check(name, cond, extra=""):
 
 def chat(t, body):
     st, raw = call("POST", "/api/chat/stream", body, t, timeout=300)
-    ds = [json.loads(l[6:]) for l in raw.decode("utf-8", "replace").splitlines()
-          if l.startswith("data: ")] if isinstance(raw, bytes) else []
+    ds = [json.loads(ln[6:]) for ln in raw.decode("utf-8", "replace").splitlines()
+          if ln.startswith("data: ")] if isinstance(raw, bytes) else []
     ans = "".join(d.get("text", "") for d in ds if d["type"] == "delta")
     sug = next((d.get("items") for d in ds if d["type"] == "suggest"), None)
     tools = [d.get("label") for d in ds if d["type"] == "tool"]

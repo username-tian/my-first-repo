@@ -102,7 +102,8 @@ def render_sheet(ws, sh: dict, st: Style, book_title: str) -> dict:
     # 第 1 行：标题（表名 + 用途），合并居中
     purpose = _clean(sh.get("purpose"))
     ws.cell(row=TITLE_ROW, column=1, value=_clean(sh.get("name")) + (f"　{purpose}" if purpose else ""))
-    ws.merge_cells(f"A{TITLE_ROW}:{last_col}{TITLE_ROW}")
+    if n > 1:
+        ws.merge_cells(f"A{TITLE_ROW}:{last_col}{TITLE_ROW}")
     c = ws.cell(row=TITLE_ROW, column=1)
     c.font = Font(name=st.title_font, size=st.sz + 4, bold=True, color=st.accent)
     c.alignment = Alignment(horizontal="left", vertical="center")
@@ -119,20 +120,30 @@ def render_sheet(ws, sh: dict, st: Style, book_title: str) -> dict:
         c.border = border
         numeric.append(str(col.get("type") or "text") == "number")
     ws.row_dimensions[HEADER_ROW].height = 24
+    # 文字列里成列的「=…」是设计好的文字公式（如两个姓名列拼接）；零星一格以 = 开头的按文字存，不当公式执行
+    text_formula_cols = set()
+    for j, key in enumerate(keys, 1):
+        if not numeric[j - 1]:
+            filled = [r.get(key) for r in rows]
+            filled = [v for v in filled if v not in (None, "")]
+            hits = sum(1 for v in filled if _is_formula(v))
+            if hits >= 2 and hits * 2 >= len(filled):
+                text_formula_cols.add(j)
     # 数据行
     formulas = 0
     for i, row in enumerate(rows):
         r = FIRST_DATA_ROW + i
         for j, key in enumerate(keys, 1):
             v = row.get(key)
-            if _is_formula(v):
+            formula = _is_formula(v) and (numeric[j - 1] or j in text_formula_cols)
+            if formula:
                 formulas += 1
-            elif isinstance(v, str) and v.startswith("="):     # 文字列里以 = 开头却不是公式的：按文字存
-                v = "'" + v
             c = ws.cell(row=r, column=j, value=v)
+            if _is_formula(v) and not formula:
+                c.data_type = "s"                                # 以 = 开头的文字：存成文字，不让表格软件当公式算
             c.font = Font(name=st.font, size=st.sz)
             c.border = border
-            c.alignment = Alignment(horizontal="right" if (numeric[j - 1] and isinstance(v, (int, float))) or _is_formula(v) else "left",
+            c.alignment = Alignment(horizontal="right" if (numeric[j - 1] and isinstance(v, (int, float))) or formula else "left",
                                     vertical="center", wrap_text=not numeric[j - 1])
             if numeric[j - 1]:
                 c.number_format = str(cols[j - 1].get("fmt") or "#,##0.##")
@@ -302,9 +313,12 @@ def render_spec(spec: dict, out_path: str, *, style_params: dict | None = None, 
     used: set[str] = set()
     info = {"sheets": 0, "rows": [], "formulas": 0, "charts": 0, "totals": 0, "warnings": []}
     data_sheets = [s for s in (spec.get("sheets") or []) if isinstance(s, dict)]
+    final: list[dict] = []
     for i, sh in enumerate(data_sheets):
         ws = wb.active if i == 0 else wb.create_sheet()
         ws.title = _safe_title(str(sh.get("name") or f"表{i + 1}"), used)
+        sh = {**sh, "name": ws.title}                # 标题行、说明页里都写最终的工作表名（去过非法字符、重名加过序号的）
+        final.append(sh)
         r = render_sheet(ws, sh, st, _clean(spec.get("title")))
         info["rows"].append(r["rows"])
         info["formulas"] += r["formulas"]
@@ -313,7 +327,7 @@ def render_spec(spec: dict, out_path: str, *, style_params: dict | None = None, 
         info["sheets"] += 1
     notes = wb.create_sheet()
     notes.title = NOTES_NAME if NOTES_NAME.lower() not in used else NOTES_NAME + "（来源与待填）"
-    render_notes(notes, spec, st)
+    render_notes(notes, {**spec, "sheets": final}, st)
     info["sheets"] += 1
     today = today or _dt.date.today().isoformat()
     for ws in wb.worksheets:

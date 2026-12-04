@@ -6,12 +6,12 @@
 import datetime as dt
 
 from fastapi import APIRouter, Depends, HTTPException
-from sqlalchemy import and_, func, select
+from sqlalchemy import func, select
 
 from .. import config as cfg
 from ..auth import current_user
 from ..db import (Approval, AuditLog, BidTask, Conversation, DocJob, Document,
-                  GenJob, KbSpace, ResearchTask, User, UsageLog, async_session)
+                  GenJob, ResearchTask, User, UsageLog, async_session)
 from ..sandbox import JOB_TYPES
 
 router = APIRouter(prefix="/api", tags=["screen"])
@@ -63,13 +63,12 @@ async def metrics(u=Depends(current_user)):
         by_day = {r.d: r.v for r in rows}
         trend = [{"d": k, "v": by_day.get(k, 0)} for k in keys]
 
-        # —— 知识库文档 TOP5（只数在库 active 文档：软删除条目不入榜，口径与检索一致）——
-        kb_top = (await s.execute(
-            select(KbSpace.name.label("n"), func.count(Document.id).label("v"))
-            .outerjoin(Document, and_(Document.kb_id == KbSpace.id,
-                                      Document.status == "active"))
-            .group_by(KbSpace.id).order_by(func.count(Document.id).desc())
-            .limit(5))).all()
+        # —— 知识库规模（三员分立：只回数量，不回库名——库名可指向业务项目，
+        #    大屏是治理视角不碰业务内容；保密员只在组织页看得到库名）——
+        kb_stat = (await s.execute(
+            select(func.count(func.distinct(Document.kb_id)).label("libs"),
+                   func.count().label("docs"))
+            .where(Document.status == "active"))).one()
 
         # —— 今日治理动作分布（替代原"高频问题榜"：动作计数，不含任何业务内容）——
         tkey = dt.date.today().strftime("%Y-%m-%d")
@@ -90,30 +89,31 @@ async def metrics(u=Depends(current_user)):
         # —— 任务面板覆盖全任务域（D123）：沙箱 DocJob + 标书 BidTask + 科研
         #    ResearchTask + 生成 GenJob——此前只数 DocJob，标书/科研/生成失败在大屏
         #    不可见（用户下钻只见沙箱任务），失败告警同样漏报
+        #    三员分立（2026-12-04 打分整改 5-3）：失败明细只回类型 / 任务号 / 操作人 / 时间，
+        #    提示词与输入文件名一律不下发（文生图提示词、标书原件名都是业务内容）
         _today = dt.datetime.now().strftime("%m-%d")
-        _TASK_SOURCES = (   # (表, 类型列, 名称列, 类型中文名映射, 时间是否带日期前缀)
-            (DocJob, "job_type", "input_name", JOB_TYPES, False),   # DocJob 时间只有 %H:%M（当日钟）
-            (BidTask, "kind", "input_name",
+        _TASK_SOURCES = (   # (表, 类型列, 类型中文名映射, 时间是否带日期前缀)
+            (DocJob, "job_type", JOB_TYPES, False),   # DocJob 时间只有 %H:%M（当日钟）
+            (BidTask, "kind",
              {"review": "标书审查", "draft": "标书制作"}, True),
-            (ResearchTask, "kind", "input_name",
+            (ResearchTask, "kind",
              {"lixiang": "立项审查", "jieti": "结题审查", "chengce": "申报成册"}, True),
-            (GenJob, "kind", "prompt",                  # GenJob 无 input_name，用提示词代位
+            (GenJob, "kind",
              {"t2i": "文转图", "vid": "视频制作"}, True),
         )
         jobs, failed_all = {}, []
-        for _m, _kcol, _ncol, _kmap, _has_date in _TASK_SOURCES:
+        for _m, _kcol, _kmap, _has_date in _TASK_SOURCES:
             for r in (await s.execute(select(_m.status.label("s"), func.count().label("v"))
                                       .group_by(_m.status))).all():
                 jobs[r.s] = jobs.get(r.s, 0) + r.v
             rows = (await s.execute(
-                select(_m.id, getattr(_m, _kcol).label("k"),
-                       getattr(_m, _ncol).label("n"), _m.owner, _m.created_at)
+                select(_m.id, getattr(_m, _kcol).label("k"), _m.owner, _m.created_at)
                 .where(_m.status == "failed")
                 .order_by(_m.id.desc()).limit(20))).all()
             failed_all += [{"_id": f"{_m.__tablename__}-{r.id}",
                             "_sort": (r.created_at if _has_date
                                       else f"{_today} {r.created_at}"),
-                            "kind": _kmap.get(r.k, r.k), "name": (r.n or "")[:60],
+                            "kind": _kmap.get(r.k, r.k),
                             "user": r.owner, "ts": r.created_at} for r in rows]
         failed = sorted(failed_all, key=lambda x: str(x["_sort"]), reverse=True)[:20]
         appr_pending = await _cnt(s, Approval, Approval.status == "pending")
@@ -121,7 +121,7 @@ async def metrics(u=Depends(current_user)):
         # —— 审计链 ——
         audit_total = await _cnt(s, AuditLog)
         recent = (await s.execute(
-            select(AuditLog.ts, AuditLog.user, AuditLog.action, AuditLog.object)
+            select(AuditLog.ts, AuditLog.user, AuditLog.action)
             .order_by(AuditLog.id.desc()).limit(8))).all()
 
         # —— 模型用量（D47a）：按日聚合 token；api/est 口径构成如实分开 ——
@@ -164,15 +164,16 @@ async def metrics(u=Depends(current_user)):
                    if jobs.get("failed", 0) else [] ),
                 *( [{"level": "bad", "label": "模型端点离线"}] if not cfg.LLM_BASE_URL else [] ),
             ],
-            # 失败任务明细（D114+D123 全任务域）：元数据级（类型中文名/输入文件名/
-            # 操作人/时间），供告警位下钻；不含产物内容与错误堆栈（分保口径不变）
+            # 失败任务明细（D114+D123 全任务域）：元数据级（类型中文名/任务号/
+            # 操作人/时间），供告警位下钻；提示词与输入文件名是业务内容，一律不下发
+            # （三员分立口径，2026-12-04 打分整改 5-3；不含产物内容与错误堆栈）
             "failed_jobs": [
-                {"id": r["_id"], "kind": r["kind"], "name": r["name"],
+                {"id": r["_id"], "kind": r["kind"],
                  "user": r["user"], "ts": r["ts"]}
                 for r in failed
             ],
             "trend": trend,
-            "kb_top": [{"name": r.n, "v": r.v} for r in kb_top],
+            "kb_stat": {"libs": kb_stat.libs, "docs": kb_stat.docs},
             "actions": [{"a": _ACT.get(r.a, r.a), "v": r.v} for r in acts],
             "roles": [{"role": cfg.ROLE_LABELS.get(r.r, r.r), "v": r.v} for r in roles],
             "audit_recent": [{"ts": r.ts, "user": r.user,

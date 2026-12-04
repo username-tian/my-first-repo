@@ -287,3 +287,41 @@ def test_sys_has_no_account_management(env):
     assert call("POST", "/api/admin/users/patch", sys_tok, {"username": "biz", "active": False})[0] == 403
     assert reset(sys_tok, "biz", new_pwd())[0] == 403
     assert status_of("biz") == "active" and not pwd_audits()
+
+
+# ---------- 建号 / 开户审批同口径（2026-12-04，独立打分 5-2）----------
+# 此前强制改口令只挂在「重置」上：保密员建号（/api/admin/users）与开户审批
+# （/api/account-requests/{id}/verdict）建出的账号直接 active——对方拿着管理员定的
+# 口令就能照常使用。现在两条路径建出的账号都置 reset：登录只拿受限令牌，先改口令再用。
+def test_created_account_requires_pwd_change(env):
+    sec_tok = login("secr", env["secr"])[1]
+    p1 = new_pwd()
+    st, r = call("POST", "/api/admin/users", sec_tok,
+                 {"username": "fresh1", "display_name": "新账号", "dept": "综合",
+                  "role": "user", "password": p1})
+    assert st == 200 and "设置新口令" in r.get("msg", ""), (st, r)     # 提示写明下次登录须先改口令
+    assert status_of("fresh1") == "reset"                              # 建出来即待改密，不是 active
+    st, tok, info = login("fresh1", p1)
+    assert st == 200 and info["pwd_must_change"] is True
+    must_be_reset(tok)                                                 # 初始口令只拿受限令牌
+    # 换成自己的口令后回 active（受限令牌随 pwd_changed_at 失效，业务接口恢复正常）
+    st, r = call("POST", "/api/me/password", tok, {"old_password": p1, "new_password": new_pwd()})
+    assert st == 200 and status_of("fresh1") == "active"
+
+
+def test_account_approval_requires_pwd_change(env):
+    sec_tok = login("secr", env["secr"])[1]
+    uname = "apply1"
+    st, _ = call("POST", "/api/account-requests", None,
+                 {"username": uname, "display_name": "申请开户", "dept": "综合", "reason": "入职"})
+    assert st == 200
+    st, rows = call("GET", "/api/account-requests", sec_tok)
+    assert st == 200 and rows and rows[0]["username"] == uname
+    p1 = new_pwd()
+    st, r = call("POST", f"/api/account-requests/{rows[0]['id']}/verdict", sec_tok,
+                 {"approve": True, "role": "user", "password": p1})
+    assert st == 200 and "设置新口令" in r.get("msg", ""), (st, r)
+    assert status_of(uname) == "reset"                                 # 审批建号与界面建号同口径
+    st, tok, info = login(uname, p1)
+    assert st == 200 and info["pwd_must_change"] is True
+    must_be_reset(tok)

@@ -41,7 +41,6 @@ def check(name, cond, extra=""):
 
 def login(u, p=None):
     # D126：演示号口令可被用户轮换（zhang 实测改密）——环境变量优先，缺省回落旧口令
-    import os
     p = p or {"zhang": creds.seed_pwd("zhang"), "wang": creds.seed_pwd("wang"),
           "sunlei": creds.seed_pwd("sunlei")}.get(u, creds.seed_pwd(u))
     st, r, _ = call("POST", "/api/auth/login", {"username": u, "password": p})
@@ -54,7 +53,7 @@ def chat(t, body, timeout=180):
         body = {**body, "model": os.environ["MODEL"]}
     st, raw, _ = call("POST", "/api/chat/stream", body, t, raw=True, timeout=timeout)
     raw = raw.decode("utf-8", "replace")
-    ds = [json.loads(l[6:]) for l in raw.splitlines() if l.startswith("data: ")]
+    ds = [json.loads(ln[6:]) for ln in raw.splitlines() if ln.startswith("data: ")]
     ans = "".join(d.get("text", "") for d in ds if d["type"] == "delta")
     saved = next((d for d in ds if d["type"] == "saved"), {})
     meta = next((d for d in ds if d["type"] == "meta"), {})
@@ -101,7 +100,7 @@ def main():
         try:
             from pypdf import PdfReader
             txt = "".join(pg.extract_text() for pg in PdfReader(io.BytesIO(data)).pages)
-            hits = all(p in txt for p in ("瀚海明微 · 自动生成", f"水印：zhang", q))
+            hits = all(p in txt for p in ("瀚海明微 · 自动生成", "水印：zhang", q))
             check("F3 PDF 内容：页眉 + 操作人水印 + 标题", hits, txt[:200])
         except ImportError:
             check("F3 PDF 内容：页眉 + 操作人水印 + 标题", False, "pypdf 不可用")
@@ -123,7 +122,8 @@ def main():
     st, r, _ = call("POST", "/api/chat/todoc", {"msg_id": mid, "fmt": "exe"}, tz)
     check("F7 非法格式 400", st == 400, (st, r))
     from docx import Document as _D
-    buf = io.BytesIO(); _D().save(buf)
+    buf = io.BytesIO()
+    _D().save(buf)
     bnd = "----d42"
     body = (f'--{bnd}\r\nContent-Disposition: form-data; name="file"; '
             f'filename="原件.docx"\r\nContent-Type: application/vnd.openxmlformats-'

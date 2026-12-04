@@ -285,3 +285,46 @@ def test_user_delete_sweeps_lock_and_throttle_rows():
     run(go())
     assert lock_rows() == []                                              # 同名重建的账号不继承前任的锁定与节流
     assert [r[0] for r in audit_rows() if r[0] == "account_delete"]       # 删号本身照旧入链
+
+
+# ---------- 同秒重复通知（2026-12-04 修的缺陷）----------
+def test_dist_notification_claimed_once_within_the_same_second(monkeypatch):
+    """同一秒内两次达到多来源阈值：通知与事件审计都只认领一次。
+
+    缺陷（今早全量单测红过一次：第 4 个来源又发了一条「4 个不同来源」）：此前用 upsert 的
+    returning 当「本次刚发」标记——count 既表示「上次发通知的时刻」又是标记，同一秒内第二次
+    调用时 now 相等，冷却判定 count+900<=now 为假，返回值却等于 now 被误判成刚发。
+    修法：同一事务内两步——① upsert 只保证行存在并续期节流（冲突不动 count）；
+    ② 条件 UPDATE 认领（rowcount==1 才算本次）。这里用同一个 now 直呼 _dist_arm 两次钉住。"""
+    name = "lk_claim"
+    seed_user(name)                                   # 通知只发给真实存在的账号（与 record_fail 口径一致）
+    now = int(time.time())
+
+    async def scenario():
+        async with async_session() as s:
+            for i in range(3):                    # 窗口内 3 个不同来源的失败流水
+                s.add(RateHit(scope="login_fail", key=security.lock_key(name, f"10.8.0.{i}"),
+                              ts_ms=now * 1000))
+            await s.flush()
+            first = await security._dist_arm(s, name, now)
+            second = await security._dist_arm(s, name, now)      # 同一秒又达阈值（第 4 个来源）
+            await s.commit()
+            return first, second
+
+    assert run(scenario()) == (3, 0)                      # 第二次不再认领
+    assert len(notif_rows(name)) == 1                     # 通知只有一条（内容还是第 3 个来源那条）
+    throttle = {r[0]: r for r in lock_rows()}[security.dist_key(name)]
+    assert throttle[1] == now                                             # count = 上次发通知的时刻
+    assert abs(throttle[2] - (now + security.DIST_THROTTLE_SEC)) <= 1     # 节流每次照常续期
+
+    # 全链路口径：同一秒内两次真实 record_fail（冻结时钟），事件审计同样只有一条
+    seed_user("lk_claim2")
+    fail_n("lk_claim2", "10.8.2.1", 1)
+    fail_n("lk_claim2", "10.8.2.2", 1)            # 真实时钟下 2 个来源：还不到阈值
+    assert not notif_rows("lk_claim2")
+    fixed = time.time()
+    monkeypatch.setattr(security.time, "time", lambda: fixed)   # 两次失败落在同一秒
+    run(security.record_fail("lk_claim2", "10.8.3.1", "pytest", "wrong_password"))
+    run(security.record_fail("lk_claim2", "10.8.3.2", "pytest", "wrong_password"))
+    assert len(notif_rows("lk_claim2")) == 1              # 同秒的第 4 个来源不再发第二条
+    assert [r[0] for r in audit_rows()].count("login_dist_bruteforce") == 1

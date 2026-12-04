@@ -58,13 +58,12 @@
           </div>
         </div>
         <div class="panel" :class="{ zoomed: zoom === 'kb' }">
-          <h3 @click="zoom = zoom === 'kb' ? null : 'kb'" title="点击放大 / 缩回"><i></i>知识库规模<span class="h3s">按文档数 · 前 5</span></h3>
+          <h3 @click="zoom = zoom === 'kb' ? null : 'kb'" title="点击放大 / 缩回"><i></i>知识库规模<span class="h3s">仅数量 · 库名不上屏</span></h3>
           <div class="pbody">
-            <div v-if="!m.kb_top?.length" class="pempty">暂无知识库</div>
-            <div class="hbar" v-for="(r, i) in m.kb_top" :key="r.name">
-              <span class="n">{{ i + 1 }}. {{ r.name }}</span>
-              <div class="track"><div class="fill f1" :style="{ width: pct(r.v, kbMax) }"></div></div>
-              <span class="v">{{ r.v }}</span>
+            <div v-if="!m.kb_stat || !m.kb_stat.libs" class="pempty">暂无知识库</div>
+            <div v-else class="kbnums">
+              <div class="kbnum"><b>{{ m.kb_stat.libs }}</b><span>在用知识库</span></div>
+              <div class="kbnum"><b>{{ m.kb_stat.docs }}</b><span>在库文档</span></div>
             </div>
           </div>
         </div>
@@ -182,19 +181,19 @@
     <!-- D92 放大态遮罩：点空白或按 Esc 关闭 -->
     <div v-if="zoom" class="zoommask" @click="zoom = null"></div>
 
-    <!-- D114 失败任务下钻：元数据级明细（类型/输入文件名/操作人/时间），Esc/遮罩/按钮关闭 -->
+    <!-- D114 失败任务下钻：元数据级明细（类型/任务号/操作人/时间；提示词与文件名不下发），Esc/遮罩/按钮关闭 -->
     <div v-if="failedOpen" class="fwrap" @click.self="failedOpen = false">
       <div class="fpanel">
         <div class="fhd">
           <h3 style="cursor: default" @click="failedOpen = false"><i></i>失败任务明细</h3>
-          <span class="fsub">最近 {{ (m.failed_jobs || []).length }} 条 · 仅元数据不含内容</span>
+          <span class="fsub">最近 {{ (m.failed_jobs || []).length }} 条 · 仅类型与时间不含内容</span>
           <button class="fclose" title="关闭（Esc）" @click="failedOpen = false">✕</button>
         </div>
         <div class="flist hh-scroll-slim">
           <div v-for="j in m.failed_jobs" :key="j.id" class="frow">
             <span class="ts">{{ j.ts }}</span>
             <span class="fkind">{{ j.kind }}</span>
-            <span class="fname" :title="j.name">{{ j.name }}</span>
+            <span class="fname" :title="'任务号 · ' + j.id">{{ j.id }}</span>
             <span class="fuser" :title="'操作人 · ' + j.user">{{ j.user }}</span>
           </div>
           <div v-if="!m.failed_jobs?.length" class="pempty">无失败任务记录</div>
@@ -280,7 +279,6 @@ const pts = computed(() => {
 const linePath = computed(() => pts.value.map((p, i) => `${i ? 'L' : 'M'}${p.x.toFixed(1)} ${p.y.toFixed(1)}`).join(' '))
 const areaPath = computed(() => (linePath.value ? `${linePath.value} L${(12 + 6 * 49.3).toFixed(1)} 96 L12 96 Z` : ''))
 
-const kbMax = computed(() => Math.max(1, ...(m.value?.kb_top || []).map(r => r.v)))
 const actMax = computed(() => Math.max(1, ...(m.value?.actions || []).map(r => r.v)))
 const deltaText = computed(() => {
   const d = (m.value?.kpis.convs_today || 0) - (m.value?.kpis.convs_yesterday || 0)
@@ -462,7 +460,8 @@ h3:hover::after { color: #e3bd6d; }
 .frow .ts { flex: none; color: #8a94a3; font-family: var(--hh-mono); font-size: 11px; }
 .frow .fkind { flex: none; color: #f0d9a8; border: 1px solid rgba(216, 154, 62, .4);
   border-radius: 4px; padding: 0 6px; line-height: 18px; font-size: 10.5px; }
-.frow .fname { flex: 1; min-width: 0; color: #e3d9c2; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.frow .fname { flex: 1; min-width: 0; color: #8a94a3; font-family: var(--hh-mono); font-size: 11px;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .frow .fuser { flex: none; color: #d9b36a; }
 .panel.zoomed { position: fixed; inset: 7vh 8vw; z-index: 60; flex: none; min-height: 0;
   box-shadow: 0 26px 90px rgba(0, 0, 0, .55); animation: zpop .16s ease; }
@@ -481,6 +480,12 @@ h3:hover::after { color: #e3bd6d; }
 .trend .td { font-size: 9px; fill: #8a94a3; text-anchor: middle; }
 
 .hbar, .qrow { display: flex; align-items: center; gap: 9px; margin: 9px 0; }
+/* 知识库规模面板：只回数量不回库名（三员分立），两块大数字 */
+.kbnums { display: flex; align-items: center; justify-content: space-around; height: 100%; }
+.kbnum { display: flex; flex-direction: column; align-items: center; gap: 6px; }
+.kbnum b { font-size: 34px; font-weight: 600; font-variant-numeric: tabular-nums; color: #f2ead2;
+  text-shadow: 0 0 18px rgba(216, 154, 62, .35); }
+.kbnum span { font-size: 12px; color: #8a94a3; }
 .hbar .n { width: 108px; font-size: 12px; color: #d5cdb8; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; flex: none; }
 .qrow .rank { width: 20px; height: 20px; flex: none; border-radius: 6px; font-size: 11px; font-weight: 600;
   display: flex; align-items: center; justify-content: center; background: rgba(216, 178, 110, .14); color: #e3bd6d; }

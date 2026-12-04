@@ -33,6 +33,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from . import config as cfg
 from .audit import write as audit_write
 from . import lexindex
+from .textproc import content_sig
 from .db import (Chunk, Document, IS_PG, KbGrant, KbShare, KbSpace, Team, TeamMember,
                  User, async_session)
 from .embedding import _PGVEC_DIM, _default_embed_model, query_vecs_for, true_embed_texts
@@ -948,9 +949,9 @@ async def retrieve(q: RetrQuery, u: User) -> dict:
     async with async_session() as s:
         ctx = await Retriever().run(s, u, q)
         extra = {"hits": len(ctx.records), "kbs": len(ctx.vis)}
-        if ctx.query != q.query:
-            extra["rewrite"] = ctx.query[:64]      # A1：原句在 detail，改写句记这里
-        await audit_write(s, u.username, "retrieval", f"query={q.query[:32]}", extra)
+        if ctx.query != q.query:      # A1：改写句也按内容签名记（len+h），不落原文
+            extra["rewrite_sig"] = content_sig(ctx.query)
+        await audit_write(s, u.username, "retrieval", content_sig(q.query), extra)
         await s.commit()
         return ctx.as_dict()
 

@@ -1,17 +1,16 @@
 # -*- coding: utf-8 -*-
 """造老格式测试样本（只用独立的 LibreOffice 无界面进程转换，不碰用户正开着的 WPS）。
 输出到 fixtures/：OOXML 源文件 + 转出的 doc/xls/ppt/rtf/odt/ods/odp + 文本编码变体 + html。"""
-import os, subprocess, sys
+import os, subprocess
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 FX = os.path.join(HERE, "fixtures")
 os.makedirs(FX, exist_ok=True)
 
 from docx import Document
-from docx.shared import Pt
 from openpyxl import Workbook
 from pptx import Presentation
-from pptx.util import Inches, Pt as PPt
+from pptx.util import Inches
 import datetime
 
 # ---- docx 源：段落 + 表格 + 页眉页脚 ----

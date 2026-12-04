@@ -19,7 +19,7 @@ import time
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
-from sqlalchemy import case, delete, func, or_, select
+from sqlalchemy import case, delete, func, or_, select, update
 
 from .auth import RESET_STATUS, current_user
 from .audit import write
@@ -118,18 +118,25 @@ async def _dist_arm(s, name: str, now: int) -> int:
                RateHit.ts_ms >= (now - DIST_WINDOW_SEC) * 1000))).scalar() or 0
     if n < DIST_IPS:
         return 0
-    # lock_until = 节流截止（每次失败都续到 now + DIST_THROTTLE_SEC）；
-    # count = 最近一次发通知的时刻（秒）——冷却期满才改写成 now，返回值等于本次时刻即「这次刚发」。
-    # 判定与续期都在这一条 upsert 里：并发的失败请求串行在这一行上，不会重复发通知。
-    stmt = (_upsert()(LoginFail).values(username=dist_key(name), count=now,
-                                       lock_until=now + DIST_THROTTLE_SEC)
+    # 通知认领走两步、同一事务（2026-12-04 修缺陷：此前用 upsert 的 returning 当「本次刚发」
+    # 标记——count 既表示「上次发通知的时刻」又是标记，同一秒内第二次调用时 now 相等，
+    # 冷却判定 count+900<=now 为假，返回值却等于 now 被误判成刚发，同一秒的第 4 个来源
+    # 又发一条「N 个不同来源」，单测实红过一次）：
+    #   ① upsert 只保证行存在并续期节流（冲突时不动 count）；
+    #   ② 条件 UPDATE 认领：冷却期满（或首次 count=0）才把 count 改成本次时刻，
+    #      rowcount == 1 才算「本次刚发」。
+    # 同一行的条件更新由库串行化——同秒并发、多进程下也只有一次认领，不会重复打扰。
+    stmt = (_upsert()(LoginFail).values(username=dist_key(name), count=0,
+                                        lock_until=now + DIST_THROTTLE_SEC)
             .on_conflict_do_update(
                 index_elements=[LoginFail.username],
-                set_={"lock_until": now + DIST_THROTTLE_SEC,
-                      "count": case((LoginFail.count + DIST_NOTIFY_COOLDOWN <= now, now),
-                                    else_=LoginFail.count)})
-            .returning(LoginFail.count))
-    if (await s.execute(stmt)).scalar_one_or_none() != now:
+                set_={"lock_until": now + DIST_THROTTLE_SEC}))
+    await s.execute(stmt)
+    claimed = (await s.execute(
+        update(LoginFail).where(LoginFail.username == dist_key(name),
+                                LoginFail.count + DIST_NOTIFY_COOLDOWN <= now)
+        .values(count=now))).rowcount
+    if claimed != 1:
         return 0
     if (await s.execute(select(User.id).where(User.username == name))).first():
         s.add(Notification(username=name, title="账号疑似遭到口令爆破",
@@ -178,16 +185,14 @@ async def record_fail(username: str, ip: str = "", ua: str = "",
     triggered = bool(row is not None and row[0] == 0)
 
     async def _aud():
-        try:
-            from .audit import write_bg
-            await write_bg(name, "login_locked" if triggered else "login_fail", name,
-                           {"ip": ip or "-", "ua": (ua or "")[:60], "reason": reason or "-"})
-            if dist_ips:
-                await write_bg(name, "login_dist_bruteforce", name,
-                               {"ips": dist_ips, "window_sec": DIST_WINDOW_SEC,
-                                "throttle_sec": DIST_THROTTLE_SEC, "delay_sec": DIST_DELAY_SEC})
-        except Exception:
-            pass          # 审计写失败不影响登录主流程（与登录成功审计同口径）
+        # 审计写失败不影响登录主流程，也不静默（打分 3-5）：write_quiet 失败只记一行 warning
+        from .audit import write_quiet
+        await write_quiet(name, "login_locked" if triggered else "login_fail", name,
+                          {"ip": ip or "-", "ua": (ua or "")[:60], "reason": reason or "-"})
+        if dist_ips:
+            await write_quiet(name, "login_dist_bruteforce", name,
+                              {"ips": dist_ips, "window_sec": DIST_WINDOW_SEC,
+                               "throttle_sec": DIST_THROTTLE_SEC, "delay_sec": DIST_DELAY_SEC})
     from .bgtask import spawn
     spawn(_aud())
     return triggered

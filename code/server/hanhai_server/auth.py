@@ -166,16 +166,15 @@ async def login(username: str, password: str, ip: str = "", ua: str = "") -> dic
     # 每单都带 kick 审计）被串行成 16s 墙。事件记录允许与主事务微秒级错序，链序
     # 仍由锁保证。治理类"动作+审计"原子场景不受影响（仍走 write(s)）。
     async def _login_audit():
-        try:
-            from .audit import write_bg
-            await write_bg(u.username, "login", u.display_name or username,
-                           {"ip": ip or "-", "ua": (ua or "")[:60], "kicked": kicked})
-            if kicked:
-                await write_bg(u.username, "session_kick", username,
-                               {"kicked": kicked, "max": mx,
-                                "reason": "并发上限，挤掉最旧会话"})
-        except Exception:
-            pass          # 兜底：审计写失败不影响登录本身（登录已生效，响应不该变 500）
+        # 审计写失败不得拖垮已生效的登录响应，也不许静默（打分 3-5）：write_quiet 独立短事务，
+        # 失败只记一行 warning（audit.log），登录本身不受影响。
+        from .audit import write_quiet
+        await write_quiet(u.username, "login", u.display_name or username,
+                          {"ip": ip or "-", "ua": (ua or "")[:60], "kicked": kicked})
+        if kicked:
+            await write_quiet(u.username, "session_kick", username,
+                              {"kicked": kicked, "max": mx,
+                               "reason": "并发上限，挤掉最旧会话"})
     from .bgtask import spawn as _bg_spawn
     _bg_spawn(_login_audit())
     return {"token": token, "user": user_info(u), "kicked": kicked}
@@ -289,11 +288,9 @@ async def revoke_token(token: str, by: str = "logout") -> bool:
         await s.commit()
 
     async def _aud():
-        try:
-            from .audit import write_bg
-            await write_bg(username, "logout", username, {"by": by})
-        except Exception:
-            pass          # 审计写失败不阻断登出（登记行已吊销）
+        # 登记行已吊销，审计写失败不阻断登出；走 write_quiet 留一行 warning，不再静默（打分 3-5）
+        from .audit import write_quiet
+        await write_quiet(username, "logout", username, {"by": by})
     from .bgtask import spawn
     spawn(_aud())
     return True

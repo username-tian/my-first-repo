@@ -59,7 +59,7 @@ def sse_events(query, token, file_id=None, timeout=420):
             buf += dec.decode(b)
             while "\n\n" in buf:
                 p, buf = buf.split("\n\n", 1)
-                line = next((l for l in p.split("\n") if l.startswith("data: ")), None)
+                line = next((ln for ln in p.split("\n") if ln.startswith("data: ")), None)
                 if line:
                     try:
                         evs.append(json.loads(line[6:]))

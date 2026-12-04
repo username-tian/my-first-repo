@@ -20,6 +20,7 @@ from ..audit import write
 from ..db import (Agent, AgentShare, Approval, Friendship, Notification,
                   Team, TeamMember, User, async_session)
 from ..retrieval import _visible_ids, visible_kbs   # D156：绑定知识库的可见性校验与名称回显
+from ..textproc import content_sig
 from .social import _now, _pair
 
 router = APIRouter(prefix="/api", tags=["agents"])
@@ -312,13 +313,18 @@ async def agent_draft(b: DraftIn, u=Depends(require_menu("assistant"))):
     if not pr:                       # JSON 解析失败：整段输出当提示词兜底，别让用户白等
         pr, name, desc = raw[:2000], need[:12], need[:40]
     async with async_session() as s:
-        await write(s, u.username, "agent_draft", need[:40])
+        await write(s, u.username, "agent_draft", content_sig(need))
         await s.commit()
     return {"live": True, "name": name, "desc": desc, "prompt": pr}
 
 
 @router.post("/agents")
 async def agent_create(b: AgentIn, u=Depends(require_menu("assistant", "sysset"))):
+    # 三员分立（2026-12-04 打分整改 5-8）：系统管理员对助手只有上架与查看——sysset 闸门只放行
+    # as_global=true 的全局技能上架（系统设置「技能上架」卡），不能借它建个人助手 / 技能
+    # （个人创建与发布双审是业务侧能力，system 管理员不碰业务内容）
+    if u.role == "sys" and not b.as_global:
+        raise HTTPException(403, "系统管理员不能创建个人助手/技能；全局技能请走「上架」（as_global）")
     name, desc, prompt, chips = _validate(b)
     if b.as_global and u.role != "sys":
         raise HTTPException(403, "仅系统管理员可上架全局技能")
@@ -414,18 +420,19 @@ async def agent_delete(aid: int, u=Depends(require_menu("assistant"))):
 
 
 @router.get("/agents/{aid}/export")
-async def agent_export(aid: int, u=Depends(require_menu("assistant", "sysset"))):
+async def agent_export(aid: int, u=Depends(require_menu("assistant"))):
     """导出专家包（D156）：内网之间拷文件是专家 / 技能的主要分发方式。包结构与 Octop / Anthropic Agent Skills
     的目录式专家包同形，导入端（/agents/import）能原样读回：
         manifest.json                    名称 / 说明 / 快捷提示（另记绑定的库名，供人核对）
         SOUL.md                          专家人设（kind=assistant）
         skills/<名称>/SKILL.md           技能（kind=skill，YAML 头带 name / description）
-    只有创建者本人（或系统管理员导全局技能）能导——包里是提示词正文，共享 / 发布给别人的不能带走。
+    只有创建者本人能导（2026-12-04 打分整改 5-8 起系统管理员不能导出，三员不碰业务内容）——
+    包里是提示词正文，共享 / 发布给别人的不能带走。
     绑定知识库只写库名不写 id：换一套环境 id 对不上，导入后要重新绑定。"""
     from urllib.parse import quote
     async with async_session() as s:
         a = await s.get(Agent, aid)
-        if not a or not (a.owner == u.username or (a.owner == "" and u.role == "sys")):
+        if not a or a.owner != u.username:
             raise HTTPException(404, "仅创建者可导出")
         names = {k.id: k.name for k in await visible_kbs(s, u)}
         data = {"kind": a.kind, "name": a.name, "desc": a.desc or "", "prompt": a.prompt or "",

@@ -1,7 +1,6 @@
 # -*- coding: utf-8 -*-
 """D101 D99 批守卫：F-A⑦ 图表 SVG（转义/三形态）· F-A⑥ PDF 列宽 · L8 限流 DB 化 ·
 L6 B1/M7 锚点 · 8082 探针入位。进程内 + 源码锚点混合。"""
-import asyncio
 import json
 import os
 import sys
@@ -47,7 +46,7 @@ series = [{"name": '销售额<注入>"', "values": [12, 25, 18, 30]},
 for kind in ("bar", "line"):
     sv = svg_chart(kind, '月度<对比>', cats, series, "d101")
     check(f"{kind} SVG 骨架", sv.startswith("<svg") and "</svg>" in sv
-          and f'viewBox="0 0 560 320"' in sv, sv[:80])
+          and 'viewBox="0 0 560 320"' in sv, sv[:80])
     check(f"{kind} 转义（注入安全）", "<注入>" not in sv and "&lt;注入&gt;" in sv
           and '销售额&lt;注入&gt;&quot;' in sv, sv[:200])
 pie = svg_chart("pie", "占比", cats[:3], [{"name": "份额", "values": [3, 2, 5]}])

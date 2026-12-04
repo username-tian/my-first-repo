@@ -4,7 +4,7 @@
     cd E:\\hanhai\\code\\server
     HANHAI_FORCE_SQLITE=1 HANHAI_ALLOW_DEV=1 HANHAI_DB_PATH=<隔离库> HANHAI_ALLOW_EXTERNAL=1 \\
         python -X utf8 -m hanhai_server.docgen.dryrun "<提示词>" --out <输出.json> \\
-        [--complex glm-5.4] [--fast glm-5.3-flash] [--pages 16]
+        [--kind pptx|docx|pdf|xlsx] [--complex glm-5.4] [--fast glm-5.3-flash] [--pages 16]
 
 - 必须带 HANHAI_FORCE_SQLITE=1 + HANHAI_ALLOW_DEV=1：dryrun 在进程内导入业务包，不带的话会绑到真实库。
 - 模型注册表从 HANHAI_DB_PATH 指的那个库的 Settings 表恢复（口径同 routers.admin.load_llm_settings）；
@@ -12,6 +12,8 @@
 - 外联模型（GLM）受离线基线约束：端点被阻断时需要 HANHAI_ALLOW_EXTERNAL=1（隔离实例的启动脚本都带着）。
 - --out 写成稿规格 JSON（可直接喂版式引擎）；同名 .report.json 记 stats / issues / 审校、提示词与规划。
   不给 --out 时落到系统临时目录下的 hanhai_docgen_dryrun/（不往仓库里写东西）。
+- --kind（D159 三）：pptx 演示（默认）/ docx Word / pdf / xlsx Excel——走 pipeline.build 对应的那条线；
+  --previous + --feedback 按意见重出（文档沿用 keep 指到的整节、表格沿用整张表）；--pages 只对演示有意义。
 """
 from __future__ import annotations
 
@@ -66,14 +68,44 @@ def _count(issues: list, prefix: str) -> int:
     return sum(1 for s in issues if str(s).startswith(prefix))
 
 
+def _headline(res) -> str:
+    """成稿一行：按审校报告的类型（演示 / 文档 / 表格）各报各的数字。"""
+    rep = res.review
+    if hasattr(rep, "content_pages"):        # 演示 ReviewReport
+        return (f"页数 {rep.pages}（内容页 {rep.content_pages} / {rep.chapters} 章）· 版式 {rep.layout_kinds} 种 · "
+                f"内容页均字数 {rep.avg_chars:g}（最薄 {rep.min_chars}）· 空 notes {len(rep.empty_notes)} 页")
+    if hasattr(rep, "part_chars"):           # 文档 DocReview
+        lv = rep.levels
+        return (f"一级标题 {rep.sections} 个（全文标题 {rep.headings} 个：二级 {lv.get(2, 0)} / 三级 {lv.get(3, 0)}）· "
+                f"正文 {rep.words} 字 · 表格 {rep.tables} 张 · 提示框 {rep.callouts} 个 · 指标卡 {rep.kpis} 组 · "
+                f"待填 {rep.todo_count} 条")
+    return (f"工作表 {rep.sheets} 张 · 数据 {rep.rows} 行 × {rep.columns} 列 · 公式 {rep.formulas} 个 · "
+            f"图表 {rep.charts} 张 · 合计行 {rep.totals_rows} 行 · 待填 {rep.todo_count} 条")
+
+
+def _breakdown(res) -> list[str]:
+    """逐章 / 逐部分 / 逐表的明细行（三条线在 stats 里各记各的）。"""
+    st, rows = res.stats, []
+    for ch in st.get("chapters") or []:
+        flags = (" · 修复过" if ch.get("repair") else "") + (f" · 降级 {ch['downgraded']} 页" if ch.get("downgraded") else "")
+        rows.append(f"   第{ch['chapter']}章 {ch['title']}：{ch['pages']} 页（写 {ch['written']} / 沿用 {ch['kept']}）{flags}"
+                    f" · 各页字数 {ch['chars']}")
+    for p in st.get("parts") or []:
+        rows.append(f"   第{p['index']}部分 {p['heading']}：目标 {p['target']} 字 · 实写 {p['chars']} 字 · {p['sections']} 个标题"
+                    + (" · 修复过" if p.get("repair") else "") + (" · 沿用上一版" if p.get("kept") else ""))
+    for s in st.get("sheets") or []:
+        rows.append(f"   第{s['index']}张表 {s['name']}：{s['rows']} 行 · 待填 {s['todo']} 条"
+                    + (" · 修复过" if s.get("repair") else "") + (" · 沿用上一版" if s.get("kept") else ""))
+    return rows
+
+
 def _print_report(res, out_path: str, wall: float) -> None:
     st, rep = res.stats, res.review
     print("\n== 结果 ==")
     print(f"规格：{out_path}")
     print(f"报告：{out_path}.report.json")
     print(f"模型：规划 / 审校 {st['models'].get('complex') or '-'} · 撰写 {st['models'].get('fast') or '-'}")
-    print(f"页数 {rep.pages}（内容页 {rep.content_pages} / {rep.chapters} 章）· 版式 {rep.layout_kinds} 种 · "
-          f"内容页均字数 {rep.avg_chars:g}（最薄 {rep.min_chars}）· 空 notes {len(rep.empty_notes)} 页")
+    print(_headline(res))
     plan_s, write_s = st["stages"]["plan"]["seconds"], st["stages"]["write"]["seconds"]
     print(f"耗时：规划 {plan_s}s + 撰写 {write_s}s = {st['stages']['plan+write']['seconds']}s（验收线 ≤180s）· "
           f"全程 {st['total_seconds']}s（墙钟 {wall:.1f}s）")
@@ -99,10 +131,8 @@ def _print_report(res, out_path: str, wall: float) -> None:
         print("事件：")
         for e in st["events"]:
             print("   ", e)
-    for ch in st.get("chapters") or []:
-        flags = (" · 修复过" if ch.get("repair") else "") + (f" · 降级 {ch['downgraded']} 页" if ch.get("downgraded") else "")
-        print(f"   第{ch['chapter']}章 {ch['title']}：{ch['pages']} 页（写 {ch['written']} / 沿用 {ch['kept']}）{flags}"
-              f" · 各页字数 {ch['chars']}")
+    for row in _breakdown(res):
+        print(row)
     if res.issues:
         print(f"issue 明细（共 {len(res.issues)} 条，最多列 60 条）：")
         for s in res.issues[:60]:
@@ -121,7 +151,9 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--out", default="", help="成稿规格 JSON 的输出路径")
     ap.add_argument("--complex", default="", help="规划 / 审校用的模型（默认取系统设置，再退账号默认）")
     ap.add_argument("--fast", default="", help="按章撰写用的模型（默认取系统设置，再退注册表首项）")
-    ap.add_argument("--pages", type=int, default=0, help="用户点名的页数")
+    ap.add_argument("--pages", type=int, default=0, help="用户点名的页数（只对演示有意义）")
+    ap.add_argument("--kind", default="pptx", choices=("pptx", "docx", "pdf", "xlsx"),
+                    help="产物类型（D159 三）：pptx 演示 / docx Word / pdf / xlsx Excel，默认 pptx")
     ap.add_argument("--user", default=DEFAULT_USER, help="按哪个账号的名单选模型（默认 d146tmp）")
     ap.add_argument("--kb", default="", help="检索片段 JSON：[{doc_title, page_no, content}…] 或 retrieve() 的返回")
     ap.add_argument("--attach", default="", help="附件文字（UTF-8 文本文件）")
@@ -155,33 +187,35 @@ def main(argv: list[str] | None = None) -> int:
         sys.exit("拒绝运行：" + "；".join(problems) + hint)
 
     out = args.out or os.path.join(tempfile.gettempdir(), "hanhai_docgen_dryrun",
-                                   f"deck_{dt.datetime.now():%Y%m%d_%H%M%S}.json")
+                                   f"{args.kind}_{dt.datetime.now():%Y%m%d_%H%M%S}.json")
     os.makedirs(os.path.dirname(os.path.abspath(out)), exist_ok=True)
     t0 = time.monotonic()
 
     def _progress(text: str) -> None:
         print(f"[{time.monotonic() - t0:7.1f}s] {text}", flush=True)
 
-    print(f"[dryrun] 需求 {len(brief)} 字 · 规划模型 {want.get('complex') or '（设置 / 默认）'} · "
+    print(f"[dryrun] 类型 {args.kind} · 需求 {len(brief)} 字 · 规划模型 {want.get('complex') or '（设置 / 默认）'} · "
           f"撰写模型 {want.get('fast') or '（设置 / 默认）'} · 页数 {args.pages or '（不点名）'}")
     ctx = {"kb_extras": kb, "attach_text": attach, "previous": previous,
-           "feedback": (args.feedback.strip() or None) if previous else None,
-           "pages_hint": args.pages if args.pages > 0 else None}
+           "feedback": (args.feedback.strip() or None) if previous else None}
+    if args.kind == "pptx" and args.pages > 0:
+        ctx["pages_hint"] = args.pages
     try:
-        res = asyncio.run(dg.build_deck(brief, username=user, pinned="", progress=_progress,
-                                        cancel=None, models_override=want, **ctx))
+        res = asyncio.run(dg.build(brief, kind=args.kind, username=user, pinned="", progress=_progress,
+                                   cancel=None, models_override=want, **ctx))
     except KeyboardInterrupt:
         print("\n已中断")
         return 130
     except dg.DocgenError as e:
         print(f"\n失败：{e}")
-        _dump(out + ".report.json", {"brief": brief, "error": str(e), "stats": e.stats, "spec_path": None})
+        _dump(out + ".report.json", {"brief": brief, "kind": args.kind, "error": str(e), "stats": e.stats, "spec_path": None})
         print(f"报告：{out}.report.json")
         return 1
     wall = time.monotonic() - t0
     _dump(out, res.spec)
     _dump(out + ".report.json", {
-        "brief": brief, "args": {"complex": args.complex, "fast": args.fast, "pages": args.pages,
+        "brief": brief, "kind": args.kind,
+        "args": {"complex": args.complex, "fast": args.fast, "pages": args.pages,
                                  "kb": bool(kb), "attach": bool(attach), "previous": bool(previous)},
         "spec_path": out, "passed": res.review.passed, "wall_seconds": round(wall, 2),
         "stats": res.stats, "issues": res.issues, "review": res.review.as_dict(), "plan": res.plan})

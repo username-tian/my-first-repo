@@ -36,6 +36,7 @@ from .agents import agent_visible
 from ..retrieval import RetrQuery, retrieve, visible_kbs, _rewrite_may_apply, _visible_ids   # A7：检索统一入口
 from ..builtin_prompt import get_builtin_prompt
 from ..chat_policy import kb_scope_mode
+from ..textproc import content_hash8, content_sig
 from ..textproc import extract_text_detail as _extract_text_detail
 from .. import imgtext
 from ..docclean import document_body
@@ -384,18 +385,29 @@ _STYLE_WORDS = ("格式", "版式", "样式", "排版", "字体", "字号", "行
                 "边框", "冻结", "列宽", "大一点", "小一点", "再大", "再小", "醒目")
 _FMT_CONTENT_KW = ("补充", "加一段", "加一页", "加页", "再加", "删掉", "删除", "去掉第", "重写", "改写", "扩写", "精简",
                    "压缩", "润色", "换成更", "改一下内容", "内容改", "数据改", "数字改", "日期改", "名称改", "名字改",
-                   "金额改")
+                   "金额改",
+                   # R3：修改词表新增的几个内容说法（去掉 / 删掉 / 重写 / 改写已有或不适用：「去掉页码」是格式项，不能收）
+                   "展开", "删去", "写细", "写详细", "充实", "细化")
 _STYLE_STRIP = re.compile(   # 客套与「只改格式、不动内容」这类说明：不是格式项，先去掉
     r"内容不用动|内容不变|内容不要动|内容不要改|不要改内容|文字不变|字不变|只改格式|只改版式|只改样式|只改排版|格式不变|"
-    r"其它的?都?不动|其他都?不动|其它的?不变|帮我|帮忙|麻烦|请|一下")
+    r"其它的?都?不动|其他都?不动|其它的?不变|帮我|帮忙|麻烦|请|一下|"
+    # 0.9.81：「能不能 / 可以 / 我想 / 想要换个风格」这类请求的引导语
+    r"能不能|能否|可不可以|可以|我想|我想要|想要|想|希望")
 _STYLE_RESIDUE = re.compile(   # 格式项认领完之后，剩下的这些指的是「这份文件」，不算别的事
-    r"看看效果|看下效果|看效果|效果|试试|可以吗|好吗|行不行|怎么样|这个|这份|刚才的|上一份|该文件|这份文件|文件|文档|文稿|"
+    r"看看效果|看下效果|看效果|效果|看看|试试|可以吗|好吗|好不好|行不行|行不|怎么样|这个|这份|刚才的|上一份|该文件|这份文件|文件|文档|文稿|"
     r"幻灯片|演示文稿|PPT|ppt|表格|附件|重新|调整|设置")
+_STYLE_TAIL = re.compile(r"[呢吧啊嘛呀哈哦呗啦呐吗么不\s]+[？?！!。.\s]*$")   # 句末语气词（「换种风格呢」「换个风格行不」）
 _STYLE_FILL = set("，,。！!、；;的了把将给这份个该里中内上都全整体统又也还更一点些格式样式排版版配色颜色色彩风格"
-                  "调置成换改用套弄搞做变")
+                  "调置成换改用套弄搞做变它你你再就都 \t")
 _PACK_LOOK = {"gov-red": "公文版式：仿宋三号正文、黑体一级标题", "tech-blue": "浅底 + 蓝色标题条",
               "business-navy": "白底 + 深蓝标题条 + 金色细线", "minimal-bw": "白底黑字、无彩色",
-              "tech-dark": "深色底 + 霓虹青紫渐变"}
+              "tech-dark": "深色底 + 霓虹青紫渐变", "business-clean": "白底 + 藏青标题 + 中蓝强调"}
+# 0.9.81：「商务简约」是演示规格的默认主题（ppt_layouts.THEMES），styles.py 里没有这一套——名字单列在这里
+_PPT_DEFAULT = "business-clean"
+_PPT_DEFAULT_NAME = "商务简约"
+# 按规格出的演示「换种风格」没点名时的轮换环：蓝系与其它色系交替，相邻两套一眼能分清。不用 STYLE_PACKS 的顺序——
+# 从「商务简约」（白底 + 藏青）出去的下一套是科技蓝（白底 + 蓝），8765 实测两份几乎一样
+_PPT_SPEC_RING = (_PPT_DEFAULT, "tech-dark", "business-navy", "gov-red", "tech-blue", "minimal-bw")
 _DARK_TEXT = {"title": "FFFFFF", "body": "D6DEEB", "sub": "8A96AB"}
 _LIGHT_TEXT = {"title": "17375E", "body": "262626", "sub": "5A6B7B"}
 _STYLE_HINT = {
@@ -702,10 +714,14 @@ def _format_only(query: str) -> bool:
     return _style_words(q) and not _wants_new_doc(q) and not any(k in q for k in _FMT_CONTENT_KW)
 
 
-def _style_opts(query: str, ext: str, cur_pack: str = "") -> tuple[dict, str, str] | None:
+def _style_opts(query: str, ext: str, cur_pack: str = "", spec: str = "") -> tuple[dict, str, str] | None:
     """整句的格式意图 → (显式格式值, 点名 / 轮换到的版式包 id, 一句说明)；不是「整句只说格式」返回 None。
     做法是让各格式项各自认领一句话里的片段，剩下的文字只能是指代 / 客套 / 版式包的说法——还剩别的字
-    （改内容、问问题、另起一份）就不接，交给模型。"""
+    （改内容、问问题、另起一份）就不接，交给模型。
+    spec：这份文件是按规格出的时的规格类型（pptx / docx / pdf / xlsx），没规格传空串。按规格出的产物才认
+    「美化一下」这类只说外观的话（没规格的「美化」照旧交给模型重写）；按规格出的演示「换种风格」按 _PPT_SPEC_RING 轮换。
+    「换 / 变 / 改 / 调 + 风格（样式 / 版式 / 模板 / 配色 / 主题 / 色调）」这一族与 _wants_style_change 用同一个正则
+    （_STYLE_CHANGE_RX）：判为「要换风格」的短句，这里一定认得，不会一个闸门放行、另一个不认。"""
     q = _POLITE_RE.sub("", (query or "").strip())
     if not q or len(q) > 60 or any(k in q for k in _REGEN_KW) or _wants_new_doc(q) or _wants_no_doc(q):
         return None
@@ -726,19 +742,28 @@ def _style_opts(query: str, ext: str, cur_pack: str = "") -> tuple[dict, str, st
             keep.append(ch)
     rest = "".join(keep)
     pack, flashy, turn = _style_from_query(rest), _flashy(rest), _wants_style_change(rest)
+    beauty = spec == ext and bool(_BEAUTIFY_RX.search(rest))
+    rest = _STYLE_CHANGE_RX.sub("", rest)        # 「换种风格」「风格换一个」这一族整段认领（与 turn 同一个正则）
+    if beauty:
+        rest = _BEAUTIFY_RX.sub("", rest)
     for k in _STYLE_CHANGE_KW + _FLASHY_KW:      # 先去掉整句的改版式说法（「不够炫」整词），再拆版式包的别名（单字「炫」）
         rest = rest.replace(k, "")
     for _, aliases in _STYLE_ALIAS:
         for a in aliases:
             rest = rest.replace(a, "")
     rest = _STYLE_RESIDUE.sub("", rest)
+    rest = _STYLE_TAIL.sub("", rest)
     if "".join(ch for ch in rest if ch not in _STYLE_FILL):
         return None                      # 除了格式还说了别的：不是纯格式轮，交给模型
-    if not opts and not (pack or flashy or turn):
+    if not opts and not (pack or flashy or turn or beauty):
         return None
-    if not pack and (flashy or turn):
-        cur = cur_pack if cur_pack in STYLE_PACKS else ""
-        pack = "tech-dark" if (flashy and cur != "tech-dark") else _next_style(cur or auto_pick(q))
+    if not pack and (flashy or turn or beauty):
+        if spec == "pptx":
+            cur = cur_pack if cur_pack in _PPT_SPEC_RING else ""
+            pack = "tech-dark" if (flashy and cur != "tech-dark") else _next_style(cur or auto_pick(q), ring=True)
+        else:
+            cur = cur_pack if cur_pack in STYLE_PACKS else ""
+            pack = "tech-dark" if (flashy and cur != "tech-dark") else _next_style(cur or auto_pick(q))
     return {k: v for k, v in opts.items() if k in fileops.STYLE_KEYS.get(ext, ())}, pack, " · ".join(dict.fromkeys(bits))
 
 
@@ -771,22 +796,71 @@ def _style_unapplied(query: str, ext: str, style: str) -> list:
     return out
 
 
+# R3：版式引擎从样式包参数里读的键（docx_layouts.Style / xlsx_layouts.Style）。按规格出的产物换版式时，显式格式项里
+# 只有这些键能随重渲染生效；句子里还有别的格式项（加页码 / 横版 / 冻结…）时仍走原地改文件那一条路（它全都认）
+_SPEC_ENGINE_KEYS = {
+    "docx": ("font_title", "font_h1", "font_h2", "font_h3", "font_body", "font_tbl", "sz_title", "sz_body", "sz_tbl",
+             "sz_page", "sz_h1", "sz_h2", "line_pt", "accent", "head_fill", "title_rule", "h1_fill"),
+    "xlsx": ("font_tbl", "font_title", "sz_tbl", "sz_title", "head_fill", "accent", "chart_palette"),
+}
+
+
+def _spec_rerender_route(u, f, spec: dict, ext: str, parsed, cur_pack: str, wm):
+    """按规格出的 Word / Excel / PDF / 演示「换个版式」「美化一下」：不改文件、不调模型——按规格用新的样式包重新渲染一份，
+    内容不变（封面 / 目录 / 提示框 / 指标卡 / 卡片这些平台画的版式都取自样式包参数，原地改文件照顾不到它们；
+    PDF 本来就不能原地改）。
+    显式格式项里引擎认得的（正文字体 / 字号 / 行距 / 表头底色…）叠在包参数上一并重排；演示只认动效（渲染器按 animate 出）；
+    调用方已保证没有别的格式项。"""
+    name = f.filename
+    opts, pack, desc = parsed
+    if set(opts) <= {"from_pack", "pack"} and pack == cur_pack:   # 只点了包、且就是现在这套：只说明，不出产物
+        more = ("标题改成金色、改成 16:9、加个淡入动画" if ext == "pptx" else "正文字体换成仿宋、行距改成 28 磅")
+        return {"tool": "apply_style", "label": f"改格式《{name}》", "say": lambda r: r["message"],
+                "run": lambda: _ok({"message": f"这份文件现在就是《{_pack_name(pack)}》版式。可以直接点名换哪套："
+                                                + _style_menu(ext) + f"，或者说具体要求（{more}）。"})}
+    over = {k: v for k, v in opts.items() if k in _SPEC_ENGINE_KEYS.get(ext, ())}
+    how = "重新出了 PDF（PDF 不能原地改版式）" if ext == "pdf" else "按原规格重新排版"
+    was_wm = True if wm is None else wm
+    anim = ((bool(opts["animate"]) if "animate" in opts else bool(getattr(f, "animate", False))) if ext == "pptx" else False)
+
+    async def _run():
+        from ..sandbox import spawn_chatspec
+        art = await spawn_chatspec(u.username, name.rsplit(".", 1)[0], spec, style=pack or "", wm=was_wm,
+                                   animate=anim, style_extra=over or None)
+        return {"job": art, "ext": ext, "label": "套用版式" + (f"：{desc}" if desc else ""), "style": pack or "",
+                "wm": was_wm, "animate": anim, "pack_name": _pack_name(pack), "was_name": _pack_name(cur_pack or "")}
+
+    def _say(r):
+        look = "；".join(x for x in (_PACK_LOOK.get(pack, ""), desc) if x)
+        if r["was_name"] and r["was_name"] != r["pack_name"]:
+            head = f"已把《{name}》从《{r['was_name']}》换成《{r['pack_name']}》版式，{how}（{look}）"
+        else:
+            head = f"已按原规格把《{name}》重新排版（{look}）"
+        return (head + "，内容没变、没有调模型；右侧可预览、下载。" + _STYLE_HINT.get(ext, "") + "。")
+    return {"tool": "apply_style", "label": f"套用版式《{name}》", "run": _run, "say": _say}
+
+
 def _style_route(u, f, query: str, cur_pack: str = "", wm=None):
     """整句只是改格式 → 直通路由（与 _file_direct_route 同一结构：tool / label / run / say）。
     f 是要改的文件（本轮附件 / 工作文件 / 平台出稿的产物）；cur_pack 是它当前按哪套版式包出的（平台出稿才有，
-    演示换配色时按旧调色板映射）；wm 是它当时的水印设置（产物 meta 用）。"""
-    from ..styles import STYLE_PACKS
+    演示换配色时按旧调色板映射）；wm 是它当时的水印设置（产物 meta 用）。
+    R3：f 带规格（按规格出的 Word / Excel / PDF，见 _last_job_file）且这句是换版式包 → 按规格重渲染；其余照旧在文件上改。
+    0.9.81：按规格出的演示只换风格 / 只点名样式包（可带动效）也一律按规格重渲染——原地改只能换底色和标题色，
+    卡片底色、字色、封面色块都不跟着换（8765 实测：炫彩科技那份白字落在白卡上）。"""
     name = f.filename
     ext = fileops.ext_of(name)
-    parsed = _style_opts(query, ext, cur_pack)
+    spec = getattr(f, "spec", None)
+    parsed = _style_opts(query, ext, cur_pack, spec=ext if spec else "")
     if ext == "pdf":
-        parsed = parsed or _style_opts(query, "docx", cur_pack)
+        parsed = parsed or _style_opts(query, "docx", cur_pack, spec="pdf" if spec else "")
         if not parsed:
             return None
         if not parsed[1]:                # PDF 成稿上改不了具体格式项
             return {"tool": "apply_style", "label": f"改格式《{name}》", "say": lambda r: r.get("message", ""),
                     "run": lambda: _refuse("PDF 成稿不能原地改格式。先说「转成 Word」拿到可编辑的 Word 版，再说格式要求"
                                           "（字体 / 字号 / 行距 / 页边距 …）")}
+        if spec:     # 按规格出的 PDF：换版式 = 按规格重渲染（仍然不是原地改）
+            return _spec_rerender_route(u, f, spec, ext, parsed, cur_pack, wm)
         body = document_body(getattr(f, "content", "") or "")
         if len(body) < 200:
             return None                  # 出稿工具生成的 PDF 没留原文：交给模型按新样式重新出稿（原行为）
@@ -805,9 +879,17 @@ def _style_route(u, f, query: str, cur_pack: str = "", wm=None):
         return None
     if pack and pack == cur and len(opts) == 2:   # 只点了包、且就是现在这套
         return {"tool": "apply_style", "label": f"改格式《{name}》", "say": lambda r: r["message"],
-                "run": lambda: _ok({"message": f"这份文件现在就是《{STYLE_PACKS[pack]['name']}》版式。可以直接点名换哪套："
-                                                + " / ".join(p["name"] for p in STYLE_PACKS.values())
+                "run": lambda: _ok({"message": f"这份文件现在就是《{_pack_name(pack)}》版式。可以直接点名换哪套："
+                                                + _style_menu(ext)
                                                 + "，或者说具体要求（标题改成金色、改成 16:9、加个淡入动画）。"})}
+    if spec and pack:
+        if ext == "pptx" and set(opts) <= {"from_pack", "pack", "animate"}:
+            # 按规格出的演示只换风格 / 只点名样式包（可带动效）：按规格重渲染，不走原地改
+            return _spec_rerender_route(u, f, spec, ext, parsed, cur_pack, wm)
+        if ext in _SPEC_ENGINE_KEYS \
+                and all(k in ("from_pack", "pack") or k in _SPEC_ENGINE_KEYS[ext] for k in opts):
+            # 按规格出的 Word / Excel 换版式：按规格重渲染。句子里还有引擎不认的格式项（加页码 / 横版 / 冻结…）时仍走原地改
+            return _spec_rerender_route(u, f, spec, ext, parsed, cur_pack, wm)
     th = opts.get("theme")
     if ext == "pptx" and th and "bg" in th and not pack:
         # 深浅底互换时字色跟着反过来，否则白字落在白底上（原来是深色版式的才知道原来的字是浅色）
@@ -862,9 +944,16 @@ async def _last_job_file(conv_id: int | None, username: str, before_id: int | No
         if ext not in ("docx", "pptx", "xlsx", "pdf"):
             return None
         name = (hit[2].get("artifact_name") or job.input_name or "文稿").rsplit(".", 1)[0]
+        spec = None
+        if job.job_type == "chatspec":         # 按规格出的（出稿流水线）：换版式可以按规格重渲染、不调模型（R3）
+            from ..sandbox import load_spec
+            spec = load_spec(job.id)
+            if not isinstance(spec, dict) or str(spec.get("kind") or "") != ext:
+                spec = None
         return _types.SimpleNamespace(
             id=-job.id, filename=f"{name}.{ext}", path=job.artifact, pack=hit[2].get("artifact_style") or "",
-            wm=hit[2].get("artifact_wm"), animate=bool(hit[2].get("artifact_animate")), content=hit[1] or "")
+            wm=hit[2].get("artifact_wm"), animate=bool(hit[2].get("artifact_animate")), content=hit[1] or "",
+            spec=spec)
     except Exception as e:      # noqa: BLE001 —— 找不到就当没有，不影响对话
         log.info("出稿产物回查失败 conv=%s：%s", conv_id, type(e).__name__)
     return None
@@ -1454,6 +1543,9 @@ _REVISE_KW = ("美化", "润色", "排版", "版式", "样式", "风格", "模�
               "改成", "改为", "修改", "重做", "再出", "再写", "再生成", "优化", "再排", "每页", "每份",
               "字体", "颜色", "配色", "转成", "转为", "导出", "输出成", "做成",
               "继续输出", "紧接上一条", "接着写", "接着输出", "继续写")   # D159：「继续输出」= 接着上一份写，沿用上一份文件
+# R3（D159 三）：对成稿的修改意见里原先漏认的几种说法——它们都不是格式词，只提格式的句子不受影响
+# （_style_route 走的是 _style_opts，不看这张表）；每新增一个词，test_docgen_spec_turn 的触发表里都有一行正例
+_REVISE_KW_MORE = ("展开", "删掉", "删去", "去掉", "写细", "写详细", "充实", "改写", "重写", "细化")
 _NO_DOC_KW = ("不用出文件", "不要文件", "不用生成文件", "不用导出", "不用出稿", "不要出稿", "别出文件",
               "只要文字", "只发文字", "直接回答", "不需要文件", "不用做文件", "不用再出", "不用转成")
 # D153：炫彩科技（深色演示版式）排在最前——比「科技」更具体，「更炫的科技风」要落到它而不是科技蓝
@@ -1503,7 +1595,7 @@ def _wants_revise(query: str) -> bool:
     样式名（商务 / 科技 / 蓝色…是常用词）只用于选包，不单独触发继承：「商务差旅标准是多少」是问答，
     「用科技蓝重新出一版」靠「重新」命中。"""
     q = query or ""
-    return any(k in q for k in _REVISE_KW) or _wants_style_change(q)
+    return any(k in q for k in _REVISE_KW) or any(k in q for k in _REVISE_KW_MORE) or _wants_style_change(q)
 
 
 def _wants_no_doc(query: str) -> bool:
@@ -1525,7 +1617,37 @@ def _style_from_query(query: str) -> str:
 
 
 def _wants_style_change(query: str) -> bool:
-    return any(k in (query or "") for k in _STYLE_CHANGE_KW)
+    return any(k in (query or "") for k in _STYLE_CHANGE_KW) or bool(_STYLE_CHANGE_RX.search(query or ""))
+
+
+# 0.9.81（线上会话 3344 实锤：「换种风格呢」没被认出来，整条流水线带着旧版式又跑了一遍，用户看到的是「风格没变」）：
+# 「换风格」这一族按句式认，不再一个词一个词往 _STYLE_CHANGE_KW 里加。
+# 正着说：动词（换 / 变 / 改 / 调，可叠字、可夹「一」）+ 可选的量词 /「成别的」+ 版式名词（风格 / 样式 / 版式 / 模板 / 配色 / 主题 / 色调）；
+# 倒着说：版式名词 + （能不能 / 可以）+ 动词 + 量词 /「成别的」/ 掉 / 叠字（「风格换一个」「风格换成别的」「配色调一调」）。
+# 动词前是不 / 别 / 没 / 无的不算（「不换风格」）。_wants_style_change 与 _style_opts 用的是同一个正则。
+_STYLE_NOUNS = r"(?:风格|样式|版式|模板|配色|主题|色调)"
+_STYLE_FILL_A = r"一下|一个|一种|一套|一回|回|个|种|套|下"                    # 量词（「换个风格」「改一下版式」）
+_STYLE_FILL_B = r"(?:成|为)?(?:另一种|另一个|另一套|别的|其他|其它|新的|新)"     # 「换成别的风格」「换个新的风格」
+_STYLE_VERB = r"(?:换|变|改|调(?:整)?)"
+_STYLE_CHANGE_RX = re.compile(
+    rf"(?<![不别没无]){_STYLE_VERB}一?{_STYLE_VERB}?(?:{_STYLE_FILL_A})?(?:{_STYLE_FILL_B})?{_STYLE_NOUNS}"
+    rf"|{_STYLE_NOUNS}(?:能不能|可不可以|能否|可以|能)?{_STYLE_VERB}"
+    rf"(?:{_STYLE_FILL_A}|{_STYLE_FILL_B}|掉|一|{_STYLE_VERB})+(?:试试|看看|看)?"
+    rf"|{_STYLE_NOUNS}(?:能不能|可不可以|能否|可以|能){_STYLE_VERB}(?:一下|吗|么|呢)?"
+    rf"|{_STYLE_NOUNS}调整")
+# 「美化一下」「再美化一下」「做得好看点」「排版好看点」——与「不好看 / 太单调」同一意图的肯定说法：要的是更好看的版式
+_BEAUTIFY_RX = re.compile(r"(?:再|重新|帮我|帮忙|麻烦|给我|请)?(?:美化|美观)(?:一下|一点|一些|点|些)?"
+                          r"|(?:做得?|排版的?|设计得?|弄的?|搞得?)?(?:更|再)?好看(?:一点|一些|点|些)?")
+
+
+def _wants_beautify(query: str) -> bool:
+    """「美化一下」「做得好看点」——整句只在说外观（去掉这句话本身只剩指代 / 客套，不带内容修改的说法）。
+    只对按规格出的成稿有意义（按轮换换一套重渲染，见 _style_opts 的 spec 参数）；带上内容词的不算，照旧交给模型。"""
+    q = _STYLE_STRIP.sub("", _POLITE_RE.sub("", (query or "").strip()))
+    if not q or len(q) > 30 or any(k in q for k in _FMT_CONTENT_KW) or not _BEAUTIFY_RX.search(q):
+        return False
+    rest = _STYLE_TAIL.sub("", _STYLE_RESIDUE.sub("", _BEAUTIFY_RX.sub("", q)))
+    return not "".join(ch for ch in rest if ch not in _STYLE_FILL)
 
 
 _FLASHY_KW = ("炫", "太单调", "单调了", "不够炫", "平淡了", "花哨", "不够酷", "酷一点", "不够大气")
@@ -1536,11 +1658,27 @@ def _flashy(query: str) -> bool:
     return any(k in (query or "") for k in _FLASHY_KW)
 
 
-def _next_style(prev: str) -> str:
-    """「换个样式」没点名时轮换到下一套：默认(空/gov-red) → 科技蓝 → 极简黑白 → 商务深蓝 → 炫彩科技 → 默认。"""
+def _next_style(prev: str, ring: bool = False) -> str:
+    """「换个样式」没点名时轮换到下一套：默认(空/gov-red) → 科技蓝 → 极简黑白 → 商务深蓝 → 炫彩科技 → 默认。
+    ring=True（按规格出的演示）：按 _PPT_SPEC_RING 走——商务简约 → 炫彩科技 → 商务深蓝 → 公文红头 → 科技蓝 → 极简黑白 → 商务简约；
+    不在环里的起点（空 / 上传时带的旧包）从「商务简约」的下一套起。"""
+    if ring:
+        return _PPT_SPEC_RING[(_PPT_SPEC_RING.index(prev) + 1) % len(_PPT_SPEC_RING)] if prev in _PPT_SPEC_RING \
+            else _PPT_SPEC_RING[1]
     ids = list(STYLE_PACKS)
     i = ids.index(prev) if prev in ids and prev != ids[0] else 0
     return ids[(i + 1) % len(ids)]
+
+
+def _pack_name(pack: str) -> str:
+    """版式包给人看的名字；「商务简约」只有演示才有、不在 STYLE_PACKS 里。"""
+    return (STYLE_PACKS.get(pack) or {}).get("name") or (_PPT_DEFAULT_NAME if pack == _PPT_DEFAULT else pack)
+
+
+def _style_menu(ext: str) -> str:
+    """列给用户的可选版式；演示多一套「商务简约」。"""
+    names = [p["name"] for p in STYLE_PACKS.values()]
+    return " / ".join([_PPT_DEFAULT_NAME] + names if ext == "pptx" else names)
 
 
 # ---- D153 PPT 直出的门槛与写法要求（用户反馈：多次要改 PPT 格式都没改） ----
@@ -1670,11 +1808,50 @@ def _title_from_query(query: str) -> str:
     return ""
 
 
-def _pages_hint(query: str) -> int | None:
-    """用户点名的页数（「做一份 15 页的 PPT」）；没有或不像页数（>60）返回 None。"""
-    m = re.search(r"(\d{1,2})\s*(?:页|頁)", query or "")
-    n = int(m.group(1)) if m else 0
-    return n if 2 <= n <= 60 else None
+_PAGE_ADD = frozenset("补加增添多")     # 「补 / 加 / 增 / 添 / 多 N 页」在上一版页数上加，其余（减 / 删 / 去掉 / 少 / 砍）减
+_PAGE_DELTA_RX = re.compile(r"(?:补充?|增加?|增添?|加|添|(?<!最)多|减少?|减|删|去掉|少|砍)\s*([一两二三四五六七八九十]|\d{1,2})\s*页")
+_PAGE_CUT_RX = re.compile(r"删掉|删除|去掉|减掉|砍掉|拿掉|删了|去了")
+_PAGE_NTH_RX = re.compile(r"第\s*[一两二三四五六七八九十\d]{1,2}\s*页")
+_PAGE_CHANGE_KW = ("压缩", "精简", "缩到", "缩减", "减少", "扩写", "扩充", "展开", "写详细", "写细", "充实", "加页", "删页", "减页")
+_CN_DIGITS = {"一": 1, "两": 2, "二": 2, "三": 3, "四": 4, "五": 5, "六": 6, "七": 7, "八": 8, "九": 9, "十": 10}
+
+
+def _pages_hint(query: str, base: int | None = None) -> int | None:
+    """用户点名的页数（「做一份 15 页的 PPT」）；没有或不像页数（>60）返回 None。
+
+    base = 上一版的成稿页数（带旧规格重跑时才给，见 _deck_pages）：这句没提页数、也没说要加页 / 删页 / 压缩 / 扩写 →
+    沿用 base，页数保持不变（此前「换种风格呢」重跑一次页数要求就丢了：14 页变 19 页）；「再补一页」「删两页」在 base 上加减；
+    「压缩到 10 页以内」这类点了数的照这句的；「第 3 页改成时间轴」里的页码不是页数要求，不算。"""
+    q = query or ""
+    d = _PAGE_DELTA_RX.search(q)
+    if d:
+        if not base:
+            return None
+        n = _CN_DIGITS.get(d.group(1)) or int(d.group(1))
+        return max(2, min(60, base + n if d.group(0)[0] in _PAGE_ADD else base - n))
+    for m in re.finditer(r"(\d{1,2})\s*(?:页|頁)", q):
+        if q[:m.start()].rstrip().endswith(("第", "每")):     # 「第 3 页」是页码、「每 3 页」是间隔，都不是总页数
+            continue
+        n = int(m.group(1))
+        return n if 2 <= n <= 60 else None
+    cuts = 0
+    for seg in re.split(r"[，,；;。\n]", q):                    # 「删掉第 3 页」「去掉第 2 页和第 5 页」：一句里点了几页就减几页
+        if _PAGE_CUT_RX.search(seg):
+            cuts += len(_PAGE_NTH_RX.findall(seg)) or 1
+    if cuts and base:
+        return max(2, base - cuts)
+    if base and not any(k in q for k in _PAGE_CHANGE_KW):
+        return base
+    return None
+
+
+def _deck_pages(spec: dict) -> int:
+    """演示规格的成稿页数（与版式引擎的页序一致：封面 → 目录（≥2 章）→ 结论摘要 → 各章（章节页 + 内容页）→ 待填 → 收尾）。"""
+    spec = spec if isinstance(spec, dict) else {}
+    chapters = [c for c in (spec.get("chapters") or []) if isinstance(c, dict)]
+    return 1 + sum(1 + len(c.get("pages") or []) for c in chapters) \
+        + (1 if len(chapters) >= 2 else 0) + (1 if spec.get("summary") else 0) \
+        + (1 if spec.get("todo") else 0) + (1 if spec.get("closing") else 0)
 
 
 _CONT_MSG = "请紧接上一条回答的末尾继续输出，不要重复已有的内容。"   # 「继续输出」按钮发的那句话（前端同文）
@@ -1684,9 +1861,7 @@ def _deck_summary(spec: dict, note: str = "", by: str = "") -> str:
     """出稿流水线交付后对话里给的内容：一句结论、大纲、待补数据——整份讲稿在文件里，对话不重复一遍。"""
     title = str(spec.get("title") or "").strip() or "演示文稿"
     chapters = [c for c in (spec.get("chapters") or []) if isinstance(c, dict)]
-    n_pages = 1 + sum(1 + len(c.get("pages") or []) for c in chapters) \
-        + (1 if len(chapters) >= 2 else 0) + (1 if spec.get("summary") else 0) \
-        + (1 if spec.get("todo") else 0) + (1 if spec.get("closing") else 0)
+    n_pages = _deck_pages(spec)
     out = [f"已生成《{title}》（{n_pages} 页，{len(chapters)} 章）。", ""]
     sm = spec.get("summary") or {}
     pts = [p for p in (sm.get("points") or []) if isinstance(p, dict) and (p.get("title") or p.get("text"))]
@@ -1721,6 +1896,145 @@ def _ppt_note(style: str, animate: bool) -> str:
     """PPT 产物卡的说明。版式名由前端按样式包回显，这里只补动效口径（python-pptx 只能加页面切换，
     逐元素的动画做不了，不冒充）。"""
     return "已加淡入切换动效（逐个元素的动画需在 PowerPoint 里设置）" if animate else ""
+
+
+# ---- R3（D159 三的产品路径）：Word / PDF / Excel 走出稿流水线的话轮 ----
+# 文档 / 表格线为成篇材料设计（篇幅下限 1500 字、至少 3 个一级标题，封面与目录必出），所以只接两类话轮：
+# 新任务点了格式、要平台写、有主题、是长文；上一份就是流水线产物（取得到规格）的修改意见。其余照旧单次生成。
+# 判错的方向是安全的：该进而没进只是少一次质量提升，不该进而进了会把一句话的通知排成十页。
+_SPEC_KINDS = ("docx", "pdf", "xlsx")
+_SPEC_KIND_NAME = {"docx": "Word 文档", "pdf": "PDF 文档", "xlsx": "Excel 工作簿"}
+_SPEC_LABEL = {"docx": "生成 Word 文档", "pdf": "生成 PDF 文档", "xlsx": "生成 Excel 表格"}
+# 短文：一两页以内、不该带封面和目录的文种与说法（「年终安全检查通知」「一句话通知」「500 字以内的…」）
+_SHORT_DOC_KW = ("一句话", "一段话", "几句话", "两句话", "百字", "短信", "留言", "祝福", "贺词", "口号", "标语", "横幅", "条幅",
+                 "简介", "文案", "推文", "朋友圈", "通知", "公告", "通报", "请示", "批复", "函", "倡议", "感谢信", "慰问信",
+                 "介绍信", "请假", "证明", "致辞", "主持词", "解说词", "简历", "履历", "海报", "奖状", "聘书", "请柬", "名片",
+                 "备忘录", "简短", "写短", "短一些", "简明", "一页纸", "简要", "精简", "不要太长", "短文")
+_SHORT_DOC_N = re.compile(r"(\d{2,4})\s*字")
+# 判断「有没有主题」时先去掉的词：格式词、动词、整套版式的说法、客套与量词，以及单独出现时说明不了写什么的文种名词
+# （「写一份方案 Word」没有主题；「写一份培训计划 Word」只剩「培训」两个字，也不算）
+_TOPIC_STRIP = tuple(dict.fromkeys(
+    [w for kws in _FMT_KW.values() for w in kws] + list(_FILE_VERBS) + list(_PPT_ANY_KW)
+    + ["公文红头", "红头", "科技蓝", "极简黑白", "商务深蓝", "炫彩科技", "炫彩", "炫酷", "赛博", "深色", "暗色", "黑底",
+       "霓虹", "夜色", "极简", "黑白", "简约",
+       "文档", "文件", "文稿", "材料", "内容", "主题", "题目", "不限", "任意", "你来定", "自己定", "自拟", "给我", "帮我",
+       "麻烦", "请您", "请你", "请", "一份", "一个", "一篇", "一张", "一封", "的", "吗", "呢", "格式", "版式", "样式",
+       "排版", "模板", "正式", "专业", "完整", "标准", "表格", "表", "份", "篇", "张",
+       "方案", "规划", "计划", "总结", "报告", "汇报", "说明书", "说明", "分析", "研究", "制度", "办法", "手册", "指引",
+       "纪要", "评估", "建议书", "标书", "教材", "讲义", "预算", "策划", "复盘", "协议", "合同", "白皮书", "清单", "大纲",
+       "提纲", "综述", "论文", "文章", "稿件", "稿子"]))
+_MIN_TOPIC = {"docx": 4, "pdf": 4, "xlsx": 2}      # 剩下几个字才算有主题（表格的名字短：「库存」「值日」也成）
+
+
+def _is_short_doc(query: str) -> bool:
+    """短文：一句话 / 一页纸以内、不该带封面和目录的（短文的文种说法，或点名了不超过 800 字）。"""
+    q = query or ""
+    if any(k in q for k in _SHORT_DOC_KW):
+        return True
+    return any(int(n) <= 800 for n in _SHORT_DOC_N.findall(q))
+
+
+def _topic_rest(query: str) -> str:
+    """去掉格式词、动词、版式说法、客套量词和泛指的文种名词后剩下的字（标点空白不算）——判断这句话里有没有主题用。"""
+    q = (query or "").lower()
+    for w in _TOPIC_STRIP:
+        q = q.replace(w.lower(), " ")
+    return re.sub(r"[\s\W_]+", "", q)
+
+
+def _spec_turn(query: str, *, fmt: str | None = None, prev_ext: str = "", prev_spec: bool = False,
+               inherit: bool = False) -> str:
+    """这一轮要不要走 Word / PDF / Excel 的出稿流水线；要，返回产物类型（docx / pdf / xlsx），不要返回空串。
+    fmt 不给就按话里点名的格式算（_explicit_fmt）；inherit / prev_ext 是调用方按 D139 定好的继承口径。
+    - 没点名格式：只有「上一份就是流水线产物（取得到规格）」的修改意见才接着走——没有规格的交给模型重写；
+    - 点名了格式的新任务：要有写作动词、有主题、不是短文；与上一份同格式的修改意见不必再有主题（主题在上一版里）。
+    带附件、选了库却没有检索命中、平台直通、数据场景这些由调用方另判（那里才拿得到附件与检索结果）。"""
+    q = query or ""
+    if not q or _wants_no_doc(q) or _CONT_MSG[:10] in q:
+        return ""
+    revise = bool(inherit and prev_spec and prev_ext in _SPEC_KINDS)
+    kind = (_explicit_fmt(q) if fmt is None else fmt) or (prev_ext if revise else "")
+    if kind not in _SPEC_KINDS:
+        return ""
+    same = revise and prev_ext == kind
+    if not same and not any(k in q for k in _FILE_VERBS):
+        return ""
+    if _is_short_doc(q):
+        return ""
+    if not same and len(_topic_rest(q)) < _MIN_TOPIC[kind]:
+        return ""
+    return kind
+
+
+def _spec_summary(spec: dict, review=None, note: str = "", by: str = "") -> str:
+    """Word / PDF / Excel 的流水线成稿在对话里给的内容（整份在文件里，对话只给结论与骨架）：文档给每个一级标题的
+    字数和它下面的二级标题，表格给每张表的行列数 / 合计 / 图表；待填、说明与改法提示和演示（_deck_summary）同口径。"""
+    from ..docgen.prompts_doc import numbered
+    from ..docgen.schema_doc import block_chars
+    kind = str((spec or {}).get("kind") or "docx")
+    title = str(spec.get("title") or "").strip() or _SPEC_KIND_NAME.get(kind, "文档")
+    out: list[str] = []
+    if kind == "xlsx":
+        sheets = [s for s in (spec.get("sheets") or []) if isinstance(s, dict)]
+        n_f = getattr(review, "formulas", 0) or 0
+        out.append(f"已生成《{title}》（Excel 工作簿，{len(sheets)} 张表、{sum(len(s.get('rows') or []) for s in sheets)} 行数据、"
+                   f"{n_f} 个公式）。")
+        out += ["", "**工作表**", ""]
+        for s in sheets:
+            bits = [f"{len(s.get('rows') or [])} 行 × {len(s.get('columns') or [])} 列"]
+            bits += [f"合计 {len(s['totals'])} 行"] if s.get("totals") else []
+            bits += ["带图表"] if s.get("chart") else []
+            out.append(f"- **{s.get('name') or ''}**（{'，'.join(bits)}）" + (f"：{s['purpose']}" if s.get("purpose") else ""))
+        assume = [str(x) for x in (spec.get("assumptions") or []) if str(x).strip()]
+        if assume:
+            out += ["", "**测算假设**", ""] + [f"- {x}" for x in assume[:6]]
+        tail = "要改可以直接说：「加一张按季度的表」「把占比那张表的公式改一改」；换版式说「换成商务深蓝」。"
+    else:
+        sections = [s for s in (spec.get("sections") or []) if isinstance(s, dict)]
+        words = sum(block_chars(b) for s in sections for b in (s.get("blocks") or []) if isinstance(b, dict))
+        tables = sum(1 for s in sections for b in (s.get("blocks") or []) if isinstance(b, dict) and b.get("type") == "table")
+        groups: list[dict] = []
+        for s in sections:
+            if s.get("level") == 1 or not groups:
+                groups.append({"heading": str(s.get("heading") or ""), "chars": 0, "subs": []})
+            groups[-1]["chars"] += sum(block_chars(b) for b in (s.get("blocks") or []) if isinstance(b, dict))
+            if s.get("level") == 2:
+                groups[-1]["subs"].append(str(s.get("heading") or ""))
+        out.append(f"已生成《{title}》（{_SPEC_KIND_NAME.get(kind, '文档')}，正文 {words} 字，{len(groups)} 个一级标题"
+                   + (f"、{tables} 张表" if tables else "") + "）。")
+        sm = spec.get("summary") or {}
+        if sm.get("headline") or sm.get("points"):
+            out += ["", f"**{str(sm.get('headline') or '内容摘要').strip()}**", ""]
+            out += [f"{i + 1}. {p}" for i, p in enumerate(sm.get("points") or []) if str(p).strip()]
+        out += ["", "**章节**", ""]
+        for i, g in enumerate(groups):
+            subs = "、".join(g["subs"][:4]) + ("等" if len(g["subs"]) > 4 else "")
+            out.append(f"- **{numbered(1, g['heading'], i + 1, 0, 0)}**（{g['chars']} 字）" + (f"：{subs}" if subs else ""))
+        tail = "要改可以直接说：「第二部分展开写细一点」「按 …… 的意见重出一版」；换版式说「换成商务深蓝」。"
+    todo = [str(t) for t in (spec.get("todo") or []) if str(t).strip()]
+    if todo:
+        out += ["", "**需要你补充的数据**（文件里标了「待填」）", ""] + [f"- {t}" for t in todo[:12]]
+    if note:
+        out += ["", note]
+    if by:
+        out += ["", by]
+    out += ["", tail]
+    return "\n".join(out)
+
+
+def _spec_note(kind: str, res) -> str:
+    """Word / PDF / Excel 成稿后随产物卡与摘要的一句提醒：表格里有几处公式没通过平台检算、文档里有几个部分的篇幅与规划
+    目标差得远；没有就不提。流水线内部「已自动修」的条目是过程细节，不给用户看。"""
+    rep = getattr(res, "review", None)
+    if rep is None:
+        return ""
+    if kind == "xlsx":
+        n = len(getattr(rep, "formula_problems", None) or [])
+        return f"有 {n} 处公式没通过平台检算（除数为 0、引用了空格等），已照原样写进表里，打开后请核对这几处。" if n else ""
+    bad = getattr(rep, "off_target", None) or []
+    if not bad:
+        return ""
+    return f"有 {len(bad)} 个部分的篇幅与规划目标相差超过三成，说一声可以单独扩写或精简：" + "；".join(str(x) for x in bad[:2])
 
 
 _CN_H2_TITLE = re.compile(r"^（[一二三四五六七八九十]{1,3}）")
@@ -1862,8 +2176,9 @@ async def _chat_stream_impl(body: ChatIn, u: User, _turn) -> StreamingResponse:
             from ..audit import write
             if data_sql:
                 async with async_session() as s:
-                    await write(s, u.username, "nl2sql", body.query[:32],
-                                {"sql": data_sql, "rows": len(data_rows), "src": "chat"})
+                    await write(s, u.username, "nl2sql", content_sig(body.query),
+                                {"sql_len": len(data_sql), "sql_h": content_hash8(data_sql),
+                                 "rows": len(data_rows), "src": "chat"})
                     await s.commit()
         retr = {"records": []}  # 查数不做文档检索
     else:
@@ -2111,8 +2426,9 @@ async def _chat_stream_impl(body: ChatIn, u: User, _turn) -> StreamingResponse:
     _direct = _file_direct_route(u, file_rows, query)
     # D154 改格式直通：整句只是在说格式（换版式 / 字体 / 字号 / 行距 / 比例 / 动效 / 配色 …）→ 在这份文件上直接改，
     # 不调模型、不重新生成内容。没有附件 / 工作文件时取对话里最近一份平台出稿的产物
+    # 0.9.81：「美化一下」这类只说外观的话也来找（接不接由 _style_route 按有没有规格决定：按规格出的成稿才换一套重渲染）
     _job_file = None
-    if _direct is None and len(query) <= 60 and _style_words(query):
+    if _direct is None and len(query) <= 60 and (_style_words(query) or _wants_beautify(query)):
         if not file_rows:
             _job_file = await _last_job_file(conv_id, u.username, _user_msg_id)
         if file_rows or _job_file is not None:
@@ -2139,6 +2455,21 @@ async def _chat_stream_impl(body: ChatIn, u: User, _turn) -> StreamingResponse:
                   or (_inherit and prev_ext == "pptx")) and _fmt in ("", "pptx"))
                  and (body.caps or {}).get("ppt", True) and not _wants_no_doc(query)
                  and body.scene != "data" and _direct is None)
+    # R3（D159 三）：Word / PDF / Excel 的出稿流水线。上一份产物是流水线出的（按任务号取得到规格）时，修改意见带旧规格重跑；
+    # 演示同理——上一份是单次生成的演示（没有规格）时，「美化一下」这类修改意见不当成新需求去跑流水线（交给模型重写）
+    _ppt_prev = _spec_prev = None
+    if _inherit and (_pa or {}).get("artifact_job_id") and prev_ext in ("pptx",) + _SPEC_KINDS:
+        try:
+            from ..sandbox import load_spec as _load_spec
+            _sp = _load_spec(int(_pa["artifact_job_id"])) or {}
+        except Exception:  # noqa: BLE001 —— 规格取不到 / 读不出：按没有处理
+            _sp = {}
+        if _sp.get("kind") == prev_ext:
+            if prev_ext == "pptx":
+                _ppt_prev = _sp
+            else:
+                _spec_prev = _sp
+    _spec_kind = "" if _ppt_turn else _spec_turn(query, prev_ext=prev_ext, prev_spec=_spec_prev is not None, inherit=_inherit)
     # 动效：用户要「动画 / 动效」→ 渲染器给每页加淡入切换；修改类追问沿用上一份
     _animate = any(k in query for k in _ANIMATE_KW) or (_inherit and bool((_pa or {}).get("artifact_animate")))
     # 水印（D139）：策略 always / optional / off + 请求值
@@ -2164,10 +2495,14 @@ async def _chat_stream_impl(body: ChatIn, u: User, _turn) -> StreamingResponse:
         _style_note = (f"已换成《{STYLE_PACKS[_style]['name']}》版式（深色演示版式）；可选："
                        + " / ".join(p["name"] for p in STYLE_PACKS.values())
                        + "，对话里直接说样式名即可")
-    elif not _style and _wants_style_change(query) and (prev_ext or _fmt):
-        _style = _next_style(prev_style or _auto)
-        _style_note = (f"已换成《{STYLE_PACKS[_style]['name']}》版式；可选："
-                       + " / ".join(p["name"] for p in STYLE_PACKS.values())
+    elif not _style and (_wants_style_change(query)
+                         or (_wants_beautify(query) and (_ppt_prev is not None or _spec_prev is not None))) \
+            and (prev_ext or _fmt):
+        # 0.9.81：没走进直通（多半是产物文件没了）时的兜底——「换种风格呢」「美化一下」照样换一套，不能原样继承。
+        # 按规格出的演示按 _PPT_SPEC_RING 轮换（相邻两套一眼能分清）；「美化」只对按规格出的成稿轮换，没规格的照旧继承
+        _style = _next_style(prev_style or _auto, ring=(prev_ext == "pptx" and _ppt_prev is not None))
+        _style_note = (f"已换成《{_pack_name(_style)}》版式；可选："
+                       + _style_menu(prev_ext or _fmt)
                        + "，对话里直接说样式名即可")
     elif not _style and _inherit:
         _style = prev_style
@@ -2188,7 +2523,7 @@ async def _chat_stream_impl(body: ChatIn, u: User, _turn) -> StreamingResponse:
     # 首项，即不换）——12-03 线上实锤：用户以为自己用的是 glm-5.3-flash，那份 5 页的薄稿其实出自「自动」位上的 qwen3-4b。
     # 用户手选了模型（model_auto=False）不动；快速模型不在该账号名单里就不换。只换这一轮，不动界面上的选择。
     _auto_up = ""
-    if body.model_auto and body.model and (_ppt_turn or body.as_doc or pdf_out
+    if body.model_auto and body.model and (_ppt_turn or bool(_spec_kind) or body.as_doc or pdf_out
                                            or (_inherit and prev_ext in ("docx", "pdf"))
                                            or (kb_task == "gen" and _wants_writing(query))):
         try:
@@ -2200,9 +2535,10 @@ async def _chat_stream_impl(body: ChatIn, u: User, _turn) -> StreamingResponse:
         if _fast_name and _fast_name != body.model and _fast_name in _my_models:
             body.model = _fast_name
             _auto_up = _fast_name
-    # D159：演示流水线开关（系统设置 docgen_pipeline，默认开）；docgen 包读不到（旧副本 / 导入失败）也按关处理
+    # D159：出稿流水线开关（系统设置 docgen_pipeline，默认开）；docgen 包读不到（旧副本 / 导入失败）也按关处理。
+    # D159 三起 Word / PDF / Excel 的流水线轮（_spec_kind）也看这一个开关
     _deckgen_on = False
-    if _ppt_turn:
+    if _ppt_turn or _spec_kind:
         try:
             from ..docgen.models import pipeline_enabled as _dg_enabled
             _deckgen_on = bool(await _dg_enabled())
@@ -2639,18 +2975,19 @@ async def _chat_stream_impl(body: ChatIn, u: User, _turn) -> StreamingResponse:
         _cancelled = False     # D54：客户端断开（停止生成/断网）——不再产文档/发结束帧
         _api_usage = None      # D47a：流末尾 usage 帧（OpenAI 兼容；llama.cpp/GLM 均在最后回）
         _used_model = ""       # 实际服务的模型（备用链切换后与用户所选可能不同）
-        _deck: list[dict] = []     # D159：演示流水线的成品（规格 + 产物）；空 = 这轮没走或没成，照旧单次生成
+        _deck: list[dict] = []     # D159：出稿流水线的成品（规格 + 产物）；空 = 这轮没走或没成，照旧单次生成
+        _spec_fb = ""              # R3：这一轮本该走 Word / PDF / Excel 流水线而没成——回退单次生成时务必出文件
 
         async def _deckgen_turn():
-            """D159：演示走「规划（复杂模型）→ 按章撰写（快速模型）→ 审校 → 版式引擎」流水线，进度行随阶段更新。
-            12-03 用户拿 WorkBuddy 的 18 页对比我们的 5 页：此前一次调用出 Markdown、只会排要点，是框架问题——
-            改为分工流水线（规格见 docs/docgen-spec.md）。任何一步失败只记日志、不放成品，调用方照旧走单次生成，
-            不让用户空手。"""
+            """D159：出稿走「规划（复杂模型）→ 按章 / 按部分 / 按表撰写（快速模型）→ 审校 → 版式引擎」流水线，进度行随
+            阶段更新。12-03 用户拿 WorkBuddy 的 18 页对比我们的 5 页：此前一次调用出 Markdown、只会排要点，是框架问题——
+            改为分工流水线（规格见 docs/docgen-spec.md）。演示与 D159 三的 Word / PDF / Excel（_spec_kind）共用这一个入口，
+            按 kind 分派。任何一步失败只记日志、不放成品，调用方照旧走单次生成，不让用户空手。"""
             from .. import bgtask as _bgtask
             from .. import sbox
             try:
                 from ..docgen import pipeline as _dg
-                from ..sandbox import load_spec, spawn_chatspec
+                from ..sandbox import spawn_chatspec
             except Exception as e:        # noqa: BLE001 —— docgen 包不完整 / 旧副本：流水线不启用，照旧单次生成
                 log.warning("chat 出稿流水线不可用，回退单次生成: %s", f"{type(e).__name__}: {e}"[:160])
                 return
@@ -2658,21 +2995,23 @@ async def _chat_stream_impl(body: ChatIn, u: User, _turn) -> StreamingResponse:
             def _prog(text: str) -> str:
                 return f"data: {json.dumps({'type': 'progress', 'text': text}, ensure_ascii=False)}\n\n"
 
-            _pa_ = _pa or {}
-            _prev = (load_spec(_pa_.get("artifact_job_id"))
-                     if (_inherit and _pa_.get("artifact_ext") == "pptx" and _pa_.get("artifact_job_id")) else None)
+            _kind = _spec_kind or "pptx"
+            _prev = _spec_prev if _spec_kind else _ppt_prev       # 上一版的规格：修改意见带旧规格重跑（外层已按任务号取回）
             _kb_extras = [{"doc_title": r.get("doc_title"), "page_no": r.get("page_no"),
                            "content": (r.get("content") or "")[:1500]} for r in retr["records"][:8]]
-            _state = {"text": "正在规划大纲", "t0": time.monotonic()}
+            _state = {"text": "设计工作簿" if _kind == "xlsx" else "正在规划大纲", "t0": time.monotonic()}
 
             # 流水线一律按系统设置的分工（复杂 / 快速）——用户手选的对话模型只作最后兜底：否则手选了本地 4B 的用户
             # 会让规划也在 4B 上跑（12-03 隔离实例实测 2 分钟还没出大纲），而且这违背「复杂任务用复杂模型」的口径
             _pin = (body.model or "") if not body.model_auto else ""
 
             async def _go():
-                return await _dg.build_deck(
-                    query, username=u.username, pinned=_pin, kb_extras=_kb_extras, attach_text=(file_ctx or None),
-                    previous=_prev, feedback=(query if _prev else None), pages_hint=_pages_hint(query),
+                # 带旧规格重跑（修改意见）：这句没提页数要求时沿用上一版的成稿页数（_pages_hint 的 base），
+                # 否则规划按默认预算出 18–19 页，用户第 1 轮的「10 页以内」重跑一次就丢了（8765 实测 14 页 → 19 页）
+                return await _dg.build(
+                    query, kind=_kind, username=u.username, pinned=_pin, kb_extras=_kb_extras, attach_text=(file_ctx or None),
+                    previous=_prev, feedback=(query if _prev else None),
+                    pages_hint=(_pages_hint(query, _deck_pages(_prev)) if _kind == "pptx" else None),
                     progress=lambda t: _state.update(text=t), cancel=_cancel_ev)
 
             _job = _bgtask.spawn(_go())        # 持引用（D75）：用户点停止，流水线在收尾任务里照常结束，不留悬挂协程
@@ -2695,14 +3034,16 @@ async def _chat_stream_impl(body: ChatIn, u: User, _turn) -> StreamingResponse:
                             f"{type(e).__name__}: {str(e).strip()}"[:160])
                 return
             _spec = _res.spec
-            _title = _file_title(str(_spec.get("title") or ""), _title_from_query(query) or "演示文稿")
+            _title = _file_title(str(_spec.get("title") or ""), _title_from_query(query)
+                                 or {"pptx": "演示文稿", "docx": "文档", "pdf": "文档", "xlsx": "表格"}[_kind])
             _art = None
             try:
                 for _try in range(4):         # 沙箱满员：按它给的秒数等一等再试，别让整条流水线白跑
                     try:
-                        _art = await spawn_chatspec(u.username, _title, _spec,
-                                                    style=(_style if (_style and not _style_auto) else "business-clean"),
-                                                    wm=_wm, animate=_animate)
+                        _art = await spawn_chatspec(
+                            u.username, _title, _spec,
+                            style=(_style if (_kind != "pptx" or (_style and not _style_auto)) else "business-clean"),
+                            wm=_wm, animate=_animate)
                         break
                     except sbox.SandboxBusy as e:
                         if _try == 3:
@@ -2713,21 +3054,29 @@ async def _chat_stream_impl(body: ChatIn, u: User, _turn) -> StreamingResponse:
             except Exception as e:        # noqa: BLE001 —— 提交排版任务本身出错：不append，调用方回退单次生成
                 log.warning("chat 出稿流水线提交排版失败 conv=%s: %s", conv_id, f"{type(e).__name__}: {e}"[:160])
                 return
-            _deck.append({"spec": _spec, "res": _res, "art": _art, "title": _title})
+            _deck.append({"kind": _kind, "spec": _spec, "res": _res, "art": _art, "title": _title})
 
-        if (_deckgen_on and _chain and _ppt_turn and not _ppt_any(query) and _direct is None
-                and body.scene != "data" and not (file_rows and not file_ctx) and not _cancel_ev.is_set()):
+        # 走不走流水线：演示 = PPT 轮且不是「测试 / 内容不限」（上一份是单次生成的演示时，修改意见不进）；
+        # Word / PDF / Excel = _spec_turn 判过的轮，另加两道门：带附件的不进（撰写模型看不到材料原文）、
+        # 选了库却没有检索命中的不进（修改意见除外——底稿在上一版规格里，不必再检索）
+        _pipe_ok = (_deckgen_on and _chain and _direct is None and body.scene != "data" and not _cancel_ev.is_set())
+        _ppt_gen = _ppt_turn and not _ppt_any(query) and not (file_rows and not file_ctx) and (not _inherit or _ppt_prev is not None)
+        _doc_gen = (bool(_spec_kind) and not file_rows
+                    and (_spec_prev is not None or not (body.kb_ids != [] and not retr["records"])))
+        if _pipe_ok and (_ppt_gen or _doc_gen):
             async for _ev in _deckgen_turn():
                 yield _ev
+        _spec_fb = _spec_kind if (not _deck and _doc_gen) else ""    # 进了流水线却没成的：回退时一定出文件
         try:
             if _deck and _deck[0].get("cancelled"):
                 ans = ""                      # 用户停止：不出稿、不调模型，走下面的取消收尾
             elif _deck:
                 _d = _deck[0]
+                _kind = _d["kind"]
                 _doc_done = True              # 流水线这一份就是本轮的稿，末尾不再把聊天回复转成第二份
                 _auto_up = ""                 # 成稿用的是分工里的两个模型，统计行不再提「改用快速模型」
-                if _style_auto:
-                    _style = "business-clean"     # 没点名校式：流水线按「商务简约」出，产物卡 / 下一轮继承都记这一套
+                if _style_auto and _kind == "pptx":
+                    _style = "business-clean"     # 没点名版式：流水线按「商务简约」出，产物卡 / 下一轮继承都记这一套
                 _used_tools.append("出稿流水线")
                 _st = getattr(_d["res"], "stats", None) or {}
                 _mk = _st.get("models") if isinstance(_st, dict) else None
@@ -2735,12 +3084,14 @@ async def _chat_stream_impl(body: ChatIn, u: User, _turn) -> StreamingResponse:
                                       else (body.model or cfg.user_default_model(u.username)))
                 _used_model = _rec["used_model"]
                 _iss = [str(x) for x in (getattr(_d["res"], "issues", None) or [])]
-                _note = ("有几页没按原定版式出，已按要点页排：" + "；".join(_iss[:3])) if _iss else ""
+                _note = (("有几页没按原定版式出，已按要点页排：" + "；".join(_iss[:3])) if _iss else "") if _kind == "pptx" \
+                    else _spec_note(_kind, _d["res"])
                 if _d["art"]:
-                    _tool_art = {"src": "job", "id": _d["art"]["id"], "name": _d["art"]["name"], "ext": "pptx",
-                                 "label": "生成演示文稿", "note": "", "queue_pos": _d["art"].get("queue_pos") or 0,
-                                 "style": _style, "wm": _wm, **({"animate": True} if _animate else {})}
-                    yield f"data: {json.dumps({'type': 'tool', 'label': '生成演示文稿'}, ensure_ascii=False)}\n\n"
+                    _tool_art = {"src": "job", "id": _d["art"]["id"], "name": _d["art"]["name"], "ext": _kind,
+                                 "label": "生成演示文稿" if _kind == "pptx" else _SPEC_LABEL[_kind], "note": "",
+                                 "queue_pos": _d["art"].get("queue_pos") or 0,
+                                 "style": _style, "wm": _wm, **({"animate": True} if (_animate and _kind == "pptx") else {})}
+                    yield f"data: {json.dumps({'type': 'tool', 'label': _tool_art['label']}, ensure_ascii=False)}\n\n"
                     _ev = {k: v for k, v in _tool_art.items() if k != "id" and v is not None}
                     _ev["job_id"] = _tool_art["id"]
                     yield f"data: {json.dumps({'type': 'artifact', **_ev}, ensure_ascii=False)}\n\n"
@@ -2749,7 +3100,8 @@ async def _chat_stream_impl(body: ChatIn, u: User, _turn) -> StreamingResponse:
                 _by = ""
                 if isinstance(_mk, dict) and _mk.get("complex") and _mk.get("fast"):
                     _by = f"出稿分工：{_mk['complex']} 规划大纲、{_mk['fast']} 撰写正文，平台审校排版。"
-                ans = _deck_summary(_d["spec"], _note, _by)
+                ans = (_deck_summary(_d["spec"], _note, _by) if _kind == "pptx"
+                       else _spec_summary(_d["spec"], getattr(_d["res"], "review", None), _note, _by))
                 for k in range(0, len(ans), 6):
                     chunk = ans[k:k + 6]
                     full += chunk
@@ -2778,6 +3130,8 @@ async def _chat_stream_impl(body: ChatIn, u: User, _turn) -> StreamingResponse:
                                      "ext": _dr["job"].get("ext", "docx"), "label": _dr["label"],
                                      "note": _dr.get("note") or "", "queue_pos": _dr["job"].get("queue_pos") or 0,
                                      **{k: _dr[k] for k in ("style", "wm") if _dr.get(k) is not None}}
+                        if _dr.get("animate"):       # 0.9.81 按规格重渲染的演示带上了动效：产物字段照这次渲染的实际结果记
+                            _tool_art["animate"] = True
                     # 改格式 / 重新出稿的产物就是本轮的稿；「现在就是这套版式」的说明也不该再被转成文件
                     _doc_done = True
                     if _tool_art:
@@ -3328,9 +3682,10 @@ async def _chat_stream_impl(body: ChatIn, u: User, _turn) -> StreamingResponse:
                                           "artifact_style": _tool_art.get("style") or "",
                                           "artifact_wm": _tool_art.get("wm"),
                                           "artifact_label": _tool_art.get("label") or "",
-                                          # D153：PPT 的动效随产物记住，修改类追问沿用
+                                          # D153：PPT 的动效随产物记住，修改类追问沿用（0.9.81：按规格重渲染的演示照这次渲染的结果记）
                                           **({"artifact_animate": True}
-                                             if (_animate and _tool_art.get("ext") == "pptx") else {})})
+                                             if ((_animate or _tool_art.get("animate")) and _tool_art.get("ext") == "pptx")
+                                             else {})})
                     _meta = {k: v for k, v in _meta.items() if v is not None}
                     if _interruption:
                         _meta = {**(_meta or {}), "interrupted": {"code": _err_code, "reason": _interruption[:80]}}
@@ -3358,7 +3713,7 @@ async def _chat_stream_impl(body: ChatIn, u: User, _turn) -> StreamingResponse:
                         await s.commit()
                         _msg_ref["id"], _msg_ref["status"] = m.id, _status
                     from ..audit import write
-                    await write(s, u.username, "chat_qa", query[:48],
+                    await write(s, u.username, "chat_qa", content_sig(query),
                                 {"conv_id": conv_id, "hits": len(retr["records"]),
                                  "skill": body.skill or None,
                                  "tools": _used_tools or None,      # D66 模型托管工具调用
@@ -3459,7 +3814,7 @@ async def _chat_stream_impl(body: ChatIn, u: User, _turn) -> StreamingResponse:
         if _cont_turn and prev_ext == "pptx" and _fmt in ("", "pptx"):
             _want_ppt = True
         _want_xls = ((any(k in _q_low for k in ("excel", "xlsx", "电子表格"))
-                      or (_inherit and prev_ext == "xlsx")) and _fmt in ("", "xlsx"))
+                      or (_inherit and prev_ext == "xlsx") or _spec_fb == "xlsx") and _fmt in ("", "xlsx"))
         _inherit_doc = _inherit and prev_ext in ("docx", "pdf")   # 走 chatdoc 分支（pdf 已在 pdf_out 里）
         # 产物文件名：修改类 / 换格式的短追问沿用上一份；其余从话里取主题（D159），再退请求 doc_title / 问题前缀。
         # 「继续输出」那一轮一定沿用上一份的名字——12-03 线上实锤：它拿那句固定话当了文件名
@@ -3499,7 +3854,8 @@ async def _chat_stream_impl(body: ChatIn, u: User, _turn) -> StreamingResponse:
         # 「总结这个知识库」的 Word 卡就此失效（2026-11-25 实测 30B / 4B 均无产物，d42 F10）
         # D133：材料来自附件时同样不过门——依据是附件，不是知识库检索分（否则「根据附件写一份
         # 通知」因库里没有相关制度而不出稿）。
-        if body.as_doc or pdf_out or _inherit_doc or file_ctx:
+        # R3：本该走出稿流水线而流水线没成的轮次同理——用户点名了要文件，照出。
+        if body.as_doc or pdf_out or _inherit_doc or file_ctx or _spec_fb:
             _no_basis = False
         elif kb_task == "gen" and body.kb_ids == []:
             # D155：自由对话（没选库）里没有「库内依据」可讲——用户要平台替他写的东西照出文件；
@@ -3547,14 +3903,14 @@ async def _chat_stream_impl(body: ChatIn, u: User, _turn) -> StreamingResponse:
                 art = None  # 直出失败不影响对话本身
                 if _sandbox_busy_note(_e) is not None:
                     yield _sandbox_busy_note(_e)   # D150：沙箱拒绝——没有产物卡也要让用户知道原因
-        elif ((body.as_doc or pdf_out or _inherit_doc or kb_task in ("summary", "gen"))
+        elif ((body.as_doc or pdf_out or _inherit_doc or _spec_fb in ("docx", "pdf") or kb_task in ("summary", "gen"))
                 and body.scene != "data" and full.strip() and not _model_refusal
                 and not _doc_done and not _no_answer
                 and not full.startswith("知识库中没有检索到")
                 and not (file_rows and not file_ctx)
                 and not _no_basis
-                # 自动出稿才看「点名的对象找不到」；as_doc / pdf / 继承是用户点名要文件，照出（D118b 口径）
-                and not (_named_missing and not (body.as_doc or pdf_out or _inherit_doc))):
+                # 自动出稿才看「点名的对象找不到」；as_doc / pdf / 继承 / 流水线回退是用户点名要文件，照出（D118b 口径）
+                and not (_named_missing and not (body.as_doc or pdf_out or _inherit_doc or _spec_fb))):
             from ..sandbox import spawn_chatdoc
             try:
                 art = await spawn_chatdoc(
@@ -3757,7 +4113,7 @@ async def chat_todoc(b: ToDocIn, u: User = Depends(require_menu("chat"))):
                   "artifact_style": b.style, "artifact_wm": _wm}
         from ..audit import write
         await write(s, u.username, "chatdoc",
-                    f"{title}（新档·{b.fmt.upper()}"
+                    f"{content_sig(title)}（新档·{b.fmt.upper()}"
                     + (f"·{b.style}" if b.style else "") + ("" if _wm else "·无水印") + "）")
         await s.commit()
         return {**art, "style": b.style, "wm": _wm}   # 版式/水印回给前端随产物卡显示（D139）
@@ -3877,7 +4233,8 @@ async def conv_rename(conv_id: int, b: ConvRename, u: User = Depends(require_men
         old = conv.title
         conv.title = title
         from .audit import write
-        await write(s, u.username, "conv_rename", f"{old[:20]} → {title[:24]}")
+        await write(s, u.username, "conv_rename",
+                    f"{content_sig(old)} → {content_sig(title)}")
         await s.commit()
     return {"ok": True, "id": conv_id, "title": title}
 

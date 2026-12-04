@@ -5,7 +5,7 @@
 - 指标：请求成功率 / TTFB p50/p95 / 吞吐 tok/s / 端到端 p95 / 各档错误分布
 - 通过线（生产验收）：成功率 ≥99%，TTFB p95 ≤8s（vLLM 连续批处理下），0 例 5xx
 """
-import asyncio, json, os, sys, time, uuid
+import asyncio, os, sys, time, uuid
 import httpx
 
 BASE = os.environ.get("BASE", "http://127.0.0.1:8000")
@@ -44,7 +44,7 @@ async def main():
     lock = asyncio.Lock()
 
     async def one(uid: int, rnd: int):
-        u = users[uid % POOL]; t = toks[uid % POOL]
+        t = toks[uid % POOL]
         q = QUERIES[(uid + rnd) % len(QUERIES)]
         t0 = time.time()
         try:
@@ -57,7 +57,8 @@ async def main():
                             stats["fail"] += 1
                             stats["err"][f"HTTP{r.status_code}"] = stats["err"].get(f"HTTP{r.status_code}", 0) + 1
                         return
-                    ttfb = None; chars = 0
+                    ttfb = None
+                    chars = 0
                     async for line in r.aiter_lines():
                         if not line.startswith("data: "):
                             continue
@@ -87,7 +88,8 @@ async def main():
     wall = time.time() - t0
 
     def p95(v):
-        v = sorted(v); return v[int(len(v) * 0.95)] if v else -1
+        v = sorted(v)
+        return v[int(len(v) * 0.95)] if v else -1
     print(f"==== {N} 用户 × {ROUNDS} 轮 · {wall:.0f}s ====")
     print(f"成功 {stats['ok']} / 失败 {stats['fail']}  成功率 {stats['ok']/(stats['ok']+stats['fail'])*100:.1f}%")
     print(f"TTFB p50 {sorted(stats['ttfb'])[len(stats['ttfb'])//2]:.2f}s  p95 {p95(stats['ttfb']):.2f}s")

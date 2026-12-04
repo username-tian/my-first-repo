@@ -2,7 +2,6 @@
 """D126 探针：真实 chat 流式 API 的首字/总耗时（快档 vs 质量档 × 思考开关）。"""
 import os
 import json
-import sys
 import time
 import urllib.request
 import _creds as creds  # 测试口令集中取数（见 _creds.py）

@@ -6,7 +6,6 @@
 开跑先清理历史 D63 残留库，收尾再全删。"""
 import base64
 import json
-import sqlite3
 from _db import db_conn as _db_db_conn  # D80 双库路由
 import sys
 import time
@@ -344,7 +343,8 @@ def main():
         note("E3-E5/E7 跳过：embedding 端点离线")
 
     # ========== G 隔离（先于 F：未共享时 wang 视角） ==========
-    login("zhang"); login("wang")
+    login("zhang")
+    login("wang")
     st, rg = call("POST", "/api/kb/spaces", {"name": f"{PREFIX}隔离库", "embed_model": ""}, user="zhang")
     kb_iso = rg.get("id") or 0
     st, rd = call("POST", "/api/kb/documents",
@@ -367,7 +367,8 @@ def main():
           call("DELETE", f"/api/kb/documents/{doc_iso}", user="wang")[0] == 403)
 
     # ========== F 共享（D58：好友共享即只读，无审批） ==========
-    login("zhang"); login("wang")
+    login("zhang")
+    login("wang")
     st, r = call("POST", f"/api/kb/spaces/{kb_iso}/share", {"username": "wang"}, user="zhang")
     check("F1 zhang 共享给 wang 200（好友已确认，立即生效无审批）", st == 200, (st, r))
     check("F1b 重复共享 400",

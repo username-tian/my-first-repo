@@ -60,7 +60,7 @@ def chat(t, body):
     """SSE 全量消费 → (status, 正文, 最大引用数, 工具标签列表)。"""
     st, raw, _ = call("POST", "/api/chat/stream", body, t, timeout=300, raw=True)
     txt = raw.decode("utf-8", "replace") if isinstance(raw, bytes) else ""
-    ds = [json.loads(l[6:]) for l in txt.splitlines() if l.startswith("data: ")]
+    ds = [json.loads(ln[6:]) for ln in txt.splitlines() if ln.startswith("data: ")]
     ans = "".join(d.get("text", "") for d in ds if d["type"] == "delta")
     cites = max((len(d["records"]) for d in ds if d["type"] == "citations"), default=0)
     tools = [d.get("label", "") for d in ds if d["type"] == "tool"]

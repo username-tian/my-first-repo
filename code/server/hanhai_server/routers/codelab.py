@@ -33,6 +33,7 @@ from ..auth import current_user
 from ..db import User, async_session
 from ..llm_client import build_chain, complete as llm_complete
 from ..sandbox import UPLOADS
+from ..textproc import content_sig
 
 router = APIRouter(prefix="/api/codelab", tags=["codelab"])
 
@@ -491,6 +492,6 @@ async def ai_help(b: AiIn, u=Depends(_menu_user)):
     except Exception as e:
         return {"live": False, "model": _name, "lang": lang, "answer": f"AI 调用失败：{str(e)[:160]}"}
     async with async_session() as s:
-        await write(s, u.username, "codelab_ai", q[:48])
+        await write(s, u.username, "codelab_ai", content_sig(q), {"lang": lang or None})
         await s.commit()
     return {"live": True, "model": stats.get("model", _name), "lang": lang, "answer": answer}

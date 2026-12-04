@@ -281,23 +281,46 @@ async def daily_alerts() -> None:
         await write_bg("system", "alert", msg[:120])
 
 
+async def _acquire_leadership() -> tuple[bool, object]:
+    """M7（D99）多实例唯一调度：PG 下以会话级 advisory 锁竞选 leader，返回 (是否 leader, 持锁连接)；
+    SQLite / 单实例直接 (True, None)。
+
+    2026-12-04 修缺陷：execute 会在连接上开一个事务，之前拿到锁后不提交——这条连接常驻
+    「idle in transaction」并带着 backend_xmin，服务运行期间生产库的 VACUUM 对所有表 0 行
+    可回收（压测线用 VACUUM VERBOSE 坐实：removable cutoff = 该连接的 xmin）。会话级
+    advisory 锁在 COMMIT 后仍由这条连接持有（直到连接关闭），所以拿到锁后立刻提交：连接回到
+    普通 idle、不再占快照，锁不丢。此后这条连接不再执行任何语句（不会重新开事务）；没竞选上
+    的实例把连接直接关掉。"""
+    from sqlalchemy import text
+    from ..db import IS_PG, engine
+    if not IS_PG:
+        return True, None
+    conn = await engine.connect()
+    try:
+        leader = bool((await conn.execute(
+            text("SELECT pg_try_advisory_lock(97007)"))).scalar())
+    except Exception:
+        await conn.close()
+        raise
+    await conn.commit()          # 提交 ≠ 放锁：会话级锁随连接存活；事务结束即不再占快照
+    if not leader:
+        await conn.close()       # 没选上：连接与锁都不需要了
+        conn = None
+    return leader, conn
+
+
 async def scheduler_loop() -> None:
     print("[sched] 定时任务调度循环已启动（30s tick）")
     _usage_cleaned_day = ""     # D59：用量表滚动清理节流（每天一次）
     _alerts_day = ""            # F5（D97）：数据预警节流（每天一次）
     _sbox_tick = -1             # D150：沙箱清扫节流（每 20 个 tick）
-    # M7（D99）：多实例唯一调度——PG 下以会话级 advisory 锁竞选 leader，
-    # 未取得者待机（不跑任务不清理不预警）；单实例/SQLite 不受影响
-    _leader, _lead_conn = True, None
+    # M7（D99）：多实例唯一调度——未取得 leader 锁的实例待机（不跑任务不清理不预警）；
+    # 单实例/SQLite 不受影响（见 _acquire_leadership）
+    _leader, _lead_conn = True, None   # _lead_conn 只为持锁保活连接：leader 在任期间不能关（见上）
     try:
-        from ..db import IS_PG, engine
-        from sqlalchemy import text
-        if IS_PG:
-            _lead_conn = await engine.connect()
-            _leader = bool((await _lead_conn.execute(
-                text("SELECT pg_try_advisory_lock(97007)"))).scalar())
-            if not _leader:
-                print("[sched] 未取得 leader 锁——本实例待机（M7 多实例唯一调度）")
+        _leader, _lead_conn = await _acquire_leadership()
+        if not _leader:
+            print("[sched] 未取得 leader 锁——本实例待机（M7 多实例唯一调度）")
     except Exception:
         _leader = True           # 取锁失败保守回落单实例行为
     while True:

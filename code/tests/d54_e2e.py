@@ -36,7 +36,6 @@ def check(name, cond, extra=""):
 
 
 def main():
-    import os
     PWD_SEC = creds.sec_pwd()
     t_sec = call("POST", "/api/auth/login", {"username": "zhaomin", "password": PWD_SEC})[1]["token"]
     st, mx = call("GET", "/api/roleperm/matrix", t=t_sec)

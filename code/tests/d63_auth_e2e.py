@@ -4,7 +4,6 @@
 直跑 dev 后端 127.0.0.1:8000；urllib 直调 API，check() 记 PASS/FAIL。
 连接失败/502 → 12s 重试（其他 agent 可能重启服务）；只读调用 audit 查询接口。"""
 import json
-import sqlite3
 from _db import db_conn as _db_db_conn  # D80 双库路由
 import sys
 import time
@@ -270,7 +269,9 @@ def main():
     # max_sessions=2 挤最旧行为（策略改完立即生效：验证 invalidate 缓存）
     db_exec("DELETE FROM login_sessions WHERE username = 'zhang'")
     sec_set_policy(tsec, 2, 0)
-    _, ra_ = login_raw("zhang"); _, rb_ = login_raw("zhang"); _, rc_ = login_raw("zhang")
+    _, ra_ = login_raw("zhang")
+    _, rb_ = login_raw("zhang")
+    _, rc_ = login_raw("zhang")
     sta, _ = call("GET", "/api/me", t=ra_.get("token", ""))
     stb, _ = call("GET", "/api/me", t=rb_.get("token", ""))
     stc, _ = call("GET", "/api/me", t=rc_.get("token", ""))

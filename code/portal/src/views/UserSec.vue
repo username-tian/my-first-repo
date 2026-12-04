@@ -121,6 +121,7 @@
         </el-form-item>
         <el-form-item label="初始密码"><el-input v-model="form.password" type="password" show-password placeholder="至少 8 位且含数字" /></el-form-item>
       </el-form>
+      <div class="hh-hint">初始口令只用于首次登录：对方下次登录须先设置新口令，改完才能使用平台。</div>
       <template #footer>
         <el-button @click="showCreate = false">取消</el-button>
         <el-button type="primary" :loading="saving" @click="createUser">创建</el-button>
@@ -140,7 +141,7 @@
         </el-form-item>
         <el-form-item label="初始密码"><el-input v-model="apForm.password" type="password" show-password placeholder="至少 8 位且含数字" /></el-form-item>
       </el-form>
-      <div class="hh-hint">通过即创建账号并写审计；请通过线下渠道将初始密码告知申请人。</div>
+      <div class="hh-hint">通过即创建账号并写审计；请通过线下渠道将初始密码告知申请人。初始口令只用于首次登录：对方下次登录须先设置新口令，改完才能使用平台。</div>
       <template #footer>
         <el-button @click="showApprove = false">取消</el-button>
         <el-button type="primary" :loading="saving" @click="approveReq">通过并开通</el-button>
@@ -225,8 +226,8 @@ async function createUser() {
   if (!f.username || !f.display_name || !f.password) { ElMessage.warning('账号、姓名、初始密码必填'); return }
   saving.value = true
   try {
-    await api('/api/admin/users', { method: 'POST', body: f })
-    ElMessage.success(`已创建 ${f.username}`)
+    const r = await api('/api/admin/users', { method: 'POST', body: f })
+    ElMessage.success(r.msg || `已创建 ${f.username}`)   // 后端 msg 写明「对方下次登录须先设置新口令」
     dlg.value = null
     await load()
   } catch (e) { ElMessage.error(String(e.message || e)) } finally { saving.value = false }
@@ -240,11 +241,11 @@ function openApprove(row) {
 async function approveReq() {
   saving.value = true
   try {
-    await api(`/api/account-requests/${apTarget.value.id}/verdict`, {
+    const r = await api(`/api/account-requests/${apTarget.value.id}/verdict`, {
       method: 'POST',
       body: { approve: true, role: apForm.value.role, password: apForm.value.password }
     })
-    ElMessage.success(`已开通 ${apTarget.value.username}`)
+    ElMessage.success(r.msg || `已开通 ${apTarget.value.username}`)   // 后端 msg 写明「下次登录须先设置新口令」
     apTarget.value = null
     await loadReqs()
   } catch (e) { ElMessage.error(String(e.message || e)) } finally { saving.value = false }

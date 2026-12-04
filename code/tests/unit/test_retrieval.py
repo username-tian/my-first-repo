@@ -397,6 +397,7 @@ def test_fast_chain_first_local_single_candidate(monkeypatch):
 def test_retrieve_records_rewrite_in_audit_and_response(clean_db, monkeypatch):
     from sqlalchemy import select
     from hanhai_server.db import AuditLog
+    from hanhai_server.textproc import content_hash8, content_sig
 
     async def prep(self, ctx, s):
         ctx.query = "公司差旅高铁票费用标准是多少？"
@@ -408,5 +409,9 @@ def test_retrieve_records_rewrite_in_audit_and_response(clean_db, monkeypatch):
         assert out["rewrite"] == "公司差旅高铁票费用标准是多少？"
         async with clean_db.async_session() as s:
             row = (await s.execute(select(AuditLog).where(AuditLog.action == "retrieval"))).scalar_one()
-        assert row.detail["rewrite"] == "公司差旅高铁票费用标准是多少？" and row.object == "query=那高铁呢"
+        # 三员分立：审计的 object 与 detail 只带内容签名（len+h），不落问题 / 改写句原文
+        assert row.object == content_sig("那高铁呢")
+        assert row.detail["rewrite_sig"] == content_sig("公司差旅高铁票费用标准是多少？")
+        assert "那高铁呢" not in row.object and "rewrite" not in row.detail
+        assert row.detail["rewrite_sig"].endswith(content_hash8("公司差旅高铁票费用标准是多少？"))
     run_async(go())

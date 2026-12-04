@@ -83,7 +83,7 @@ def main():
 
 
 def _suite(tok):
-    files_before = {f["name"] for f in call("GET", "/api/codelab/files", token=tok)[1]}
+    call("GET", "/api/codelab/files", token=tok)   # 前置请求保留（清单本身没有断言用到）
 
     # 1) 子目录保存 + 非法路径拒绝
     st, r = call("POST", "/api/codelab/save", {"name": "projA/main.py", "content": "print('a')\n"}, tok)

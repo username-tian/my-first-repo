@@ -68,7 +68,9 @@ def review_xlsx(spec, issues=None) -> XlsxReview:
             if fm.is_formula(v):
                 problems, unverifiable = fm.check_formula(v, name, book)
                 rep.unverifiable += int(unverifiable)
-                rep.formula_problems += [f"{name}!{fm.col_letter(c)}{r}（{v[:24]}）：{p}" for p in problems]
+                # 检算不了的写法（别的函数…）只计数：不算问题，也不该让规划模型去「修」一个可能没毛病的公式
+                rep.formula_problems += [f"{name}!{fm.col_letter(c)}{r}（{v[:24]}）：{p}" for p in problems
+                                         if not p.startswith("检算不了")]
         colmap = {str(c.get("key")): c for c in cols}
         for i, row in enumerate(rows):
             if not isinstance(row, dict):

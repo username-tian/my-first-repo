@@ -36,7 +36,10 @@ async def _notify(s, username: str, title: str, body: str):
 
 
 @router.get("/friends")
-async def friends(u=Depends(current_user)):
+async def friends(u=Depends(require_menu("friends"))):
+    """好友关系只回本人的；挂好友菜单闸门（2026-12-04 打分整改 5-8）：通讯录面（好友清单）此前只挂登录校验，
+    三员账号、被保密员关掉「好友」菜单的账号都能查。好友是共享授权载体，friends 菜单被关＝共享通道一并关闭
+    （知识库 / 助手页的共享选人弹窗拉不到好友列表，本就依赖好友关系）。"""
     async with async_session() as s:
         rows = (await s.execute(
             select(Friendship).where((Friendship.requester == u.username) |
@@ -140,8 +143,9 @@ async def friend_remove(username: str, u=Depends(current_user)):
 
 
 @router.get("/users/directory")
-async def directory(q: str = "", u=Depends(current_user)):
-    """通讯录检索（加好友/共享选人用；只返回姓名部门）。"""
+async def directory(q: str = "", u=Depends(require_menu("friends"))):
+    """通讯录检索（加好友/共享选人用；只返回姓名部门）。挂好友菜单闸门（2026-12-04 打分整改 5-8）：
+    通讯录对三员关闭——sec / audit / sys 没有 friends 菜单，照常 403。"""
     q = (q or "").strip()
     if not q:
         return []

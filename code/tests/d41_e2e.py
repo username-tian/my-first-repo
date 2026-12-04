@@ -46,7 +46,7 @@ def login(u, p=None):
 def chat(t, body):
     st, raw = call("POST", "/api/chat/stream", body, t, raw=True)
     raw = raw.decode("utf-8", "replace")
-    ds = [json.loads(l[6:]) for l in raw.splitlines() if l.startswith("data: ")]
+    ds = [json.loads(ln[6:]) for ln in raw.splitlines() if ln.startswith("data: ")]
     ans = "".join(d.get("text", "") for d in ds if d["type"] == "delta")
     meta = next((d for d in ds if d["type"] == "meta"), {})
     return st, ans, meta.get("conv_id")

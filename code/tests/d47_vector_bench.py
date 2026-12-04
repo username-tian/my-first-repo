@@ -146,7 +146,9 @@ def main():
                 print(f"陷阱   {q:<18}{'无命中（正确）'}")
         def agg(rs):
             return (sum(1 for h, _ in rs) / len(rs), sum(m for _, m in rs) / len(rs))
-        lr, lm = agg(lit_r); pr, pm = agg(par_r); hr, hm = agg(hard_r)
+        lr, lm = agg(lit_r)
+        pr, pm = agg(par_r)
+        hr, hm = agg(hard_r)
         print(f"小计：原词 R@5={lr:.2f} MRR={lm:.2f} | 同义 R@5={pr:.2f} MRR={pm:.2f} | "
               f"硬改写 R@5={hr:.2f} MRR={hm:.2f} | 陷阱误命中 {trap_hit}/2\n")
         return {"lit_r": lr, "lit_m": lm, "par_r": pr, "par_m": pm,

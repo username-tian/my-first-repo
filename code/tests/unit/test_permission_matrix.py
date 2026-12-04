@@ -12,9 +12,15 @@ config.ROLE_MENUS）各建一个账号，对 47 个代表性接口逐格断言 2
 不把菜单表再抄一份进断言——保密员改了默认菜单，这里跟着变。
 
 覆盖面：知识库全生命周期（清单、建库、删库、入库、检索、共享名单、共享、撤回共享、发布、撤回发布）、对话历史、
-出稿样式、助手、记忆、智能任务、定时任务、生成类能力（受控开关）、标书 / 代码工坊 / 科研（受控开关）、好友、
-组织与团队、库授权、角色矩阵、会话策略、用户管理（查 / 建）、审批、审计（查询 / 链校验）、数据大屏、模型配置 / 清单、
-系统状态 / 沙箱 / 导航 / MCP / 内置提示词、通知、授权状态、技能与专家卡片。
+出稿样式、助手（清单 / 创建双形态 / 上架 / 导出）、记忆、智能任务（列表 / 详情）、定时任务、生成类能力（受控开关）、
+标书 / 代码工坊 / 科研（受控开关，含任务详情与导出）、好友、通讯录、组织与团队、库授权、角色矩阵（读 / 写）、
+用户管理（查 / 建 / 改 / 删 / 重置口令）、审批（查 / 裁决）、审计（查询 / 链校验）、数据大屏、模型配置 / 清单、
+系统状态 / 沙箱 / 备份恢复 / 导航 / MCP / 内置提示词、通知、授权状态、产物与附件下载、技能与专家卡片。
+
+行级覆盖（2026-12-04 打分整改 4-2）：ENDPOINTS 每行可带第 6 个元素 {角色: 期望状态码}，覆盖该行的默认预期——
+用于「过了闸门但卡在业务校验」的行（如 roleperm/menus 用缺字段体让 sec 落 422，不真写矩阵配置；
+sys/restore 用不存在的备份名让 sys 落 404）；没有第 6 元素的行按闸门类型现算。哪几行该补、补什么，
+以 test_route_guards 的路由自检为准（每条 /api 路由必须在矩阵、公开白名单、暂未覆盖三张清单之一）。
 
 两处口径（2026-12-03 主线定，此前是缺口）：
   - 知识库生命周期接口（social.py 的建库 / 删库 / 共享名单 / 共享 / 撤回共享 / 发布 / 撤回发布）补了 require_menu("kb")
@@ -23,6 +29,8 @@ config.ROLE_MENUS）各建一个账号，对 47 个代表性接口逐格断言 2
   - 库清单接口只认「知识库」菜单（此前还认 chat / bid / research / sched / org，其中 org / sched 是业务角色的恒有菜单，
     关了知识库菜单照样列得出库名）；另放行保密管理员——它没有业务菜单，但组织页给团队授权前要在这里选库。"""
 import secrets
+import shutil
+import tempfile
 from types import SimpleNamespace
 
 import pytest
@@ -35,6 +43,7 @@ from hanhai_server.main import app
 from hh_client import ROLES, call, run, wipe_kb_rows
 
 FRIEND, PAL = "pm_friend", "pm_pal"     # 每个角色账号各有一位「已确认好友」：FRIEND 还没共享过（共享用），PAL 已共享（撤回用）
+VICTIM_DEL, VICTIM_RESET = "pm_delme", "pm_resetme"   # 删号 / 重置口令用的一次性业务账号（sec 一格真实执行，其余 403）
 
 
 ENDPOINTS = [
@@ -67,21 +76,61 @@ ENDPOINTS = [
     ("GET", "/api/styles", None, "login", "routers/chat.py styles：Depends(current_user)（样式包清单，不含业务内容）"),
     ("GET", "/api/agents", None, "menu:assistant,chat,sysset",
      "routers/agents.py list：require_menu('assistant','chat','sysset')（系统管理员在系统设置里管技能）"),
+    ("POST", "/api/agents", lambda c, r: {"kind": "skill", "name": f"矩阵建-{r}", "desc": "矩阵",
+                                          "prompt": "矩阵技能的提示词，超过十个字。", "as_global": r == "sys"},
+     "menu:assistant,sysset",
+     "routers/agents.py agent_create：require_menu('assistant','sysset')；业务角色建个人技能（assistant 菜单），"
+     "系统管理员只能走 as_global=true 的全局技能上架（系统设置「技能上架」卡）——sysset 闸门为上架保留"),
+    ("POST", "/api/agents", lambda c, r: {"kind": "skill", "name": f"矩阵个人-{r}", "desc": "矩阵",
+                                          "prompt": "矩阵技能的提示词，超过十个字。", "as_global": False},
+     "menu:assistant,sysset", {"sys": 403},
+     "routers/agents.py agent_create 函数体（2026-12-04 整改 5-8）：系统管理员对助手只有上架与查看——"
+     "sys 带 as_global=false 走个人创建分支 → 403；此前 sysset 能建个人助手"),
+    ("GET", "/api/agents/{ag}/export", None, "menu:assistant",
+     "routers/agents.py agent_export：require_menu('assistant')（2026-12-04 整改 5-8：闸门去掉 sysset，"
+     "系统管理员不能导出专家包——包里是提示词正文，三员不碰业务内容；只有创建者本人能导）"),
+    ("POST", "/api/agents/{gag}/shelve", None, "role:sys",
+     "routers/agents.py agent_shelve：require_role('sys')（全局技能上架 / 下架开关，只对 owner 为空的全局条目）"),
     ("GET", "/api/memory", None, "menu:memory", "routers/memory.py：router 级 dependencies=[require_menu('memory')]"),
     # —— 任务 ——
     ("GET", "/api/agent/tasks", None, "menu:agenttasks", "routers/agent_tasks.py：require_menu('agenttasks')"),
+    ("GET", "/api/agent/tasks/{tid}", None, "menu:agenttasks",
+     "routers/agent_tasks.py agent_task_one：router 级 require_menu('agenttasks')；详情只回本人任务（他人 404）"),
     ("GET", "/api/sched", None, "menu:sched", "routers/sched.py：router 级 require_menu('sched')"),
     ("POST", "/api/sched", lambda c, r: {"name": f"矩阵定时-{r}", "query": "今天有什么通知", "kb_id": c.own_kb[r],
                                           "rule": {"kind": "interval", "hours": 1}, "enabled": False},
      "menu:sched", "routers/sched.py create_task：router 级 require_menu('sched')；再校验库可见"),
     # —— 受控开关（默认任何角色都不开）——
     ("POST", "/api/gen/t2i", lambda c, r: {"prompt": "一只猫", "size": "512x512"}, "menu:gent2i",
-     "routers/gen.py _submit：函数体内判 effective_menus 含 gent2i，否则 403（D87）"),
+     "routers/gen.py _submit：_need_menu 函数体内判 effective_menus 含 gent2i，否则 403（D87）"),
+    ("POST", "/api/gen/vid", lambda c, r: {"prompt": "城市延时", "seconds": 2}, "menu:genvid",
+     "routers/gen.py _submit：同 t2i，菜单键 genvid（2026-12-04 整改 4-2 补行；默认全关 → 六角色 403）"),
+    ("GET", "/api/gen/jobs", None, "menu:gent2i,genvid",
+     "routers/gen.py list_jobs：2026-12-04 整改 4-2 起同一道菜单闸门——带 kind 判 gent2i / genvid，"
+     "不带 kind 须两菜单任一在册（前端只有 Gen.vue 调它；数据大屏读 screen.py 汇总不经此）"),
+    ("GET", "/api/gen/jobs/{gjob}", None, "menu:gent2i,genvid",
+     "routers/gen.py job_status：2026-12-04 整改 4-2 起挂菜单闸门——两菜单都不在册先 403（探不到任务存在性），"
+     "有任一菜单才落资源 404，再按任务自身 kind 细判"),
+    ("GET", "/api/gen/jobs/{gjob}/artifact", None, "menu:gent2i,genvid",
+     "routers/gen.py job_artifact：2026-12-04 整改 4-2 起同 job_status 口径（产物下载写审计不变）"),
     ("GET", "/api/bid/tasks", None, "menu:bid", "routers/bid.py：router 级 require_menu('bid')（D119）"),
+    ("GET", "/api/bid/tasks/{bt}", None, "menu:bid",
+     "routers/bid.py bid_task：router 级 require_menu('bid')（任务详情只回本人；菜单默认全关，六角色 403）"),
+    ("POST", "/api/bid/tasks/{bt}/export", None, "menu:bid",
+     "routers/bid.py bid_export：router 级 require_menu('bid')（偏离表 / 成稿导出，只回本人任务）"),
     ("GET", "/api/codelab/runtimes", None, "menu:codelab", "routers/codelab.py _menu_user：函数体内判 codelab 菜单（D120）"),
     ("GET", "/api/research/tasks", None, "menu:research", "routers/research.py _menu_user：函数体内判 research 菜单（D123）"),
+    ("GET", "/api/research/tasks/{rt}", None, "menu:research",
+     "routers/research.py research_task：_menu_user 函数内闸门（任务详情只回本人；菜单默认全关，六角色 403）"),
+    ("POST", "/api/research/tasks/{rt}/export", None, "menu:research",
+     "routers/research.py research_export：_menu_user（意见表 / 成册导出，只回本人任务）"),
     # —— 好友 / 组织 / 授权 / 治理 ——
-    ("GET", "/api/friends", None, "login", "routers/social.py friends：Depends(current_user)（只回本人的好友关系）"),
+    ("GET", "/api/friends", None, "menu:friends",
+     "routers/social.py friends：require_menu('friends')（2026-12-04 整改 5-8：通讯录面对三员与被关菜单的账号关闭；"
+     "共享选人弹窗两处调用点均 try/except 回落空列表）"),
+    ("GET", "/api/users/directory", None, "menu:friends",
+     "routers/social.py directory：require_menu('friends')（2026-12-04 整改 5-8：加好友 / 共享选人用的通讯录检索，"
+     "空查询返回空列表；三员无 friends 菜单 → 403）"),
     ("POST", "/api/friends/requests", lambda c, r: {"username": c.accounts["audit"].username}, "menu:friends",
      "routers/social.py friend_request：dependencies=[require_menu('friends')]"),
     ("GET", "/api/org/teams", None, "role:sec,user,data,scene",
@@ -91,12 +140,26 @@ ENDPOINTS = [
     ("POST", "/api/org/kb-grants", lambda c, r: {"kb_id": c.global_kb, "team_id": c.team, "can_edit": False},
      "role:sec", "routers/admin.py grant_add：require_role('sec')（授权即监督；私有个人库不得授权，见 test_kb_visibility）"),
     ("GET", "/api/roleperm/matrix", None, "role:sec", "routers/admin.py matrix：require_role('sec')"),
+    ("POST", "/api/roleperm/menus", lambda c, r: {"role": "user"}, "role:sec", {"sec": 422},
+     "routers/admin.py set_menus：require_role('sec')；用缺 menus 字段的请求体——FastAPI 先解依赖后验体，"
+     "sec 过闸门落 422（不真写矩阵配置污染进程内 ROLE_MENU_OVERRIDES），其余角色闸门 403"),
     ("GET", "/api/session/policy", None, "role:sec", "routers/admin.py session_policy_get：require_role('sec')"),
     ("GET", "/api/admin/users", None, "role:sec", "routers/admin.py users：require_role('sec')"),
     ("POST", "/api/admin/users", lambda c, r: {"username": f"pm_{secrets.token_hex(4)}", "display_name": "矩阵建号",
                                                "role": "user", "password": secrets.token_urlsafe(10) + "1"},
      "role:sec", "routers/admin.py user_create：require_role('sec')"),
+    ("POST", "/api/admin/users/patch", lambda c, r: {"username": FRIEND}, "role:sec",
+     "routers/admin.py user_patch：require_role('sec')（不带 active/role 字段 = 无变更的空操作，只验闸门与目标合法性）"),
+    ("DELETE", "/api/admin/users/{victim}", None, "role:sec",
+     "routers/admin.py user_delete：require_role('sec')（删号即回收；sec 一格对一次性业务账号真实执行，其余角色闸门 403）"),
+    ("POST", "/api/admin/users/reset_pwd", lambda c, r: {"username": VICTIM_RESET,
+                                                         "new_password": secrets.token_urlsafe(10) + "1"},
+     "role:sec", "routers/admin.py user_reset_pwd：require_role('sec')（重置后账号置 reset，须先改口令；"
+     "口令是随机串，不是可用凭据字面量）"),
     ("GET", "/api/approvals", None, "login", "routers/admin.py list_approvals：Depends(current_user)（只回轮到本人处理的单）"),
+    ("POST", "/api/approvals/verdict", lambda c, r: {"id": c.appr[r], "approve": True}, "login",
+     "routers/admin.py verdict：Depends(current_user)；函数体内只放行 assignee（按用户 / 按角色）且禁止自审自批——"
+     "夹具给每个角色一张 assignee=role:<角色> 的待办单（申请人另有其人），各自裁决自己的 → 200"),
     # —— 审计 / 大屏 ——
     ("GET", "/api/audit/logs", None, "role:audit", "routers/audit.py：require_role('audit')"),
     ("GET", "/api/audit/verify", None, "role:audit", "routers/audit.py：require_role('audit')"),
@@ -105,6 +168,10 @@ ENDPOINTS = [
     # —— 系统设置 / 模型 ——
     ("GET", "/api/llm/config", None, "role:sys", "routers/admin.py：require_role('sys')"),
     ("GET", "/api/sys/status", None, "role:sys", "routers/admin.py sys_status：require_role('sys')"),
+    ("POST", "/api/sys/backup", None, "role:sys",
+     "routers/admin.py sys_backup：require_role('sys')（临时 SQLite 上做在线一致性备份，文件落临时库目录）"),
+    ("POST", "/api/sys/restore", lambda c, r: {"file": "矩阵不存在的备份.db"}, "role:sys", {"sys": 404},
+     "routers/admin.py sys_restore：require_role('sys')；备份名不存在 → 过闸门后 404（真实恢复只在重启窗执行，不在此触发）"),
     ("GET", "/api/sys/sandbox", None, "role:sys", "routers/sbox.py：require_role('sys')"),
     ("PUT", "/api/nav/sites", lambda c, r: {"sites": []}, "role:sys", "routers/nav.py set_sites：require_role('sys')"),
     ("GET", "/api/mcp/servers", None, "role:sys", "routers/admin.py：require_role('sys')"),
@@ -113,6 +180,10 @@ ENDPOINTS = [
     ("GET", "/api/license", None, "admin",
      "routers/admin.py license_status：函数体内判 u.role in config.ADMIN_ROLES（403「授权状态仅三员可见」，D97）"),
     # —— 全员工具类 ——
+    ("GET", "/api/jobs/{job}/artifact", None, "login",
+     "sandbox.py download：Depends(current_user)（产物下载；夹具给每角色一个 done 状态带真实产物文件的任务，本人 200）"),
+    ("GET", "/api/files/{file}", None, "login",
+     "sandbox.py download_file：Depends(current_user)（附件原件回取；夹具给每角色一条带真实文件的登记，本人 200）"),
     ("GET", "/api/skills", None, "login", "skills.py：Depends(current_user)"),
     ("GET", "/api/experts", None, "login", "experts.py：Depends(current_user)（卡片不含提示词）"),
     ("GET", "/api/notifications", None, "login", "routers/admin.py：Depends(current_user)（只回本人的通知）"),
@@ -120,8 +191,11 @@ ENDPOINTS = [
 ]
 
 
-def expected(gate, role):
-    """按闸门类型与角色现算预期状态码。"""
+def expected(gate, role, overrides=None):
+    """按闸门类型与角色现算预期状态码；行级 overrides（第 6 元素）优先——
+    用于「过了闸门但卡在业务校验」的行（见模块头注释）。"""
+    if overrides and role in overrides:
+        return overrides[role]
     kind, _, arg = gate.partition(":")
     if kind == "login":
         return 200
@@ -139,15 +213,25 @@ ROWS = [(role, i) for i in range(len(ENDPOINTS)) for role in ROLES]
 
 @pytest.fixture
 def ctx(clean_db):
-    """六角色账号（每人：一个私有库、一个已发布的库、两位已确认好友，其中一位已有共享）+ 一个全局公开库 + 一支团队。
-    开头结尾各清一次。"""
+    """六角色账号（每人：一个私有库、一个已发布的库、两位已确认好友（一位已有共享）、
+    一个自建技能、一条智能任务、一个带真实产物文件的出稿任务、一条带真实文件的附件登记、
+    一张 assignee=role:<角色> 的待办审批单）+ 一个全局公开库 + 一支团队 + 一条全局技能
+    + 删号 / 重置口令用的两个一次性业务账号。开头结尾各清一次。"""
     wipe_kb_rows()
     accounts = run(hh_client.seed_users("pm"))
-    run(hh_client.seed_accounts([(FRIEND, "user"), (PAL, "user")]))
+    run(hh_client.seed_accounts([(FRIEND, "user"), (PAL, "user"),
+                                 (VICTIM_DEL, "user"), (VICTIM_RESET, "user")]))
+    tmpdir = tempfile.mkdtemp(prefix="hh_perm_")
+
+    def _tmpfile(name):
+        p = f"{tmpdir}/{name}"
+        with open(p, "w", encoding="utf-8") as f:
+            f.write("矩阵下载用的占位内容\n")
+        return p
 
     async def seed():
         async with db.async_session() as s:
-            own, pub = {}, {}
+            own, pub, ag, tid_t, job, file, appr = {}, {}, {}, {}, {}, {}, {}
             for role in ROLES:
                 me = accounts[role].username
                 k = db.KbSpace(name=f"私有库-{role}", scope="personal", owner=me, pub_status="private", embed_model="")
@@ -159,18 +243,43 @@ def ctx(clean_db):
                 for pal in (FRIEND, PAL):
                     s.add(db.Friendship(requester=me, addressee=pal, status="accepted", ts="t"))
                 s.add(db.KbShare(kb_id=k.id, to_user=PAL, granted_by=me, ts="t"))
+                a = db.Agent(kind="skill", name=f"矩阵技能-{role}", prompt="矩阵技能的提示词，超过十个字。",
+                             owner=me, ts="t")
+                s.add(a)
+                at = db.AgentTask(username=me, goal="矩阵目标", status="done")
+                s.add(at)
+                dj = db.DocJob(job_type="chatdoc", input_name=f"矩阵产物-{role}.txt", status="done",
+                               owner=me, artifact=_tmpfile(f"job_{role}.txt"), created_at="t")
+                s.add(dj)
+                fu = db.FileUpload(owner=me, filename=f"矩阵附件-{role}.txt",
+                                   path=_tmpfile(f"file_{role}.txt"), size=30, ts="t")
+                s.add(fu)
+                ap = db.Approval(kind="matrix_probe", obj=f"矩阵待办-{role}", applicant=FRIEND,
+                                 note="", ts="t", stage=2, assignee=f"role:{role}", status="pending")
+                s.add(ap)
+                await s.flush()
+                ag[role], tid_t[role] = a.id, at.id
+                job[role], file[role], appr[role] = dj.id, fu.id, ap.id
+            gag = db.Agent(kind="skill", name="矩阵全局技能", prompt="全局技能的提示词，超过十个字。",
+                           owner="", pub_status="published", ts="t")
             g = db.KbSpace(name="矩阵用的全局库", scope="global", owner="", pub_status="published", embed_model="")
             t = db.Team(name="矩阵测试组", owner=accounts["user"].username)
+            s.add(gag)
             s.add(g)
             s.add(t)
             await s.flush()
-            gid, tid = g.id, t.id
+            gid, gtid = g.id, gag.id
+            teamid = t.id
             await s.commit()
-            return own, pub, gid, tid
-    own, pub, gid, tid = run(seed())
-    yield SimpleNamespace(app=app, accounts=accounts, own_kb=own, pub_kb=pub, global_kb=gid, team=tid)
-    wipe_kb_rows()
-    run(_drop_setting("nav_sites"))
+            return own, pub, gid, teamid, ag, gtid, tid_t, job, file, appr
+    own, pub, gid, tid, ag, gag, tid_t, job, file, appr = run(seed())
+    try:
+        yield SimpleNamespace(app=app, accounts=accounts, own_kb=own, pub_kb=pub, global_kb=gid, team=tid,
+                              ag=ag, gag=gag, task=tid_t, job=job, file=file, appr=appr)
+    finally:
+        shutil.rmtree(tmpdir, ignore_errors=True)
+        wipe_kb_rows()
+        run(_drop_setting("nav_sites"))
 
 
 async def _drop_setting(key):
@@ -182,21 +291,29 @@ async def _drop_setting(key):
 
 
 def _row_id(role, i):
-    m, path, _b, _g, _why = ENDPOINTS[i]
-    return f"{role}-{m}-{path}"
+    m, path, _b, _g, _why = ENDPOINTS[i][:5]
+    dup = sum(1 for j in range(i) if ENDPOINTS[j][:2] == (m, path))   # 同一接口两行（POST /api/agents 双形态）时加序号
+    return f"{role}-{m}-{path}" + (f"#{dup + 1}" if dup else "")
 
 
 def _go(ctx, role, method, path, body):
-    path = path.format(own=ctx.own_kb[role], pub=ctx.pub_kb[role], pal=PAL)
+    path = path.format(own=ctx.own_kb[role], pub=ctx.pub_kb[role], pal=PAL, victim=VICTIM_DEL,
+                       ag=ctx.ag[role], gag=ctx.gag, tid=ctx.task[role],
+                       bt=0, rt=0, gjob=0, job=ctx.job[role], file=ctx.file[role], appr=ctx.appr[role])
     return call(ctx.app, method, path, ctx.accounts[role].token,
                 json_body=body(ctx, role) if callable(body) else body)
 
 
 @pytest.mark.parametrize(("role", "i"), ROWS, ids=[_row_id(r, i) for r, i in ROWS])
 def test_permission_matrix(ctx, role, i):
-    method, path, body, gate, basis = ENDPOINTS[i]
+    row = ENDPOINTS[i]
+    method, path, body, gate = row[:4]
+    if len(row) > 5:                       # 6 元素行：(方法, 路径, 请求体, 闸门, {角色: 覆盖}, 依据)
+        overrides, basis = row[4], row[5]
+    else:
+        overrides, basis = None, row[4]
     r = _go(ctx, role, method, path, body)
-    want = expected(gate, role)
+    want = expected(gate, role, overrides)
     if r.status != want:
         menus = cfg.effective_menus(role)
         raise AssertionError(f"{role} {method} {path}：预期 {want}，实际 {r.status}。依据：{basis}；"
@@ -206,15 +323,24 @@ def test_permission_matrix(ctx, role, i):
 
 
 def test_matrix_covers_six_roles_and_the_representative_interfaces(ctx):
-    """自检：矩阵别被改空——六种角色、至少 25 个接口，四类闸门都有代表；知识库生命周期七个接口都在表里。"""
+    """自检：矩阵别被改空——六种角色、至少 60 个接口，四类闸门都有代表；知识库生命周期七个接口、
+    打分整改 4-2 点名的用户管理 / 审批裁决 / 备份恢复 / 角色菜单 / 产物与附件下载都在表里。"""
     from hanhai_server.routers import screen
-    assert len({r for r, _i in ROWS}) == 6 and len(ENDPOINTS) >= 25
-    kinds = {g.partition(":")[0] for _m, _p, _b, g, _w in ENDPOINTS}
+    assert len({r for r, _i in ROWS}) == 6 and len(ENDPOINTS) >= 60
+    kinds = {g.partition(":")[0] for row in ENDPOINTS for g in [row[3]]}
     assert kinds == {"login", "role", "menu", "admin"}, kinds
-    paths = {(m, p) for m, p, _b, _g, _w in ENDPOINTS}
+    paths = {(row[0], row[1]) for row in ENDPOINTS}
     assert {("POST", "/api/kb/spaces"), ("DELETE", "/api/kb/spaces/{own}"), ("POST", "/api/kb/spaces/{own}/share"),
             ("DELETE", "/api/kb/spaces/{own}/share/{pal}"), ("POST", "/api/kb/spaces/{own}/publish"),
             ("POST", "/api/kb/spaces/{pub}/unpublish")} <= paths
+    # 2026-12-04 打分整改 4-2 点名的接口族：用户管理（改/删/重置）、审批裁决、备份恢复、角色菜单（写）、产物与附件下载
+    assert {("POST", "/api/admin/users/patch"), ("DELETE", "/api/admin/users/{victim}"),
+            ("POST", "/api/admin/users/reset_pwd"), ("POST", "/api/approvals/verdict"),
+            ("POST", "/api/sys/backup"), ("POST", "/api/sys/restore"), ("POST", "/api/roleperm/menus"),
+            ("GET", "/api/jobs/{job}/artifact"), ("GET", "/api/files/{file}"),
+            ("GET", "/api/agent/tasks/{tid}"), ("GET", "/api/bid/tasks/{bt}"),
+            ("POST", "/api/bid/tasks/{bt}/export"), ("GET", "/api/research/tasks/{rt}"),
+            ("POST", "/api/research/tasks/{rt}/export")} <= paths
     # 「仅管理账号」的依据：数据大屏自带一份 ADMIN_ROLES，必须与 config 的一致（分叉了 admin 类预期就不成立）
     assert tuple(screen.ADMIN_ROLES) == tuple(cfg.ADMIN_ROLES) == ("sec", "audit", "sys")
     # 未登录一律 401
@@ -237,6 +363,16 @@ def test_controlled_switches_open_only_after_the_sec_grants_the_menu(ctx, monkey
         assert call(ctx.app, m, p, data).status == 403, f"没给 data 开放：{p}"
     r = call(ctx.app, "POST", "/api/gen/t2i", user, json_body={"prompt": "一只猫", "size": "512x512"})
     assert r.status == 400 and "图像生成" in r.json["detail"], r.text        # 过了菜单闸门，卡在没登记图像生成端点
+    # 生成类列表 / 详情 / 产物同一道菜单（2026-12-04 整改 4-2）：开放后放行本人，未开放的角色照旧 403；
+    # 详情按任务自身 kind 判菜单——闸门过了才轮到「任务不存在」404
+    assert call(ctx.app, "GET", "/api/gen/jobs", user).status == 200
+    assert call(ctx.app, "GET", "/api/gen/jobs", data).status == 403
+    assert call(ctx.app, "GET", "/api/gen/jobs/0", user).status == 404
+    assert call(ctx.app, "GET", "/api/gen/jobs/0/artifact", user).status == 404
+    assert call(ctx.app, "GET", "/api/gen/jobs/0", data).status == 403
+    assert call(ctx.app, "GET", "/api/gen/jobs/0/artifact", data).status == 403
+    r = call(ctx.app, "POST", "/api/gen/vid", user, json_body={"prompt": "城市延时", "seconds": 2})
+    assert r.status == 400 and "视频生成" in r.json["detail"], r.text   # 过了 genvid 闸门，卡在没登记视频端点
 
 
 def test_menu_gate_follows_the_sec_s_matrix_when_menus_are_taken_away(ctx, monkeypatch):

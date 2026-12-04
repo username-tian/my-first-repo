@@ -12,7 +12,6 @@ Node 运行、隔离等级如实返回；完整隔离（Linux + bubblewrap）下
 import json
 import os
 import subprocess
-import sys
 import threading
 import time
 import urllib.error

@@ -8,6 +8,8 @@
 版式：docx / PDF 按 GB/T 9704 口径——仿宋三号正文 / 黑体·楷体分级标题 / 固定 28 磅行距 /
 首行缩进 2 字符 / 公文页边距 / 页码；加粗真渲染；中文序号（一、/（一）/1.）升级对应标题级；
 表格全框线 + 表头灰底加粗五号宋体。
+D159 三：job_type = chatspec 按规格 JSON 渲染，kind 四路分派——pptx 走 ppt_layouts，docx / pdf 走
+docx_layouts，xlsx 走 xlsx_layouts（都按路径加载）；规格引擎没出成时退回上面的单次渲染器（见 _reflow）。
 """
 import json, os, re, sys
 from docx import Document
@@ -784,11 +786,13 @@ def render_ppt(title, content, owner, charts=None):
     return out
 
 
-def render_pdf(title, content):
+def render_pdf(title, content, note=""):
     """把（类）Markdown 文本渲染成 PDF——fpdf2 + 自托管思源黑体（SIL OFL），
     与 docx 同口径（D70 公文版式）：公文页边距/二号居中文头/三号正文/首行缩进/
     表头灰底/页码；黑体面为思源黑体单一字重，样式包可指定衬线面（NotoSerifSC）与
-    标题字号 / 文头分隔线 / 一级标题底色（F-A v2，D141）。"""
+    标题字号 / 文头分隔线 / 一级标题底色（F-A v2，D141）。
+    note：文头下的一行灰色小字说明（D159 三：按规格出 PDF 而本机没有转换组件、退回这里重排时，
+    如实标「版式重排」）。"""
     from fpdf import FPDF, FontFace
 
     class P(FPDF):
@@ -848,6 +852,12 @@ def render_pdf(title, content):
         pdf.set_line_width(0.8)
         pdf.line(pdf.l_margin, pdf.get_y(), pdf.l_margin + pdf.epw, pdf.get_y())
         pdf.ln(6)
+    if note:                                                # D159 三：降级说明（如「版式重排」）——小字灰色，紧跟文头
+        pdf.set_font(face_b, "", 9)
+        pdf.set_text_color(107, 107, 107)
+        pdf.multi_cell(pdf.epw, 5, _md(note)[:300], align="L")
+        pdf.set_text_color(0)
+        pdf.ln(2)
     pdf.ln(4)
     pdf.set_font(face_b, "", SZ_BODY)                       # 三号正文
     indent2 = pdf.get_string_width("重重")                 # 首行缩进 2 字符（块缩进近似）
@@ -1011,6 +1021,185 @@ def render_xls(title, content, owner):
     return out
 
 
+# ---------- D159 三：按规格渲染 Word / PDF / Excel ----------
+# 版式引擎在 docx_layouts.py / xlsx_layouts.py，与 ppt_layouts 一样按路径加载（不进 import 路径）。
+# 可用性口径：规格引擎没出成（PDF 没有转换组件 / 引擎抛错）时不让任务失败——规格摊平成（类）Markdown，
+# 退回上面对话直出的渲染器（chatdoc / chatxls 那一套）；内容还在，版式退回单次生成的样子，并在产物上如实标注。
+REFLOW_NOTE = ("【版式重排】本机没有安装转换组件（LibreOffice），这份 PDF 由平台按文字重排：没有封面和目录，"
+               "正文、表格与要点都在。需要完整版式，请安装转换组件后重新出稿。")
+
+
+def _load_engine(name):
+    """按路径加载同目录下的版式引擎：worker 以 -P 启动，包目录不在 import 路径里。"""
+    import importlib.util as _ilu
+    _p = os.path.join(os.path.dirname(os.path.abspath(__file__)), name + ".py")
+    _s = _ilu.spec_from_file_location(name, _p)
+    _m = _ilu.module_from_spec(_s)
+    _s.loader.exec_module(_m)
+    return _m
+
+
+def _spec_title(spec) -> str:
+    return str(spec.get("title") or "").strip()[:40] or safe_name
+
+
+_TOP_SKIP = ("title", "subtitle", "kind", "version", "meta", "pdf", "style", "toc")   # 书名行由渲染器自己排
+
+
+def _bare_text(spec) -> str:
+    """规格摊平的最后手段（引擎的 to_markdown 也抛错时）：把规格里所有成段的文字按出现顺序原样落成段落
+    （表格逐行、要点逐条），不保证结构——回退路径上不能再抛错。"""
+    out: list[str] = []
+    root = spec if isinstance(spec, dict) else {}
+
+    def _walk(node) -> None:
+        if isinstance(node, dict):
+            for key, val in node.items():
+                if node is root and key in _TOP_SKIP:
+                    continue
+                if key in ("text", "heading", "title", "caption", "label", "value") and isinstance(val, str) and val.strip():
+                    out.append(val.strip())
+                elif key in ("items", "points") and isinstance(val, list):
+                    for it in val:
+                        if isinstance(it, str) and it.strip():
+                            out.append("• " + it.strip())
+                        else:
+                            _walk(it)
+                elif key == "rows" and isinstance(val, list):
+                    for row in val:
+                        if isinstance(row, list) and any(c not in (None, "") for c in row):
+                            out.append(" | ".join("" if c is None else str(c) for c in row))
+                elif isinstance(val, (dict, list)):
+                    _walk(val)
+        elif isinstance(node, list):
+            for it in node:
+                if isinstance(it, str) and it.strip():
+                    out.append("• " + it.strip())
+                else:
+                    _walk(it)
+    _walk(root)
+    return "\n\n".join(out)
+
+
+def _reflow(mod, spec, kind, why):
+    """规格引擎没出成时的回退：Word / PDF 把规格摊平成（类）Markdown 走对话直出的渲染器；Excel 按规格的版面约定
+    写最朴素的工作表（公式地址不变）。"""
+    sys.stderr.write(f"[sandbox_worker] chatspec({kind}) 退回单次渲染：{why}\n")
+    if kind == "xlsx":
+        return render_xls_spec_plain(spec), {"engine": "reflow", "reflow": why}
+    try:
+        text = mod.to_markdown(spec)
+    except Exception as e:  # noqa: BLE001 —— 摊平也出错（规格形状太离谱）：只把文字捞出来
+        sys.stderr.write(f"[sandbox_worker] 规格摊平也出错，只保留文字：{type(e).__name__}\n")
+        text = _bare_text(spec)
+    if kind == "pdf":
+        return render_pdf(_spec_title(spec), text, note=REFLOW_NOTE), {"engine": "fpdf2", "reflow": why}
+    doc = std_doc(_spec_title(spec))
+    render(doc, text)
+    out = f"job{job_id}_{safe_name}.docx"
+    doc.save(out)
+    return out, {"engine": "reflow", "reflow": why}
+
+
+def _plain_text(v) -> str:
+    return re.sub(r"[\x00-\x08\x0b\x0c\x0e-\x1f]", "", "" if v is None else str(v)).strip()
+
+
+def render_xls_spec_plain(spec):
+    """表格规格 → 最朴素的 Excel（规格引擎没出成时的回退）：版面约定不变——第 1 行表名、第 2 行表头、数据从第 3 行起、
+    合计行紧接在数据之后；公式原样写成活公式（Excel / WPS 打开时计算）。没有图表和说明页。"""
+    from openpyxl import Workbook
+    from openpyxl.styles import Font, PatternFill
+    from openpyxl.utils import get_column_letter
+
+    wb = Workbook()
+    used: set[str] = set()
+    sheets = [s for s in ((spec or {}).get("sheets") or []) if isinstance(s, dict)]
+    for i, sh in enumerate(sheets):
+        ws = wb.active if i == 0 else wb.create_sheet()
+        base = re.sub(r"[\[\]:*?/\\]", "", _plain_text(sh.get("name")))[:28].strip("'") or f"表{i + 1}"
+        name, n = base, 2
+        while name.lower() in used:
+            name, n = f"{base[:26]}_{n}", n + 1
+        used.add(name.lower())
+        ws.title = name
+        cols = [c for c in (sh.get("columns") or []) if isinstance(c, dict)]
+        keys = [str(c.get("key") or f"c{k + 1}") for k, c in enumerate(cols)]
+        rows = [r for r in (sh.get("rows") or []) if isinstance(r, dict)]
+        ws.append([_plain_text(sh.get("name"))])
+        ws.append([_plain_text(c.get("title")) for c in cols])
+        for row in rows:
+            ws.append([row.get(k) for k in keys])
+        last = 2 + len(rows)
+        for tot in sh.get("totals") or []:
+            if not isinstance(tot, dict):
+                continue
+            cells = [_plain_text(tot.get("label")) or "合计"]
+            for j, key in enumerate(keys[1:], 2):
+                if key in (tot.get("sum") or []):
+                    letter = get_column_letter(j)
+                    cells.append(f"=SUM({letter}3:{letter}{last})" if rows else None)
+                else:
+                    cells.append((tot.get("cells") or {}).get(key))
+            ws.append(cells)
+        for c in ws[2]:
+            c.font = Font(bold=True, color=ACCENT or "000000")
+            c.fill = PatternFill("solid", fgColor=HEAD_FILL)
+        ws.freeze_panes = "A3"
+        for j, key in enumerate(keys, 1):
+            width = max((sum(2 if ord(ch) > 0x2E7F else 1 for ch in str(r.get(key) or "")) for r in rows), default=6)
+            ws.column_dimensions[get_column_letter(j)].width = min(max(width * 1.1 + 2, 8), 42)
+        if WM:
+            ws.oddFooter.center.text = f"操作人：{owner} · {_today} · 瀚海明微"
+            ws.oddFooter.center.size = 8
+    if not sheets:
+        wb.active.append([_spec_title(spec)])
+    out = f"job{job_id}_{safe_name}.xlsx"
+    wb.save(out)
+    return out
+
+
+def _audit(mod, fn, out, info):
+    """渲染后读回自检（引擎的 audit_*）：问题只记日志，不让任务失败。"""
+    try:
+        info["audit"] = list(getattr(mod, fn)(out) or [])
+    except Exception as e:  # noqa: BLE001
+        info["audit"] = [f"自检没有跑完：{type(e).__name__}"]
+
+
+def render_spec_doc(spec, kind, soffice):
+    """文档规格 → Word（kind = docx）或 PDF（kind = pdf），返回 (产物名, 引擎返回的统计)。
+    Word：给了 soffice（转换组件的路径）就先实排一遍读出目录页码，没有就按版面估算（Word / WPS 打开时更新域）。
+    PDF：两遍法要靠转换组件；没有装 / 转换失败 / 超时 → 退回 fpdf2 重排（文头下标「版式重排」）。"""
+    mod = _load_engine("docx_layouts")
+    out = f"job{job_id}_{safe_name}.{kind}"
+    try:
+        if kind == "pdf":
+            info = mod.render_pdf(spec, out, style_params=_sty, owner=owner, wm=WM, soffice=soffice or "")
+            if info.get("engine") == "unavailable":
+                return _reflow(mod, spec, kind, f"没有可用的转换组件：{info.get('reason') or '未安装'}")
+        else:
+            info = mod.render_spec(spec, out, style_params=_sty, owner=owner, wm=WM, soffice=soffice or "")
+    except Exception as e:  # noqa: BLE001 —— 引擎自己的 bug / 规格里有它没料到的形状：退回单次渲染，不让用户空手
+        return _reflow(mod, spec, kind, f"规格引擎出错 {type(e).__name__}: {str(e).strip()[:120]}")
+    if kind == "docx":                    # PDF 没有 audit_pdf（页数 / 页码在 render_pdf 的返回值里）
+        _audit(mod, "audit_docx", out, info)
+    return out, info
+
+
+def render_spec_xls(spec):
+    """表格规格 → Excel（公式是活公式、原生图表），返回 (产物名, 统计)。引擎抛错时退回对话直出的 Excel。"""
+    mod = _load_engine("xlsx_layouts")
+    out = f"job{job_id}_{safe_name}.xlsx"
+    try:
+        info = mod.render_spec(spec, out, style_params=_sty, owner=owner, wm=WM)
+        info["engine"] = "openpyxl"
+    except Exception as e:  # noqa: BLE001
+        return _reflow(mod, spec, "xlsx", f"规格引擎出错 {type(e).__name__}: {str(e).strip()[:120]}")
+    _audit(mod, "audit_xlsx", out, info)
+    return out, info
+
+
 # ---------- F-A 样式包（D97）：服务端注册表解析成具体值经 extra.style 下发 ----------
 # 默认包 gov-red 参数为空 → 上方常量即最终值（纯重构：不传样式行为与 D70 版一致）。
 # 注意：本块必须位于 dispatch 之前——函数体在调用期读全局名，重绑即生效；
@@ -1063,19 +1252,35 @@ elif job_type == "chatdoc":
         render(doc, content)
         out = f"job{job_id}_{safe_name}.docx"
         doc.save(out)
-elif job_type == "chatspec":          # D159：按规格 JSON 渲染（版式引擎在 ppt_layouts.py，按路径加载，不进 import 路径）
-    import importlib.util as _ilu
-    _p = os.path.join(os.path.dirname(os.path.abspath(__file__)), "ppt_layouts.py")
-    _s = _ilu.spec_from_file_location("ppt_layouts", _p)
-    _m = _ilu.module_from_spec(_s)
-    _s.loader.exec_module(_m)
-    out = f"job{job_id}_{safe_name}.pptx"
-    _info = _m.render_spec(extra.get("spec") or {}, out, theme=extra.get("theme") or "business-clean",
-                            style_params=_sty, owner=owner, wm=WM, animate=bool(extra.get("animate")))
-    sys.stderr.write("[sandbox_worker] chatspec %s 页 · %s · 告警 %d%s\n" % (   # 返回值只记日志，stdout 留给产物名
-        _info.get("pages"), json.dumps(_info.get("layouts"), ensure_ascii=False, sort_keys=True),
-        len(_info.get("warnings") or []),
-        "：" + "；".join(str(w) for w in _info["warnings"][:3])[:300] if _info.get("warnings") else ""))
+elif job_type == "chatspec":          # D159：按规格 JSON 渲染（版式引擎按路径加载，不进 import 路径）；三起按 kind 四路分派
+    _spec = extra.get("spec") or {}
+    _kind = str(extra.get("kind") or _spec.get("kind") or "pptx").strip().lower()
+    if _kind == "pptx":
+        _m = _load_engine("ppt_layouts")
+        out = f"job{job_id}_{safe_name}.pptx"
+        _info = _m.render_spec(_spec, out, theme=extra.get("theme") or "business-clean",
+                               style_params=_sty, owner=owner, wm=WM, animate=bool(extra.get("animate")))
+        sys.stderr.write("[sandbox_worker] chatspec %s 页 · %s · 告警 %d%s\n" % (   # 返回值只记日志，stdout 留给产物名
+            _info.get("pages"), json.dumps(_info.get("layouts"), ensure_ascii=False, sort_keys=True),
+            len(_info.get("warnings") or []),
+            "：" + "；".join(str(w) for w in _info["warnings"][:3])[:300] if _info.get("warnings") else ""))
+    elif _kind in ("docx", "pdf"):     # D159 三：文档规格 → docx_layouts（Word：目录页码；PDF：两遍法，没有转换组件退回 fpdf2）
+        out, _info = render_spec_doc(_spec, _kind, str(extra.get("soffice") or ""))
+        _warn = _info.get("audit") or []          # 返回值只记日志，stdout 留给产物名
+        sys.stderr.write("[sandbox_worker] chatspec(%s) 引擎 %s%s · 一级标题 %s · 正文 %s 字 · 表格 %s · 页数 %s · 自检 %d%s\n" % (
+            _kind, _info.get("engine"), "（" + str(_info.get("reflow")) + "）" if _info.get("reflow") else "",
+            _info.get("sections"), _info.get("words"), _info.get("tables"), _info.get("pages"), len(_warn),
+            "：" + "；".join(str(w) for w in _warn[:3])[:300] if _warn else ""))
+    elif _kind == "xlsx":              # D159 三：表格规格 → xlsx_layouts（活公式 + 原生图表）
+        out, _info = render_spec_xls(_spec)
+        _warn = _info.get("audit") or []
+        sys.stderr.write("[sandbox_worker] chatspec(xlsx) 引擎 %s%s · 工作表 %s · 各表行数 %s · 公式 %s · 图表 %s · 自检 %d%s\n" % (
+            _info.get("engine"), "（" + str(_info.get("reflow")) + "）" if _info.get("reflow") else "",
+            _info.get("sheets"), json.dumps(_info.get("rows") or [], ensure_ascii=False),
+            _info.get("formulas"), _info.get("charts"), len(_warn),
+            "：" + "；".join(str(w) for w in _warn[:3])[:300] if _warn else ""))
+    else:
+        raise RuntimeError(f"规格的 kind「{_kind}」不认识（可用：pptx / docx / pdf / xlsx）")
 else:
     doc = std_doc(f"{job_names[job_type]} · {safe_name}")
     body = {

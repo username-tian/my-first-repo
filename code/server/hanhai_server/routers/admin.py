@@ -12,7 +12,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 from sqlalchemy import delete, func, or_, select, update
 
-from ..auth import current_user, require_role
+from ..auth import RESET_STATUS, current_user, require_role
 from ..audit import write
 from ..config import ROLE_LABELS, ROLE_MENUS
 from ..db import (Approval, KbGrant, KbSpace, Notification, Team, TeamMember,
@@ -30,6 +30,10 @@ def _now() -> str:
 # 组长不是账号角色而是团队的归属关系，权力随归属人字段流转。
 @router.get("/org/teams")
 async def teams(u=Depends(require_role("sec", "user", "data", "scene"))):
+    """团队清单。2026-12-04 收口（独立打分 5-8）：保密管理员照旧全量——组织页要建组、授权、
+    管成员；业务角色只回本人所在（组长或成员）的团队，团队授权条目只保留**本人可见**的库名
+    （retrieval.visible_kbs 同一口径）——此前对所有业务角色返回全部团队、全部成员与每个团队
+    被授权的全部库名，是没有用途的越权面。响应结构不变，前端零改动。"""
     async with async_session() as s:
         rows = (await s.execute(select(Team))).scalars().all()
         grants = (await s.execute(
@@ -38,6 +42,15 @@ async def teams(u=Depends(require_role("sec", "user", "data", "scene"))):
         for g, kb in grants:
             per_team.setdefault(g.team_id, []).append(
                 {"kb_id": kb.id, "kb_name": kb.name, "can_edit": g.can_edit})
+        if u.role != "sec":
+            from ..retrieval import visible_kbs
+            visible = {k.id for k in await visible_kbs(s, u)}
+            mine = {t.id for t in rows if t.owner == u.username}
+            mine |= {m.team_id for m in (await s.execute(
+                select(TeamMember).where(TeamMember.username == u.username))).scalars().all()}
+            rows = [t for t in rows if t.id in mine]
+            per_team = {tid: [g for g in gl if g["kb_id"] in visible]
+                        for tid, gl in per_team.items() if tid in mine}
         out = []
         for t in rows:
             mems = (await s.execute(
@@ -498,13 +511,17 @@ async def user_create(p: UserCreate, u=Depends(require_role("sec"))):
             select(User).where(User.username == p.username))).scalar_one_or_none()
         if exists:
             raise HTTPException(400, "用户名已存在")
+        # 2026-12-04（独立打分 5-2）：与重置口令同口径——管理员定的初始口令只用于首次登录，
+        # 账号建出来即置 reset：下次登录口令正确也只拿受限令牌（403 PWD_MUST_CHANGE），
+        # 必须先在改口令接口换成自己的口令（security.change_pwd 改完回 active）。
         s.add(User(username=p.username, display_name=p.display_name or p.username,
-                   dept=p.dept, role=p.role,
+                   dept=p.dept, role=p.role, status=RESET_STATUS,
                    pwd=await asyncio.to_thread(hash_pwd, p.password)))  # PBKDF2 百毫秒级：放线程池
         await write(s, u.username, "account_create",
                     f"{p.username} role={p.role}")
         await s.commit()
-        return {"ok": True, "username": p.username}
+        return {"ok": True, "username": p.username,
+                "msg": f"已创建 {p.username}：初始口令只用于首次登录，对方下次登录须先设置新口令"}
 
 
 @router.delete("/admin/users/{username}")
@@ -1060,34 +1077,61 @@ class DocgenSettingsIn(BaseModel):
     enabled: bool | None = None   # 演示流水线开关；None = 不改
 
 
+def _docgen_view(username: str, cur: dict, enabled: bool) -> dict:
+    """出稿分工给设置页的那一份（读取与保存后共用）：存着的值、下拉名单、不设时的默认，以及
+    effective（按存着的值此刻实际会用的模型，选链口径同 docgen.models.chain_for）与
+    missing（哪一项存着、但已不在该账号的对话名单里）。"""
+    names = cfg.user_model_names(username, "chat")
+    saved = {r: cur.get(r) or "" for r in ("complex", "fast")}
+    try:
+        from ..docgen import models as _dm
+        effective = _dm.chains_from(username, "", saved)["models"]
+    except Exception:  # noqa: BLE001 —— docgen 包不完整（旧副本）：只回基本信息，提示行按「无数据」处理
+        effective = {}
+    return {"enabled": enabled, "complex": saved["complex"], "fast": saved["fast"], "options": names,
+            "defaults": {"complex": cfg.user_default_model(username), "fast": names[0] if names else ""},
+            "effective": effective,
+            "missing": {r: bool(saved[r]) and saved[r] not in names for r in saved}}
+
+
 @router.get("/admin/docgen-settings")
 async def docgen_settings_get(u=Depends(require_role("sys"))):
     """出稿分工（D159）：演示流水线开关、复杂 / 快速任务模型的当前值与默认值，options = 该账号可用的对话模型（下拉用）。
-    仅 sys。读不到 docgen 模块（旧副本）时按默认回。"""
-    names = cfg.user_model_names(u.username, "chat")
+    仅 sys。读不到 docgen 模块（旧副本）时按默认回。
+
+    D163：库里存着的模型可能已不在名单（离线部署整库迁移带来的外联模型 / 已停用 / 未对该账号开放）——
+    这种值不生效，选链时被跳过。effective / missing 一并给前端，设置页据实提示，不让下拉里
+    挂着一个并不生效的名字。"""
     try:
         from ..docgen import models as _dm
         cur, enabled = await _dm.get_stage_models(), bool(await _dm.pipeline_enabled())
     except Exception:
         cur, enabled = {}, True
-    return {"enabled": enabled, "complex": cur.get("complex") or "", "fast": cur.get("fast") or "",
-            "options": names,
-            "defaults": {"complex": cfg.user_default_model(u.username), "fast": names[0] if names else ""}}
+    return _docgen_view(u.username, cur, enabled)
 
 
 @router.post("/admin/docgen-settings")
 async def docgen_settings_set(b: DocgenSettingsIn, u=Depends(require_role("sys"))):
     """设置出稿分工（D159）：模型名须在该账号的对话名单内（否则 400），空 = 恢复默认；开关只管演示流水线。
-    仅 sys，写审计；下一轮提问即生效（对话流每轮读一次）。"""
+    仅 sys，写审计；下一轮提问即生效（对话流每轮读一次）。
+
+    D163：提交回来的值与库里存着的相同、却已不在名单（设置页原样回传的旧值）不算新选——跳过它，
+    这一项按默认落库；只有新选了一个不在名单的模型才 400。"""
     try:
         from ..docgen import models as _dm
     except ImportError as e:
         raise HTTPException(503, "出稿分工模块未就绪（docgen 包不完整），请稍后再试") from e
     names = set(cfg.user_model_names(u.username, "chat"))
-    patch = {k: v for k, v in (("complex", (b.complex or "").strip()), ("fast", (b.fast or "").strip())) if v}
-    for k in patch:
-        if patch[k] not in names:
-            raise HTTPException(400, f"{patch[k]} 不在对话模型名单里，不能设为出稿分工模型")
+    cur = await _dm.get_stage_models()
+    patch = {}
+    for k, v in (("complex", (b.complex or "").strip()), ("fast", (b.fast or "").strip())):
+        if not v:
+            continue
+        if v not in names:
+            if v == (cur.get(k) or ""):
+                continue
+            raise HTTPException(400, f"{v} 不在对话模型名单里，不能设为出稿分工模型")
+        patch[k] = v
     try:
         out = await _dm.set_stage_models(patch, names, by=u.username)
     except ValueError as e:
@@ -1100,7 +1144,9 @@ async def docgen_settings_set(b: DocgenSettingsIn, u=Depends(require_role("sys")
                     f"复杂={out.get('complex') or '默认'} · 快速={out.get('fast') or '默认'} · "
                     f"流水线={'开' if out.get('enabled', True) else '关'}")
         await s.commit()
-    return {"ok": True, **out}
+    saved = {r: out.get(r) or "" for r in ("complex", "fast")}
+    return {"ok": True, **out, **{k: v for k, v in _docgen_view(u.username, saved, bool(out.get("enabled", True))).items()
+                                  if k in ("effective", "missing")}}
 
 
 class ModelEntryIn(BaseModel):
@@ -1457,10 +1503,30 @@ import os as _os
 import sys as _sys
 import time as _time
 
-from ..config import DB_PATH
+from ..config import BASE_DIR, DB_PATH
 
 _START_TS = _time.time()
 _BACKUP_DIR = _os.path.join(_os.path.dirname(DB_PATH), "backups")
+
+# 反代探测采样窗（独立打分 5-7）：取最近 N 条成功登录审计算来源 IP 去重数。N=100——
+# 太少（三五条）单人单机也常命中「来源相同」，提示变噪音；太多查询变重。可按部署调。
+_LOGIN_IP_SAMPLE = 100
+# 前端提示门槛：样本里登录条数达到它且去重数为 1 才提示（避免「只登录过一次」误报）
+_LOGIN_IP_HINT_MIN = 10
+
+
+def _resolve_pg_dump() -> str:
+    """备份用 pg_dump 的位置：HANHAI_PG_DUMP 环境变量 > PATH 上的 pg_dump（裸机 PostgreSQL
+    自带）> 仓库 tools/pgsql/bin（随仓库携带的客户端工具，从 config.BASE_DIR 往上两级推仓库根，
+    不写盘符——开发机绝对路径不进产品代码，2026-12-04 打分 2-6）。都没有返回空串，调用方给中文报错。
+    纯函数，便于单测。"""
+    exe = _os.environ.get("HANHAI_PG_DUMP") or shutil.which("pg_dump")
+    if exe:
+        return exe
+    repo = _os.path.dirname(_os.path.dirname(BASE_DIR))
+    cand = _os.path.join(repo, "tools", "pgsql", "bin",
+                         "pg_dump.exe" if _os.name == "nt" else "pg_dump")
+    return cand if _os.path.isfile(cand) else ""
 
 
 @router.get("/sys/status")
@@ -1473,6 +1539,16 @@ async def sys_status(u=Depends(require_role("sys"))):
             "jobs": (await s.execute(select(func.count(DocJob.id)))).scalar(),
             "audit_logs": (await s.execute(select(func.count(AuditLog.id)))).scalar(),
         }
+        # 登录来源去重（独立打分 5-7 的代码侧）：最近 _LOGIN_IP_SAMPLE 条成功登录审计里的来源
+        # IP 去重数。全部相同且样本量够时，多半是前置了反向代理但没配 HANHAI_TRUSTED_PROXY——
+        # 所有人的来源都成了同一个地址，登录锁定退化成按用户名计、审计 IP 失真。是否提示由
+        # 前端按门槛（hint_min）判断，防单人单机误报。查询必须在 session 块内：块外复用已
+        # 关闭的 s 会再借一条连接且无人归还（连接泄漏，2026-12-04 探针抓过）。
+        _recent = (await s.execute(
+            select(AuditLog.detail).where(AuditLog.action == "login")
+            .order_by(AuditLog.id.desc()).limit(_LOGIN_IP_SAMPLE))).scalars().all()
+    _ips = {(r.get("ip") or "").strip() for r in _recent if isinstance(r, dict)}
+    _ips.discard("")
     uploads = _os.path.join(_os.path.dirname(DB_PATH), "uploads")
     uploads_bytes = 0
     for root, _dirs, files in _os.walk(uploads):
@@ -1491,15 +1567,18 @@ async def sys_status(u=Depends(require_role("sys"))):
         db_bytes = _os.path.getsize(DB_PATH) if _os.path.exists(DB_PATH) else 0
     from .. import llm_client as _llm
     from .. import turnstats as _ts
+    from ..main import APP_VERSION     # 版本单一来源（打分 2-7）：不再另写字面量
     from ..retrieval import retrieval_mode as _rm
     _snap = _ts.snapshot(recent=0)      # D137：对话负载摘要（在途 / 排队 / 首字分布 / 空答率 / 结束原因）
-    return {"version": "0.9.80",
+    return {"version": APP_VERSION,
             "retrieval": await _rm(),   # D161：检索档位（向量真 / 伪 / 混、有无重排、强化是否生效）
             "python": _sys.version.split()[0],
             "uptime_min": int((_time.time() - _START_TS) / 60),
             "db_bytes": db_bytes,
             "db_engine": "postgresql" if IS_PG else "sqlite",   # D110：运维卡如实显示引擎（曾写死 SQLite）
             "uploads_bytes": uploads_bytes, "counts": counts,
+            "login_ips": {"distinct": len(_ips), "logins": len(_recent),
+                          "window": _LOGIN_IP_SAMPLE, "hint_min": _LOGIN_IP_HINT_MIN},
             "chat": {"inflight": _snap["inflight"], "queue": _llm.engine_load()["waiting"],
                      "ttft_ms": _snap["ttft_ms"], "empty_rate": _snap["empty_rate"],
                      "finished": _snap["finished"], "since_min": _snap["since_min"]}}
@@ -1532,9 +1611,8 @@ async def sys_backup(u=Depends(require_role("sys"))):
         name = f"hanhai-{dt.datetime.now().strftime('%Y%m%d-%H%M%S')}.dump"
         dst = _os.path.join(_BACKUP_DIR, name)
         env = {**_os.environ, "PGPASSWORD": _pwd}
-        # pg_dump 位置：环境变量指定 > PATH 上的 pg_dump（裸机 PostgreSQL 自带）> 开发机默认路径
-        exe = (_os.environ.get("HANHAI_PG_DUMP") or shutil.which("pg_dump")
-               or r"E:\hanhai\tools\pgsql\bin\pg_dump.exe")
+        # pg_dump 位置见 _resolve_pg_dump（环境变量 > PATH > 仓库 tools/pgsql/bin，不写盘符）
+        exe = _resolve_pg_dump()
         # 最长 300s：放线程池——同步跑会把事件循环整段卡住，期间全站请求与对话流冻结
         try:
             r = await asyncio.to_thread(

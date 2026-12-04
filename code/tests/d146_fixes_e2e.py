@@ -319,7 +319,9 @@ def seg_rerank(token):
         if not by:
             return
         _s, chs = call("GET", f"/api/kb/documents/{int(by[0]['doc_id'])}/chunks", token=token)
-        text_of = lambda c: c.get("content", "") if isinstance(c, dict) else str(c)   # 接口返回字符串或字典两种形态
+
+        def text_of(c):                     # 接口返回字符串或字典两种形态
+            return c.get("content", "") if isinstance(c, dict) else str(c)
         lens = [len(text_of(c)) for c in chs] if isinstance(chs, list) else []
         print(f"  INFO 切片长度：{lens}（切片器会把长段切到约 700 字，≈ 四五百 token）")
         check("入库后至少有 1 个切片", len(lens) >= 1, lens if lens else chs)

@@ -65,7 +65,7 @@ def chat(t, body, timeout=300):
     产物可能有多个（强档 gen_doc 工具先出 docx，意图直出再出 pptx/xlsx）→ 全收集。"""
     st, raw, _ = call("POST", "/api/chat/stream", body, t, timeout=timeout, raw=True)
     txt = raw.decode("utf-8", "replace") if isinstance(raw, bytes) else ""
-    ds = [json.loads(l[6:]) for l in txt.splitlines() if l.startswith("data: ")]
+    ds = [json.loads(ln[6:]) for ln in txt.splitlines() if ln.startswith("data: ")]
     ans = "".join(d.get("text", "") for d in ds if d["type"] == "delta")
     cites = max((len(d["records"]) for d in ds if d["type"] == "citations"), default=0)
     tools = [d.get("label", "") for d in ds if d["type"] == "tool"]

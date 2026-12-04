@@ -137,12 +137,51 @@ def outline_lines(sections: list[dict]) -> list[str]:
 
 # ============================ 篇幅预算 ============================
 
-_TOTAL_RE = re.compile(r"(\d{1,2})\s*(?:千字|千多字|000\s*字|万字)|不少于\s*(\d{3,5})\s*字|至少\s*(\d{3,5})\s*字|"
-                       r"(\d{3,5})\s*字\s*(?:以上|左右|上下|以上)|约\s*(\d{3,5})\s*字|大概\s*(\d{3,5})\s*字")
+_TOTAL_RE = re.compile(r"(\d{1,2}(?:\.\d)?)\s*万字|(\d{1,2})\s*千(?:多)?字|(\d{3,5})\s*字")
+# 说的是局部而非全篇的篇幅（「每段 200 字」「每个章节不超过 1500 字」「摘要 300 字以内」）：不算全文篇幅
+_PART_RE = re.compile(r"(?:每|各)[段条页个章节部分行张块句项]{0,3}\s*[:：]?\s*(?:不超过|不多于|约|大约|控制在|写)?\s*"
+                      r"\d{1,5}(?:\s*[到至\-—~～]\s*\d{1,5})?\s*字|摘要\s*[:：]?\s*\d{1,5}\s*字")
+_CN_DIGIT = {c: i for i, c in enumerate("零一二三四五六七八九")}
+_CN_DIGIT["两"] = 2
+_CN_UNIT = {"十": 10, "百": 100, "千": 1000}
+_CN_CHARS = "零一二两三四五六七八九十百千"
+_CN_WAN_RE = re.compile(rf"([{_CN_CHARS}]{{1,4}})\s*万\s*([{_CN_CHARS}]{{1,4}})?\s*字")
+_CN_QIAN_RE = re.compile(rf"([{_CN_CHARS}]{{1,4}})\s*千\s*([{_CN_CHARS}]{{1,4}})?\s*字")
 DEFAULT_TOTAL = 6000
 TOTAL_RANGE = (1500, 15000)
 SHORT_KW = ("简短", "写短", "短一些", "简明", "一页纸", "简要", "精简", "不要太长")
 LONG_KW = ("写详细", "详细", "尽量长", "越详细", "充分展开", "长文", "写长", "扩写")
+
+
+def _cn_int(s: str) -> int:
+    """中文数字（一到九千九百九十九：「五」「十二」「三千五百」）→ 整数；认不出返回 0。"""
+    total, cur, seen = 0, 0, False
+    for ch in s:
+        if ch in _CN_DIGIT:
+            cur, seen = _CN_DIGIT[ch], True
+        elif ch in _CN_UNIT:
+            total, cur, seen = total + (cur or 1) * _CN_UNIT[ch], 0, True
+        else:
+            return 0
+    return total + cur if seen else 0
+
+
+def _hinted_total(q: str) -> int:
+    """需求原话里点名的全篇字数（0 = 没点名）：「3000 字」「不少于 3000 字」「1.5 万字」「三千五百字」都认。"""
+    q = _PART_RE.sub("", q)
+    m = _TOTAL_RE.search(q)
+    if m:
+        if m.group(1):
+            return int(round(float(m.group(1)) * 10000))
+        if m.group(2):
+            return int(m.group(2)) * 1000
+        return int(m.group(3))
+    m = _CN_WAN_RE.search(q) or _CN_QIAN_RE.search(q)
+    if m:
+        unit = 10000 if "万" in m.group(0) else 1000
+        head = _cn_int(m.group(1)) * unit
+        return head + min(_cn_int(m.group(2) or ""), unit - 1) if head else 0
+    return 0
 
 
 def doc_budget(brief: str) -> dict:
@@ -150,12 +189,7 @@ def doc_budget(brief: str) -> dict:
     没点名：全文正文 6000 字、7 个一级标题（各约 850 字）；点名「不少于 / 大约 N 字」以 N 为准（1500–15000）；
     「写详细 / 写短一些」在默认上下浮动；一级标题数按每部分 700–1000 字切。"""
     q = str(brief or "")
-    m = _TOTAL_RE.search(q)
-    hint = 0
-    if m:
-        hint = next(int(x) for x in m.groups() if x)
-        if m.group(1) and ("千字" in q or "万字" in q):
-            hint = int(m.group(1)) * 1000
+    hint = _hinted_total(q)
     total = hint or (8000 if any(k in q for k in LONG_KW) else 3500 if any(k in q for k in SHORT_KW) else DEFAULT_TOTAL)
     total = max(TOTAL_RANGE[0], min(TOTAL_RANGE[1], total))
     sections = max(3, min(12, round(total / 850)))

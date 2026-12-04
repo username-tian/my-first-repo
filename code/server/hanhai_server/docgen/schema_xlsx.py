@@ -107,10 +107,11 @@ class SheetSpec(BaseModel):
 
 
 class SheetPlan(BaseModel):
-    """规划阶段的一张表：列定义 + 要有哪些行 + 公式设计；没有数据。"""
+    """规划阶段的一张表：列定义 + 要有哪些行 + 公式设计；没有数据。
+    按 keep 沿用上一版整张表的表可以不写列（列 / 合计 / 图表都取上一版的）。"""
     name: str = _T(31)
     purpose: str = Field("", max_length=120)
-    columns: list[SheetColumn] = Field(min_length=COLS_MIN, max_length=COLS_MAX)
+    columns: list[SheetColumn] = Field(default_factory=list, max_length=COLS_MAX)
     row_spec: str = Field("", max_length=300)           # 要有哪些行（如「5 条产品线各一行」）
     points: list[_S(200)] = Field(default_factory=list, max_length=12)      # 要用的事实 / 数字（带来源记号）
     formulas: dict[str, str] = Field(default_factory=dict)                  # 行公式：列键 → 公式模板
@@ -118,10 +119,12 @@ class SheetPlan(BaseModel):
     chart: SheetChart | None = None
     note: str = Field("", max_length=200)
     todo: list[_S(LIST_MAX)] = Field(default_factory=list, max_length=6)
-    keep: str = Field("", max_length=12)                # 按意见重出：沿用上一版同名表
+    keep: str = Field("", max_length=31)                # 按意见重出：沿用上一版同名表（表名最长 31 字）
 
     @model_validator(mode="after")
     def _keys_unique(self):
+        if len(self.columns) < COLS_MIN and not self.keep:
+            raise ValueError(f"列少于下限 {COLS_MIN}（只有写 keep 沿用上一版整张表的表可以不写列）")
         keys = [c.key for c in self.columns]
         if len(set(keys)) != len(keys):
             raise ValueError("列键重复")
@@ -518,16 +521,18 @@ def coerce_sheet(raw, pos: str = "", *, plan: bool = False, used: set[str] | Non
     cols_raw = raw.get("columns") or raw.get("headers") or raw.get("fields")
     if not cols_raw and title_key and not raw.get("name"):
         cols_raw = None
+    keep = str(raw.get("keep") or "").strip()[:31] if plan else ""
+    carried = bool(keep)                                # 沿用上一版整张表的表：规划里可以不写列
     row_src = None if plan else raw.get("rows") or raw.get("data") or raw.get("items")
-    columns = _columns(cols_raw, pos, fx)
-    if len(columns) < COLS_MIN:
-        return {"name": name}, fx.issues
+    columns = _columns(cols_raw, pos, fx) if (cols_raw or not carried) else []
+    if len(columns) < COLS_MIN and not carried:
+        return {"name": name}, [s for s in fx.issues if s.startswith(REWORK_PREFIX)]     # 这张表没成：它的「已自动修」不留在账上
     sheet: dict[str, Any] = {"name": name, "purpose": fx.text(raw.get("purpose") or raw.get("desc"), f"{pos}.purpose", 120)}
     if plan:
         sheet.update(columns=columns,
                      row_spec=fx.text(raw.get("row_spec") or raw.get("rows_hint") or raw.get("rows"), f"{pos}.row_spec", 300),
                      points=fx.str_list(raw.get("points") or raw.get("facts"), f"{pos}.points", 200, hi=12),
-                     todo=fx.str_list(raw.get("todo"), f"{pos}.todo", LIST_MAX, hi=6), keep=str(raw.get("keep") or "").strip()[:12])
+                     todo=fx.str_list(raw.get("todo"), f"{pos}.todo", LIST_MAX, hi=6), keep=keep)
         keys = {c["key"] for c in columns}
         by_title = {c["title"]: c["key"] for c in columns}
         formulas: dict[str, str] = {}
@@ -544,8 +549,8 @@ def coerce_sheet(raw, pos: str = "", *, plan: bool = False, used: set[str] | Non
         sheet["formulas"] = formulas
     else:
         rows = coerce_rows(row_src, columns, f"{pos}.rows", fx)
-        sheet.update(columns=columns, rows=rows,
-                     note=fx.text(raw.get("note") or raw.get("comment"), f"{pos}.note", 200))
+        sheet.update(columns=columns, rows=rows)
+    sheet["note"] = fx.text(raw.get("note") or raw.get("comment"), f"{pos}.note", 200)   # 口径说明：规划里写的要带到成稿
     sheet["totals"] = _totals(raw.get("totals") or raw.get("total_rows"), columns, f"{pos}.totals", fx)
     chart = _chart(raw.get("chart") or raw.get("charts"), columns, f"{pos}.chart", fx)
     if chart:
@@ -586,7 +591,7 @@ def coerce_xlsx(raw: dict, *, plan: bool = False) -> tuple[Any, list[str]]:
     for i, sh in enumerate(sheets_raw, 1):
         d, iss = coerce_sheet(sh, f"第{i}张表", plan=plan, used=used)
         fx.issues += iss
-        if d.get("columns"):
+        if d.get("columns") or d.get("keep"):
             sheets.append(d)
     if not sheets:
         fx.rework("没有可用的工作表")
@@ -618,6 +623,9 @@ def finalize_sheets(sheets: list[dict], formulas_by_sheet: dict[str, dict[str, s
         sh = dict(sh)
         cols = {c["key"]: i + 1 for i, c in enumerate(sh["columns"])}
         rows = [dict(r) if isinstance(r, dict) else {} for r in (sh.get("rows") or [])]
+        if not rows and sh.get("totals"):                     # 没有数据行：合计行的求和范围无从谈起，不出合计行
+            sh = {**sh, "totals": []}
+            issues.append(f"{FIXED_PREFIX}「{sh['name']}」没有数据行，合计行没有出")
         templates = (formulas_by_sheet or {}).get(sh["name"], {})
         first = fm.FIRST_DATA_ROW
         last = first + len(rows) - 1 if rows else first - 1

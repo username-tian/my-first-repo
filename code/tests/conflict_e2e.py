@@ -2,7 +2,6 @@
 """业务逻辑冲突修复验证：删号级联 / 发布锁+撤回 / owner 密级孤儿清库。"""
 import os
 import json
-import sqlite3
 from _db import db_conn as _db_db_conn  # D80 双库路由
 import urllib.request
 import urllib.error

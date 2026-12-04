@@ -13,7 +13,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel
 from sqlalchemy import select
 
-from ..auth import require_role
+from ..auth import RESET_STATUS, require_role
 from ..audit import write
 from ..db import AccountRequest, User, async_session
 
@@ -130,8 +130,11 @@ async def verdict(rid: int, b: VerdictIn, u=Depends(require_role("sec"))):
                 select(User).where(User.username == r.username))).scalar_one_or_none()
             if exists:
                 raise HTTPException(400, "该用户名已被占用（可能与直建账号冲突）")
+            # 2026-12-04（独立打分 5-2）：与界面建号、重置口令同口径——管理员定的初始口令只用于
+            # 首次登录，账号建出来即置 reset：下次登录口令正确也只拿受限令牌（403 PWD_MUST_CHANGE），
+            # 必须先在改口令接口换成自己的口令（security.change_pwd 改完回 active）。
             s.add(User(username=r.username, display_name=r.display_name,
-                       dept=r.dept, role=b.role,
+                       dept=r.dept, role=b.role, status=RESET_STATUS,
                        pwd=await asyncio.to_thread(hash_pwd, b.password)))   # PBKDF2：放线程池，不卡事件循环
             r.status, r.handled_by = "approved", u.username
             r.handled_at = dt.datetime.now().strftime("%Y-%m-%d %H:%M")
@@ -143,4 +146,7 @@ async def verdict(rid: int, b: VerdictIn, u=Depends(require_role("sec"))):
             await write(s, u.username, "account_reject",
                         f"{r.username} {b.note.strip()[:48]}")
         await s.commit()
-        return {"ok": True, "status": r.status}
+        out = {"ok": True, "status": r.status}
+        if b.approve:
+            out["msg"] = f"已开通 {r.username}：初始口令只用于首次登录，对方下次登录须先设置新口令"
+        return out

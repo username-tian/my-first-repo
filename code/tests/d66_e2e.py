@@ -12,7 +12,6 @@
 账号：专用巡检账号 chateval（D57：绝不占用演示账号）。
 """
 import json
-import sqlite3
 from _db import db_conn  # D80 双库路由
 import time
 import urllib.error
@@ -54,7 +53,7 @@ def check(name, cond, extra=""):
 def chat(t, body):
     st, raw = call("POST", "/api/chat/stream", body, t, timeout=300)
     txt = raw.decode("utf-8", "replace") if isinstance(raw, bytes) else ""
-    ds = [json.loads(l[6:]) for l in txt.splitlines() if l.startswith("data: ")]
+    ds = [json.loads(ln[6:]) for ln in txt.splitlines() if ln.startswith("data: ")]
     ans = "".join(d.get("text", "") for d in ds if d["type"] == "delta")
     cites = max((len(d["records"]) for d in ds if d["type"] == "citations"), default=0)
     tools = [d.get("label", "") for d in ds if d["type"] == "tool"]

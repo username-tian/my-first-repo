@@ -58,9 +58,9 @@ def chat_open(t, query, conv_id=None, regen=False, regen_query=""):
         body.update({"regen": True, "regen_query": regen_query})
     st, raw = call("POST", "/api/chat/stream", body, t, raw=True)
     txt = raw.decode("utf-8", "replace") if isinstance(raw, bytes) else ""
-    conv = next((json.loads(l[6:]).get("conv_id")
-                 for l in txt.splitlines()
-                 if l.startswith("data: ") and '"meta"' in l), None)
+    conv = next((json.loads(ln[6:]).get("conv_id")
+                 for ln in txt.splitlines()
+                 if ln.startswith("data: ") and '"meta"' in ln), None)
     return st, conv
 
 

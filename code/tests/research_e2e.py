@@ -138,7 +138,7 @@ def main():
                     {"role": "user", "menus": target}, t=t_sec)
     assert st == 200, ("菜单开通失败", st, r)
     try:
-        _suite(tok := login(USER, PASS))
+        _suite(login(USER, PASS))
     finally:
         call("POST", "/api/roleperm/menus", {"role": "user", "menus": user_menus}, t=t_sec)
         print("  [restore] user 菜单已还原")
@@ -252,7 +252,6 @@ def _suite(tok):
     check("J6 结论在三类之内", res2.get("conclusion") in
           ("同意结题（建议）", "整改后复审（建议）", "不予通过（建议）"), res2.get("conclusion"))
     if strong:
-        unfin = [x for x in rows2 if x["status"] == "未完成"]
         check("J7★ 埋点命中：研究报告/研究生缺口 → 未完成≥1 或 部分完成≥1",
               any(x["status"] in ("未完成", "部分完成") for x in rows2),
               [(x["text"][:30], x["status"]) for x in rows2])

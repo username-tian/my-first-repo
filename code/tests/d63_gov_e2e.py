@@ -6,7 +6,6 @@
 TOKENS 登记表 + call_as 自动重登可免疫；刻意验证 401 的场景用裸 call。"""
 import os
 import json
-import sqlite3
 import time
 import urllib.error
 import urllib.request
@@ -183,7 +182,9 @@ def sec_a():
 # ============================================================ B D58 口径
 def sec_b():
     print("\n========== B D58 口径（共享只读不走审批 / 发布走双审） ==========")
-    login("zhang"); login("zhaomin"); login("wang")
+    login("zhang")
+    login("zhaomin")
+    login("wang")
     st, r = call_as("zhang", "POST", "/api/kb/spaces", {"name": "D63共享验证库"})
     kb1 = r["id"]
     st, r = call_as("zhang", "POST", "/api/kb/spaces", {"name": "D63发布验证库"})
@@ -339,7 +340,8 @@ def sec_c():
 # ============================================================ D 好友/团队（D62 组长直管）
 def sec_d():
     print("\n========== D 好友/团队（D62 组长直管） ==========")
-    login("wang"); login("zhang")
+    login("wang")
+    login("zhang")
     n0 = approval_count()
     st, r = call_as("wang", "POST", f"/api/org/teams/{TEAM1}/members",
                     {"usernames": ["zhang"]})
@@ -426,7 +428,8 @@ def sec_e():
 # ============================================================ F 组织与团队
 def sec_f():
     print("\n========== F 组织（团队 CRUD + 用户挂部门） ==========")
-    login("zhaomin"); login("wang")
+    login("zhaomin")
+    login("wang")
     st, r = call_as("zhaomin", "POST", "/api/org/teams",
                     {"name": "D63临时测试组", "owner": "wang", "note": "D63"})
     check("F1 sec 建团队", st == 200 and isinstance(r.get("id"), int), (st, r))

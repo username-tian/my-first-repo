@@ -47,7 +47,7 @@ def stream(token, body):
     req.add_header("Content-Type", "application/json")
     req.add_header("Authorization", "Bearer " + token)
     with urllib.request.urlopen(req, json.dumps(body).encode()) as r:
-        buf, events = "", []
+        events = []
         for chunk in iter(lambda: r.read(1), b""):
             pass  # 占位（下面整读）
     # 简化：整读再切
@@ -57,7 +57,7 @@ def stream(token, body):
     with urllib.request.urlopen(req2, json.dumps(body).encode()) as r:
         data = r.read().decode()
     for blk in data.split("\n\n"):
-        line = next((l for l in blk.split("\n") if l.startswith("data: ")), None)
+        line = next((ln for ln in blk.split("\n") if ln.startswith("data: ")), None)
         if line:
             events.append(json.loads(line[6:]))
     return events, "".join(e.get("text", "") for e in events if e["type"] == "delta")

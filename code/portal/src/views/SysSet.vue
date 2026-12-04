@@ -147,6 +147,10 @@
           <span>停在「自动」位做 PPT / 写文稿时，也改用快速任务模型。</span>
           <span v-if="dg.loaded">不设时的默认：复杂 = {{ dg.defaults.complex || '（无可用模型）' }} · 快速 = {{ dg.defaults.fast || '（无可用模型）' }}</span>
         </div>
+        <div class="hh-hint" style="margin-top:4px">出稿时按这里的分工选模型（规划与审校用复杂任务模型、撰写用快速任务模型）；对话里手选的模型只在上面两项都不可用时兜底。</div>
+        <!-- D163：库里存着、但已不在对话名单里的分工模型（离线部署整库迁移带来的外联模型 / 已停用 / 未对该账号开放）——
+             这种值不生效，下拉里却还挂着这个名字；据实说清「实际用谁」，并提示保存后这一项恢复默认 -->
+        <el-alert v-if="dgMissingText" type="warning" :closable="false" show-icon :title="dgMissingText" style="margin-top:6px" />
       </div>
 
       <!-- 添加/编辑模型（Cherry 式配置弹窗：类型目录 + 专属端点 + 参数胶囊 + 测试连接） -->
@@ -284,6 +288,12 @@
           <div class="z">{{ RETR_VEC[st.retrieval.vectors] || st.retrieval.vectors }} · {{ st.retrieval.rerank ? '有重排' : '无重排' }} · {{ st.retrieval.boost ? '无模型强化已生效' : '原路径' }}<template v-if="st.retrieval.policy !== 'auto'">（{{ st.retrieval.policy }}）</template></div>
         </div>
       </div>
+      <!-- 登录来源探测（2026-12-04，打分 5-7）：最近 100 次成功登录的来源 IP 去重数为 1 且
+           登录条数达到门槛（后端 login_ips.hint_min，防单人单机误报）时提示——所有来源相同
+           多半是前置了反向代理但没配 HANHAI_TRUSTED_PROXY，登录锁定会退化成按用户名计 -->
+      <el-alert v-if="st.login_ips && st.login_ips.logins >= st.login_ips.hint_min && st.login_ips.distinct === 1"
+                type="warning" :closable="false" show-icon style="margin-bottom:10px"
+                title="所有登录来源相同：可能前置了反向代理但没配 HANHAI_TRUSTED_PROXY，登录锁定会退化成按用户名计。" />
       <!-- D150 沙箱：出文件 / 格式转换 / 运行代码共用的执行池——几人在用、谁在用、限额、清扫、隔离等级 -->
       <div v-if="sb" class="hh-card hh-card--roomy panel">
         <div class="phd">
@@ -682,26 +692,31 @@ async function setScopeMode(mode) {
 
 // D159 出稿分工：complex / fast = 两个下拉的当前值；enabled = 演示流水线开关；loaded 标志 = 后端给了数据（非 sys / 旧后端时整卡不可点）；
 // snap = 已生效的那一份（与当前选择不同时「保存」可点）
-const dg = ref({ loaded: false, enabled: true, complex: '', fast: '', options: [], defaults: {} })
+// D163：effective = 按存着的值此刻实际会用的模型；missing = 哪一项存着但已不在对话名单（不生效）——旧后端不回这两项时按空算
+const dg = ref({ loaded: false, enabled: true, complex: '', fast: '', options: [], defaults: {}, effective: {}, missing: {} })
 const dgSnap = ref(''), dgSaving = ref(false)
 const dgKey = v => JSON.stringify([v.complex || '', v.fast || '', v.enabled !== false])
 const dgDirty = computed(() => dg.value.loaded && dgKey(dg.value) !== dgSnap.value)
+const DG_ROLE_LABEL = { complex: '规划 / 审校', fast: '按章撰写' }
+const dgMissingText = computed(() => ['complex', 'fast']
+  .filter(r => dg.value.loaded && dg.value.missing && dg.value.missing[r] && dg.value[r])
+  .map(r => `「${dg.value[r]}」当前不在对话模型名单里（未注册、已停用或离线被阻断），${DG_ROLE_LABEL[r]}实际用 ${(dg.value.effective || {})[r] || '（无可用模型）'}；点「保存」后这一项恢复为默认`)
+  .join(' '))
+function dgTake(r) {
+  dg.value = { loaded: true, enabled: r.enabled !== false, complex: r.complex || '', fast: r.fast || '',
+    options: r.options || dg.value.options || [], defaults: r.defaults || dg.value.defaults || {},
+    effective: r.effective || {}, missing: r.missing || {} }
+  dgSnap.value = dgKey(dg.value)
+}
 async function loadDocgen() {
   try {
-    const r = await getDocgenSettings()
-    dg.value = { loaded: true, enabled: r.enabled !== false, complex: r.complex || '', fast: r.fast || '',
-      options: r.options || [], defaults: r.defaults || {} }
-    dgSnap.value = dgKey(dg.value)
+    dgTake(await getDocgenSettings())
   } catch (e) { /* 非 sys / 旧后端：整卡不可点 */ }
 }
 async function saveDocgen() {
   dgSaving.value = true
   try {
-    const r = await setDocgenSettings({ complex: dg.value.complex, fast: dg.value.fast, enabled: dg.value.enabled })
-    dg.value.complex = r.complex || ''
-    dg.value.fast = r.fast || ''
-    dg.value.enabled = r.enabled !== false
-    dgSnap.value = dgKey(dg.value)
+    dgTake(await setDocgenSettings({ complex: dg.value.complex, fast: dg.value.fast, enabled: dg.value.enabled }))
     ElMessage.success('出稿分工已保存，下一轮提问起生效')
   } catch (e) { ElMessage.error(String(e.message || e)) } finally { dgSaving.value = false }
 }

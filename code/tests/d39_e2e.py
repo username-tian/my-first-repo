@@ -70,7 +70,7 @@ def chat(token, body):
                                           "Authorization": "Bearer " + token})
     with urllib.request.urlopen(req, timeout=180) as r:
         raw = r.read().decode("utf-8", "replace")
-    deltas = [json.loads(l[6:]) for l in raw.splitlines() if l.startswith("data: ")]
+    deltas = [json.loads(ln[6:]) for ln in raw.splitlines() if ln.startswith("data: ")]
     return "".join(d.get("text", "") for d in deltas if d["type"] == "delta")
 
 
@@ -124,12 +124,12 @@ def isolation(allowed=False):
                        capture_output=True, text=True,
                        cwd=os.path.join(os.path.dirname(__file__), "..", "server"),
                        env=env, timeout=60)
-    lines = [l for l in (p.stdout or "").splitlines() if l.startswith(("PASS ", "FAIL "))]
-    for l in lines:
-        name = l[5:].strip()
+    lines = [ln for ln in (p.stdout or "").splitlines() if ln.startswith(("PASS ", "FAIL "))]
+    for ln in lines:
+        name = ln[5:].strip()
         if name.startswith("FAIL "):
             name = name[5:].strip()
-        check(name, l.startswith("PASS"))
+        check(name, ln.startswith("PASS"))
     if not lines:
         check("O0 隔离子进程可运行", False, (p.returncode, (p.stderr or "")[-300:]))
 
@@ -149,7 +149,8 @@ def main():
     st2, me = call("GET", "/api/me", token=tz)
     check("W3 sys 关水印生效", st == 200 and me.get("wm") is False, (st, me.get("wm")))
     st, logs = call("GET", "/api/audit/logs?limit=20", token=ta)
-    check("W4 开关动作入审计 wm_set", any(l["action"] == "wm_set" for l in logs), [l["action"] for l in logs[:8]])
+    check("W4 开关动作入审计 wm_set", any(ln["action"] == "wm_set" for ln in logs),
+          [ln["action"] for ln in logs[:8]])
     call("POST", "/api/admin/wm", {"on": True}, ts)   # 恢复默认开
     st, me = call("GET", "/api/me", token=tz)
     check("W5 恢复默认开", me.get("wm") is True, me.get("wm"))

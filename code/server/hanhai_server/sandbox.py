@@ -22,7 +22,7 @@ from sqlalchemy import select
 from starlette.background import BackgroundTask
 
 from .auth import current_user
-from .audit import write
+from .audit import write, write_quiet
 from . import preview
 from .db import DocJob, FileUpload, Setting, async_session
 from .styles import resolve as _style_params
@@ -341,11 +341,13 @@ def load_spec(job_id: int) -> dict | None:
 
 
 async def spawn_chatspec(owner: str, title: str, spec: dict, style: str = "",
-                         wm: bool = True, animate: bool = False) -> dict:
+                         wm: bool = True, animate: bool = False, style_extra: dict | None = None) -> dict:
     """按规格 JSON 渲染产物（D159 出稿流水线的最后一步，chat.py 调用）：规格先落盘，再建 chatspec 任务——
     worker 里的版式引擎按路径加载、按规格排版。D159 三起按 spec["kind"] 分派四种产物：
     pptx → ppt_layouts（主题 = 样式包 id）；docx / pdf → docx_layouts、xlsx → xlsx_layouts（这三类只吃样式包参数）。
     docx / pdf 的目录页码要 LibreOffice 实排，走沙箱的 convert 类（内存上限 768MB）；其余走 render 类。
+    style_extra（D154 换版式的规格重渲染用）：叠在样式包参数之上的具体格式值（引擎认得的键，如 font_body / sz_body），
+    空值忽略；worker 只认值。
     返回 {"id", "name", "ext", "queue_pos"}，ext 与 kind 一致；沙箱拒绝向上抛 SandboxBusy，由调用方决定怎么提示；
     kind 不认识抛 ValueError（调用方回退单次生成）。"""
     from . import sbox
@@ -353,7 +355,8 @@ async def spawn_chatspec(owner: str, title: str, spec: dict, style: str = "",
     if kind not in SPEC_KINDS:
         raise ValueError(f"规格的 kind「{kind}」不认识（可用：{' / '.join(SPEC_KINDS)}）")
     ext, kind_name, action = SPEC_KINDS[kind]
-    _sty = _style_params(style)
+    _over = {str(k): v for k, v in (style_extra or {}).items() if v not in (None, "")}
+    _sty = {**_style_params(style), **_over}
     sjob = await _reserve_slot(owner, f"{JOB_TYPES['chatspec']} {title[:60]}", kind="convert" if kind in LO_KINDS else "render")
     _q = sbox.position(sjob)
 
@@ -364,6 +367,7 @@ async def spawn_chatspec(owner: str, title: str, spec: dict, style: str = "",
             s.add(j)
             await write(s, owner, action,
                         f"{title}（按规格生成 {'PPT' if kind == 'pptx' else kind_name}" + (f"·{style}" if style else "")
+                        + ("·改格式项" if _over else "")
                         + ("·动效" if animate and kind == "pptx" else "")
                         + ("" if wm else "·无水印") + "）")
             await s.commit()
@@ -497,6 +501,12 @@ async def download_file(file_id: int, u=Depends(current_user)):
 async def preview_file(file_id: int, u=Depends(current_user)):
     async with async_session() as s:
         row = await _own_file(s, file_id, u, inspect=True)
+        if row.owner == u.username:
+            # 预览把整份内容以内联形态给出去，与下载等价——按知识库切片预览（kb_doc_preview）的口径留痕：
+            # 谁看了哪份、体量多大（字节数，取登记列，不为审计多读文件）；不记文件内容。
+            # 保密员走上面 _own_file 的监督审计，不重复记。容错写：审计写失败不影响这次预览。
+            await write_quiet(u.username, "file_preview", f"file{file_id} {row.filename}",
+                              {"name": row.filename, "size_bytes": row.size, "file_id": file_id})
         await s.commit()
         return await _preview_response(row.path, row.filename, u.username)
 
@@ -510,13 +520,19 @@ async def preview_artifact(job_id: int, u=Depends(current_user)):
             raise HTTPException(409, "产物仍在生成中，请稍候再试", headers={"Retry-After": "3"})
         if not j or not j.artifact or not os.path.isfile(j.artifact):
             raise HTTPException(404, "产物不存在或生成失败")
+        name = os.path.basename(j.artifact)
         if j.owner != u.username:
             if u.role != "sec":
                 raise HTTPException(403, "仅任务所有者可查看")
             await write(s, u.username, "sec_artifact_inspect",
                         f"job{job_id} {j.artifact}（监督预览，owner={j.owner}）")
             await s.commit()
-        name = os.path.basename(j.artifact)
+        else:
+            # 与附件预览同口径的本人留痕（谁、哪份产物、多少字节；不记内容）。415 / 429 是在
+            # _preview_response 里抛的，留痕记的是「本人取看了这份产物」这个动作本身。
+            await write_quiet(u.username, "artifact_preview", f"job{job_id} {name}",
+                              {"name": name, "size_bytes": os.path.getsize(j.artifact), "job_id": job_id})
+            await s.commit()
         return await _preview_response(j.artifact, name, u.username)
 
 

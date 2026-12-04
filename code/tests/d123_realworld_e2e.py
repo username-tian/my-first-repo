@@ -124,7 +124,7 @@ def main():
                  {"role": "user", "menus": user_menus + add}, t=t_sec)
     assert st == 200, ("菜单开通失败", st, r)
     try:
-        _suite(tok := login(USER, PASS), t_sec)
+        _suite(login(USER, PASS), t_sec)
     finally:
         call("POST", "/api/roleperm/menus", {"role": "user", "menus": user_menus}, t=t_sec)
         print("  [restore] user 菜单已还原")

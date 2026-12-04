@@ -115,7 +115,7 @@ def parse(s: str) -> dt.datetime:
 # ================================================================ A 大屏
 def sec_a():
     print("\n===== A 数据大屏 /api/screen/metrics =====")
-    tq = login("qianjin")          # 审计员：大屏按实际菜单（sec/audit/sys 可见）
+    login("qianjin")               # 审计员：大屏按实际菜单（sec/audit/sys 可见）
     st, m = call("GET", "/api/screen/metrics", t="qianjin")
     check("A1 大屏 metrics 200（audit 角色可见）", st == 200, (st, m))
     if st != 200:
@@ -172,7 +172,8 @@ def sec_a():
 # ================================================================ B usage 联动
 def sec_b():
     print("\n===== B 大屏 usage 与对话联动 =====")
-    login("qianjin"); login("wang")
+    login("qianjin")
+    login("wang")
     st, before = call("GET", "/api/screen/metrics", t="qianjin")
     ub = (before.get("usage") or {})
     b_today, b_calls = ub.get("today_total", 0), ub.get("calls_today", 0)
@@ -392,7 +393,11 @@ def sec_g():
 def main():
     t0 = time.time()
     try:
-        sec_a(); sec_b(); sec_c(); sec_d(); sec_g()
+        sec_a()
+        sec_b()
+        sec_c()
+        sec_d()
+        sec_g()
     finally:
         print(f"\n==== D63 运营域: {len(OK)} 通过, {len(FAIL)} 失败（{time.time()-t0:.0f}s）====")
         if FAIL:

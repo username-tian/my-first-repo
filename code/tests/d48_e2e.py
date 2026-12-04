@@ -4,7 +4,6 @@
 自我捆死（glm-5.3 思考段实录），根因是兜底指令把自由对话也套上「仅依据引用」。"""
 import os
 import json
-import time
 import urllib.error
 import urllib.request
 

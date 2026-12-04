@@ -472,3 +472,36 @@ def test_library_lifecycle_is_closed_to_the_three_admins(world):
             return sorted((r.owner, r.pub_status, r.scope) for r in rows)
     assert run(still_there()) == sorted((U[who], "private", "personal") for who in ("audit1", "sec1", "sys1"))
     assert "三员想建库" not in [k["name"] for k in listed(w, "owner")]                     # 谁也没建成
+
+
+# ---------- ⑧ 团队清单按可见性收口（2026-12-04，独立打分 5-8）----------
+def test_team_list_is_scoped_for_business_roles(world):
+    """/api/org/teams：业务角色只回本人所在（组长或成员）的团队；别的团队、其成员名单与
+    库授权一概不下发（此前对所有业务角色返回全部团队、全部成员与每个团队被授权的全部库名）。
+    保密管理员照旧全量——组织页要建组、授权、管成员。响应结构不变，前端零改动。"""
+    w = world
+    t1 = mk_team(w, "甲组", "owner", members=("mate",))
+    t2 = mk_team(w, "乙组", "data2")
+    kb_dept = mk_kb("部门库", "", scope="dept")
+    kb_glob = mk_kb("公开库", scope="global", pub="published")
+    assert grant(w, kb_dept, t1, False).status == 200                      # 甲组授权部门库
+    assert grant(w, kb_glob, t2, True).status == 200                       # 乙组授权全局公开库
+
+    def listing(who):
+        r = call(w.app, "GET", "/api/org/teams", w.u[U[who]].token)
+        assert r.status == 200, r.text
+        return {t["name"]: t for t in r.json}
+
+    boss = listing("owner")                                                # 组长：只看到自己的团队
+    assert set(boss) == {"甲组"}
+    assert [g["kb_name"] for g in boss["甲组"]["grants"]] == ["部门库"]
+    assert boss["甲组"]["members"] == [U["mate"]]                          # 组长在 owner 字段，不重复进成员表
+    mate = listing("mate")                                                 # 成员：所在团队照常可见（组长增减成员要用成员名单）
+    assert set(mate) == {"甲组"} and U["mate"] in mate["甲组"]["members"]
+    d2 = listing("data2")                                                  # 别人的团队不下发：甲组及其授权对 data2 不可见
+    assert set(d2) == {"乙组"} and [g["kb_name"] for g in d2["乙组"]["grants"]] == ["公开库"]
+    assert listing("outsider") == {}                                       # 不在任何团队的业务账号：空
+    everything = listing("sec1")                                           # 保密管理员：全量（组织页授权、管成员）
+    assert set(everything) == {"甲组", "乙组"}
+    assert {g["kb_name"] for g in everything["甲组"]["grants"]} == {"部门库"}
+    assert {g["kb_name"] for g in everything["乙组"]["grants"]} == {"公开库"}

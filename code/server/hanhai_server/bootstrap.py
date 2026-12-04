@@ -30,9 +30,10 @@ async def create_admin(role: str, username: str, display_name: str, dept: str,
     """建表（幂等）→ 校验 → 写入一个管理账号并写审计。校验不过抛 SystemExit。"""
     from sqlalchemy import func, select
 
+    from . import migrations
     from .audit import write
     from .config import ADMIN_ROLES
-    from .db import Base, User, async_session, engine
+    from .db import User, async_session, engine
     from .security import hash_pwd
 
     if role not in ADMIN_ROLES:
@@ -43,8 +44,13 @@ async def create_admin(role: str, username: str, display_name: str, dept: str,
     if len(password) < 8 or not any(c.isdigit() for c in password):
         raise SystemExit("口令至少 8 位且含数字")
 
-    async with engine.begin() as conn:          # 空库首次执行时表还不存在
-        await conn.run_sync(Base.metadata.create_all)
+    # 建表统一走版本化迁移（2026-12-04 打分 2-5）：与服务的启动路径同一套 001 基线 + 增量——
+    # 此前这里裸 create_all，空库先 bootstrap 再起服务时表按「当前模型」建、迁移表里却无记录。
+    # 幂等：已应用的版本只登记不重跑；老库第一次执行只登记、缺的补上。
+    _mig = await migrations.upgrade()
+    _msg = _mig.summary()
+    if _msg:
+        print(f"[bootstrap] {_msg}")
     try:
         async with async_session() as s:
             exists = (await s.execute(

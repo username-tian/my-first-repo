@@ -28,6 +28,7 @@ from ..db import (AuditLog, Chunk, Document, IS_PG, KbGrant, KbIngestJob, KbShar
 from ..seed import pseudo_vec
 # D73：文本三件套已转正迁出 textproc，私有名别名过渡（下次动 kb 顺手转正调用点）
 from ..textproc import (KB_CHUNK_OVERLAP, KB_CHUNK_SIZE,
+                        content_sig,
                         extract_text_detail as _extract_text_detail,
                         has_markers, indexed_text, split_marked,
                         split_chunks as _split_chunks,
@@ -883,7 +884,7 @@ async def kb_test(kb_id: int, b: TestQuery, u: User = Depends(require_menu("kb")
         qvs = await query_vecs_for(b.query, rows, kb.embed_model or "")
         hits = _rank(b.query, rows, b.top_k, qvs)
         await audit_write(s, u.username, "kb_test",
-                          f"kb={kb.name} query={b.query[:24]}", {"hits": len(hits)})
+                          f"kb={kb.name} {content_sig(b.query)}", {"hits": len(hits)})
         await s.commit()
         return {"records": hits, "total_chunks": len(rows)}
 

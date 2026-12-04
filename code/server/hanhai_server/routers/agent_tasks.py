@@ -27,6 +27,7 @@ from ..auth import current_user, require_menu
 from ..db import AgentTask, KbSpace, Notification, User, async_session
 from ..llm_client import build_chain, stream_chat
 from ..retrieval import _visible_ids
+from ..textproc import content_sig
 
 # 菜单闸门：「智能任务」在可分配菜单池里，保密员关掉后接口必须同样拒绝（非只藏入口）
 router = APIRouter(prefix="/api", tags=["agent-tasks"],
@@ -183,7 +184,8 @@ async def _run_agent_task(task_id: int, username: str, goal: str, model: str,
             if not calls:
                 await _patch_steps(steps, "done", answer=round_txt)
                 await _notify(username, f"智能体任务 #{task_id} 已完成：{goal[:60]}")
-                await write_bg(username, "agent_task_done", f"#{task_id} {goal[:80]}")
+                await write_bg(username, "agent_task_done",
+                               f"#{task_id} goal={content_sig(goal)}")
                 return
             msgs.append({"role": "assistant", "content": round_txt,
                          "tool_calls": [{"id": c["id"], "type": "function",
@@ -253,7 +255,7 @@ async def agent_run(b: GoalIn, u: User = Depends(current_user)):
         await s.flush()
         tid = row.id
         await s.commit()
-    await write_bg(u.username, "agent_task_run", f"#{tid} {goal[:80]}"
+    await write_bg(u.username, "agent_task_run", f"#{tid} goal={content_sig(goal)}"
                    + (f" [库 {','.join(map(str, kb_ids))}]" if kb_ids else "")
                    + (f" [{b.model}]" if b.model else ""))
     bgtask.spawn(_run_agent_task(tid, u.username, goal, b.model, kb_ids))

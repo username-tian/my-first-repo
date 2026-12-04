@@ -12,6 +12,7 @@ import 私有函数）。文件文本提取 / 段落切块 / 中文 BM25 分词�
 - 扫描件 / 纯图片稿（Word、PDF、PPT 里每页是一张图、没有文字层）：自动把内嵌图片逐张
   做文字识别接在文字层后面（ocr.layer_text，2026-11-26）——此前只报「可能只有图片」。
 提取结果按文件缓存在进程内（D134）：上传时解析过一次的附件，对话里不再重复解析。"""
+import hashlib
 import json
 import os
 import re
@@ -69,6 +70,20 @@ def unsupported_reason(name: str, zip_ok: bool = False) -> str:
         return f"不支持的文件类型（{ext}）：{hint}"
     kinds = _KIND_LABEL + (" / zip" if zip_ok else "")
     return f"不支持的文件类型{ext or '（无扩展名）'}，可上传：{kinds}"
+
+
+def content_hash8(text: str) -> str:
+    """content_sig 的哈希部分单独取用：8 位 sha256 指纹（detail 里要 len / h 分键时用）。"""
+    return hashlib.sha256((text or "").encode("utf-8")).hexdigest()[:8]
+
+
+def content_sig(text: str) -> str:
+    """业务内容进审计链 / 大屏的统一脱敏说法（三员分立红线：审计与大屏不带原文）：
+    返回 "len=<字数> h=<sha256 前 8 位>"。无密钥 sha256——只为了同一串输入能对上号
+    （排查时拿可疑问题串本地算一遍比对审计里的 h=），不是为了防篡改；链的完整性由
+    audit.py 的哈希链 + 签名负责。空串按 0 字处理。"""
+    t = text or ""
+    return f"len={len(t)} h={content_hash8(t)}"
 
 
 def _md_table(header: list, rows: list, group: int = 40) -> list[str]:

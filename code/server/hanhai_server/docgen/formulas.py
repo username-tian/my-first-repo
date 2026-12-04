@@ -67,9 +67,10 @@ def _split_addr(s: str) -> tuple[int, int]:
 
 
 def parse_refs(formula: str) -> list[tuple[str | None, int, int, int | None, int | None]]:
-    """公式里的引用 → [(表名 | None, 列, 行, 列2 | None, 行2 | None), …]（字符串字面量里的不算）。"""
+    """公式里的引用 → [(表名 | None, 列, 行, 列2 | None, 行2 | None), …]（字符串字面量里的不算）。
+    没换掉的占位符（{col:q1}{row}）也不算：那不是单元格地址，由 evaluate 单独点名。"""
     out = []
-    text = _STR.sub('""', str(formula or ""))
+    text = PLACEHOLDER.sub("", _STR.sub('""', str(formula or "")))
     for m in _REF.finditer(text):
         sheet = (m.group(1) or m.group(2) or "").replace("''", "'") or None
         c1, r1 = _split_addr(m.group(3))
@@ -206,9 +207,9 @@ def _tokenize(text: str) -> list[tuple]:
 
 
 class _Eval:
-    def __init__(self, book: dict, sheet: str) -> None:
+    def __init__(self, book: dict, sheet: str, seen: set | None = None) -> None:
         self.book, self.sheet = book, sheet
-        self.seen: set[tuple] = set()
+        self.seen: set[tuple] = seen if seen is not None else set()     # 正在算的公式格；沿调用链共用，查循环引用
         self.toks: list[tuple] = []
         self.i = 0
 
@@ -228,7 +229,7 @@ class _Eval:
                 raise _Fault(f"{where} 循环引用")
             self.seen.add(key)
             try:
-                v, problems = evaluate(v, name, self.book)
+                v, problems = evaluate(v, name, self.book, _seen=self.seen)
             finally:
                 self.seen.discard(key)
             if problems:
@@ -393,8 +394,9 @@ class _Eval:
         raise _Unsupported(f"函数 {name}")
 
 
-def evaluate(formula: str, sheet: str, book: dict) -> tuple[float | None, list[str]]:
-    """算一个公式。返回 (结果, 毛病清单)：检算不了 → (None, ["检算不了（…）"])；有毛病 → (None, [毛病…])。"""
+def evaluate(formula: str, sheet: str, book: dict, _seen: set | None = None) -> tuple[float | None, list[str]]:
+    """算一个公式。返回 (结果, 毛病清单)：检算不了 → (None, ["检算不了（…）])；有毛病 → (None, [毛病…])；
+    算出来是文字 / 空串 → (None, [])。_seen 是调用链上正在算的公式格（查循环引用），外部不用给。"""
     text = str(formula or "")
     if text.startswith("="):
         text = text[1:]
@@ -403,11 +405,15 @@ def evaluate(formula: str, sheet: str, book: dict) -> tuple[float | None, list[s
     if text.count("(") != text.count(")"):
         return None, ["括号不配对"]
     try:
-        v = _Eval(book, sheet).run(_tokenize(text))
+        v = _Eval(book, sheet, _seen).run(_tokenize(text))
     except _Fault as e:
         return None, [str(e)]
     except _Unsupported as e:
         return None, [f"检算不了（{e}）"]
+    except (TypeError, ValueError, ArithmeticError, RecursionError) as e:      # 文字参与比较这类算不了：不算错
+        return None, [f"检算不了（{type(e).__name__}）"]
+    if isinstance(v, str):
+        return None, []                       # 结果是文字 / 空串（=IF(B3=0,"",B3) 这类）：算过了，没有毛病
     if v != v:
         return None, ["结果不是数"]
     return float(v), []
@@ -428,11 +434,11 @@ def check_formula(formula: str, sheet: str, book: dict) -> tuple[list[str], bool
                             f"（共 {target['last_col']} 列、到第 {target['last_row']} 行）")
     _, ev = evaluate(formula, sheet, book)
     unverifiable = bool(ev) and ev[0].startswith("检算不了")
-    # 同一处越界引用算两遍（摘引用时一遍、算的时候一遍）：带表尺寸的那条留下，另一条去掉
+    # 同一处毛病摘引用时一遍、算的时候又一遍：同一个说法只留一条
     out, seen = [], set()
     for msg in problems + ev:
         k = re.sub(r"（共.*?）|超出「.*?」的表格范围|超出表格范围", "", msg)
-        if k in seen and "超出" in msg:
+        if k in seen:
             continue
         seen.add(k)
         out.append(msg)

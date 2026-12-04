@@ -4,9 +4,10 @@
 与 schema.py（演示规格）同一套原则：模型只负责「写什么」，平台负责校修与「放哪里」；长度上限是硬约束。
 - 严格模型 DocSpec / DocPlan / 6 种内容块：字段、上限、条数都写在 Field 约束里，是唯一的事实来源。
 - coerce_doc() / coerce_doc_plan()：能自动修的就修并记「已自动修」——标题带序号的去掉、层级跳级的降一级、
-  空占位（____ / ×× / XX）改成「（待填）」、超长段落按句末拆成多段、表格行补齐 / 截齐到列数、条目过多的拆成
-  两块、条目只有一个的并成段落、内容块类型写错但看得出形状的按形状认；修不了的（标题缺失、内容块类型不认识、
-  一节没有任何内容）记「需回炉」。
+  空占位（____ / ×× / XX）改成「（待填）」、超长段落按句末拆成多段、表格行截齐到列数（行写短了缺的格子补「（待填）」、
+  模型留空的格子写「—」）、条目过多的拆成两块（每块仍不少于 2 条）、条目只有一个的并成段落、内容块类型写错但看得出
+  形状的按形状认；修不了的（标题缺失、内容块类型不认识、一节没有任何内容）记「需回炉」。
+  自动修的结果必须过得了严格模型（没有「需回炉」⇒ 可直接送渲染）。
 - 文档的章节是**平铺**的标题列表（层级写在 level 里）：模型少写一层嵌套就少犯一次括号错误（D159 二撰写模型
   漏括号的教训），二、三级标题的归属由顺序决定。
 - 长度按 len() 计（码点数），字段内的换行 / 连续空白先压成单个空格再量（拆段除外）。
@@ -378,10 +379,13 @@ def _items(raw, pos: str, fx: _Fx, kind: str) -> list[dict]:
         fx.fixed(f"{pos}只有 1 条，已并成正文段落")
         return [{"type": "para", "text": vals[0]}]
     out = []
-    for k in range(0, len(vals), 8):                     # 超过 8 条：拆成多块，不丢
+    chunks = [vals[k:k + 8] for k in range(0, len(vals), 8)]             # 超过 8 条：拆成多块，不丢
+    if len(chunks) > 1 and len(chunks[-1]) == 1:                         # 9 条这类拆完最后一块只剩 1 条（不足 2 条）：从上一块匀一条
+        chunks[-1].insert(0, chunks[-2].pop())
+    for k, chunk in enumerate(chunks):
         if k:
             fx.fixed(f"{pos}有 {len(vals)} 条，超过一块的上限 8，已拆成多块")
-        out.append({"type": kind, "items": vals[k:k + 8]})
+        out.append({"type": kind, "items": chunk})
     return out
 
 
@@ -415,11 +419,16 @@ def _table(raw: dict, pos: str, fx: _Fx) -> list[dict]:
         if len(row) > n:
             fx.fixed(f"{rpos}有 {len(row)} 格，列数是 {n}，多出的已去掉")
         elif row and len(row) < n:
-            fx.fixed(f"{rpos}只有 {len(row)} 格，列数是 {n}，缺的已补空")
+            fx.fixed(f"{rpos}只有 {len(row)} 格，列数是 {n}，缺的已补「（待填）」")
         cells = [fx.text(c, f"{rpos}第{j + 1}格", CELL_MAX, ordinal=False) for j, c in enumerate(row[:n])]
-        cells += [""] * (n - len(cells))
-        if any(cells):
-            rows.append(cells)
+        if not any(cells):                                              # 整行都是空的：不算一行
+            continue
+        blank = sum(1 for c in cells if not c)
+        if blank:                                                       # 严格模型不收空格子：模型留空的写成「—」
+            fx.fixed(f"{rpos}有 {blank} 格是空的，已写成「—」")
+        cells = [c or "—" for c in cells]
+        cells += ["（待填）"] * (n - len(cells))                         # 行写短了缺的格子：标「（待填）」，不悄悄留空
+        rows.append(cells)
     if not rows:
         fx.rework(f"{pos}表格没有可用的行")
         return []

@@ -32,7 +32,6 @@ def call(m, p, b=None, t=None, timeout=180, raw=False):
 
 
 # D125：演示号口令可被用户随时修改（实测 zhang 改密后套件假失败）——环境变量优先
-import os as _os
 _PWD = {"zhang": creds.seed_pwd("zhang"), "sunlei": creds.sys_pwd(),
         "qianjin": creds.seed_pwd("qianjin")}
 
@@ -51,7 +50,7 @@ def chat(tz, body):
     t0 = time.time()
     st, raw = call("POST", "/api/chat/stream", body, t=tz)
     dt = time.time() - t0
-    deltas = [json.loads(l[6:]) for l in raw.splitlines() if l.startswith("data: ")]
+    deltas = [json.loads(ln[6:]) for ln in raw.splitlines() if ln.startswith("data: ")]
     answer = "".join(d.get("text", "") for d in deltas if d["type"] == "delta")
     cites = next((d["records"] for d in deltas if d["type"] == "citations"), [])
     meta = next((d for d in deltas if d["type"] == "meta"), {})
@@ -182,7 +181,7 @@ call("DELETE", "/api/kb/documents/%d" % doc_id, None, tz)
 # ===== C 转文档 =====
 st, raw = call("POST", "/api/chat/stream", {"query": "外聘专家住宿怎么报销",
                                             "kb_ids": [1], "as_doc": True}, t=tz)
-deltas = [json.loads(l[6:]) for l in raw.splitlines() if l.startswith("data: ")]
+deltas = [json.loads(ln[6:]) for ln in raw.splitlines() if ln.startswith("data: ")]
 saved = next((d for d in deltas if d["type"] == "saved"), {})
 art_ev = next((d for d in deltas if d["type"] == "artifact"), None)
 check("C1 对话转文档任务创建", saved.get("msg_id") is not None and art_ev, deltas[-3:])
@@ -247,7 +246,7 @@ check("D2 模型选择器 live", r.get("live") and "qwen3-4b" in r["models"], r)
 ta = login("qianjin")
 st, logs = call("GET", "/api/audit/logs?limit=30", t=ta)
 logs = json.loads(logs)
-check("D3 审计记录 chat_qa", any(l["action"] == "chat_qa" for l in logs), len(logs))
+check("D3 审计记录 chat_qa", any(ln["action"] == "chat_qa" for ln in logs), len(logs))
 
 print("\n===== 计时 =====")
 for name, dt in TIMES:

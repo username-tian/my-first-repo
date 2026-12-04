@@ -1,0 +1,1088 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>瀚海明微产品操作手册 V1.0</title>
+<link rel="stylesheet" href="../common/manual.css">
+<style>@page { @top-left { content: "瀚海明微 · 产品操作手册 V1.0"; } }</style>
+</head>
+<body>
+
+<section class="cover">
+  <div class="cv-band">
+    <svg class="mark" viewBox="0 0 64 64" aria-hidden="true"><defs>
+      <radialGradient id="cg" cx=".5" cy=".42" r=".8"><stop offset="0" stop-color="#7A2549"/><stop offset="1" stop-color="#5A1A3C"/></radialGradient>
+      <radialGradient id="cgl" cx=".5" cy=".5" r=".5"><stop offset="0" stop-color="#FFFFFF" stop-opacity=".85"/><stop offset="1" stop-color="#FFFFFF" stop-opacity="0"/></radialGradient>
+      <linearGradient id="ch" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#FFFFFF"/><stop offset="1" stop-color="#F2C9DC"/></linearGradient></defs>
+      <rect x="3.5" y="3.5" width="57" height="57" rx="15" fill="url(#cg)"/>
+      <rect x="6.5" y="6.5" width="51" height="51" rx="12" fill="none" stroke="#C98BA8" stroke-opacity=".38"/>
+      <circle cx="32" cy="14" r="10.5" fill="url(#cgl)"/>
+      <path d="M32 6 Q33.3 12.7 38 14 Q33.3 15.3 32 22 Q30.7 15.3 26 14 Q30.7 12.7 32 6 Z" fill="#FFFFFF"/>
+      <path fill="url(#ch)" d="M15 30.5 L19.5 26 V50 H15 Z M24.5 26 H29 V50 H24.5 Z M19.5 35.75 H24.5 V40.25 H19.5 Z M35 26 H39.5 V50 H35 Z M39.5 35.75 H44.5 V40.25 H39.5 Z M44.5 26 L49 30.5 V50 H44.5 Z"/></svg>
+    <div class="wm">瀚海明微</div>
+    <div class="wm-en">HANHAI&nbsp;MINGWEI</div>
+    <div class="hr"></div>
+    <div class="foot">大模型智能体一体机<br>模型 / 知识库 / 审计 全栈私有化</div>
+  </div>
+  <svg class="cv-star" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 0 Q8.65 7.35 16 8 Q8.65 8.65 8 16 Q7.35 8.65 0 8 Q7.35 7.35 8 0 Z"/></svg>
+  <div class="cv-main">
+    <div class="cv-kicker">USER&nbsp;AND&nbsp;ADMIN&nbsp;GUIDE</div>
+    <h1 class="cv-title">产品操作手册</h1>
+    <div class="cv-sub">大模型智能体一体机 · 私有化 AI 专家</div>
+    <p class="cv-abs">本手册面向瀚海明微的日常使用者与管理人员，按角色和场景逐步说明每项功能怎么用：业务用户的对话、知识库、专家与技能、智能任务与专业工作台；组长的内容审；保密管理员的账号、权限与保密审；系统管理员的模型与运维；审计员的审计查询与审计链校验。每一步都配有界面图和操作说明。</p>
+  </div>
+  <div class="cv-meta">
+    <div><small>文档版本</small><b>V1.0</b></div>
+    <div><small>适用产品版本</small><b>0.9.79 及以上</b></div>
+    <div><small>发布日期</small><b class="cn">2026 年 12 月</b></div>
+    <div><small>文档类型</small><b class="cn">产品操作手册</b></div>
+  </div>
+  <div class="cv-copy">© 2026 瀚海明微 · 内网专用 · 未接入任何外部网络</div>
+</section>
+
+<section class="front" id="front">
+  <h2 class="ft">文档说明</h2>
+  <dl class="kv">
+    <dt>文档名称</dt><dd>《瀚海明微产品操作手册》（以下简称“本手册”）</dd>
+    <dt>文档版本</dt><dd>V1.0，2026 年 12 月发布</dd>
+    <dt>适用产品版本</dt><dd>瀚海明微 0.9.79 及以上版本。界面与功能以本单位实际交付的版本为准。</dd>
+    <dt>读者对象</dt><dd>业务用户、团队组长、保密管理员、系统管理员、审计员。第 1 至 7 章面向业务用户，第 8 章面向保密管理员，第 9 章面向系统管理员，第 10 章面向审计员。</dd>
+    <dt>配套文档</dt><dd>《瀚海明微产品说明书 V1.0》：产品的定位、架构、能力与安全设计。</dd>
+  </dl>
+  <h3>怎么读这本手册</h3>
+  <table class="compact">
+    <thead><tr><th style="width:24%">如果您想…</th><th>请看</th></tr></thead>
+    <tbody>
+      <tr><td class="k">第一次使用，尽快上手</td><td>第 1 章 快速上手</td></tr>
+      <tr><td class="k">写公文、做汇报、带出处地问制度</td><td>第 2 章 智能对话</td></tr>
+      <tr><td class="k">把本部门的资料放进来、维护它</td><td>第 3 章 知识库</td></tr>
+      <tr><td class="k">让平台按固定套路做事</td><td>第 4 章 助手与技能</td></tr>
+      <tr><td class="k">把多步骤的活交给后台，或每天自动跑</td><td>第 5 章 智能任务与定时任务</td></tr>
+      <tr><td class="k">做标书、审项目、跑代码、生成图像视频</td><td>第 6 章 专业工作台</td></tr>
+      <tr><td class="k">和同事共享知识库、处理审批</td><td>第 7 章 协作</td></tr>
+      <tr><td class="k">管理账号、权限与保密审批</td><td>第 8 章 保密管理员</td></tr>
+      <tr><td class="k">接入模型、维护系统</td><td>第 9 章 系统管理员</td></tr>
+      <tr><td class="k">查记录、校验审计链</td><td>第 10 章 审计员</td></tr>
+      <tr><td class="k">遇到了问题</td><td>第 11 章 常见问题与排障</td></tr>
+    </tbody>
+  </table>
+  <h3>阅读约定</h3>
+  <ul class="tight">
+    <li>界面上的菜单、按钮和字段名称用「」标出，例如「知识范围」「校验审计链」；需要输入的内容用等宽字体标出。</li>
+    <li>操作步骤用带编号的圆点列出，按顺序执行即可。</li>
+    <li><span class="tag biz">提示</span>是省事的做法；<span class="tag aud">注意</span>是使用时需要留意的限制；<span class="tag sec">保密管理员</span><span class="tag sys">系统管理员</span><span class="tag aud">审计员</span>标出该步骤需要哪种管理身份。</li>
+    <li>文中界面图取自演示环境，图中的人名、单位、文档与数据均为演示数据。</li>
+  </ul>
+  <h3>修订记录</h3>
+  <table class="compact">
+    <thead><tr><th style="width:16%">版本</th><th style="width:20%">日期</th><th>说明</th></tr></thead>
+    <tbody><tr><td class="mono">V1.0</td><td>2026 年 12 月</td><td>首次发布，对应产品版本 0.9.79。</td></tr></tbody>
+  </table>
+</section>
+
+<section class="front">
+  <h2 class="ft">目 录</h2>
+  <nav class="toc">
+    <a class="l1" href="#front"><span class="row"><span class="t">文档说明</span><span class="fill"></span><span class="pg">2</span></span></a>
+    <a class="l1" href="#c1"><span class="row"><span class="t">1 快速上手</span><span class="fill"></span><span class="pg">6</span></span></a>
+    <a class="l2" href="#s1-1"><span class="row"><span class="t">1.1 登录</span><span class="fill"></span><span class="pg">6</span></span></a>
+    <a class="l2" href="#s1-2"><span class="row"><span class="t">1.2 申请开户</span><span class="fill"></span><span class="pg">6</span></span></a>
+    <a class="l2" href="#s1-3"><span class="row"><span class="t">1.3 首次登录：设置新口令</span><span class="fill"></span><span class="pg">7</span></span></a>
+    <a class="l2" href="#s1-4"><span class="row"><span class="t">1.4 认识界面</span><span class="fill"></span><span class="pg">8</span></span></a>
+    <a class="l2" href="#s1-5"><span class="row"><span class="t">1.5 完成第一次问答</span><span class="fill"></span><span class="pg">11</span></span></a>
+    <a class="l2" href="#s1-6"><span class="row"><span class="t">1.6 修改密码、外观与帮助</span><span class="fill"></span><span class="pg">11</span></span></a>
+    <a class="l1" href="#c2"><span class="row"><span class="t">2 智能对话</span><span class="fill"></span><span class="pg">14</span></span></a>
+    <a class="l2" href="#s2-1"><span class="row"><span class="t">2.1 输入与发送</span><span class="fill"></span><span class="pg">14</span></span></a>
+    <a class="l2" href="#s2-2"><span class="row"><span class="t">2.2 选择知识范围</span><span class="fill"></span><span class="pg">15</span></span></a>
+    <a class="l2" href="#s2-3"><span class="row"><span class="t">2.3 选择模型</span><span class="fill"></span><span class="pg">16</span></span></a>
+    <a class="l2" href="#s2-4"><span class="row"><span class="t">2.4 查看出处</span><span class="fill"></span><span class="pg">17</span></span></a>
+    <a class="l2" href="#s2-5"><span class="row"><span class="t">2.5 添加附件</span><span class="fill"></span><span class="pg">18</span></span></a>
+    <a class="l2" href="#s2-6"><span class="row"><span class="t">2.6 停止生成</span><span class="fill"></span><span class="pg">19</span></span></a>
+    <a class="l2" href="#s2-7"><span class="row"><span class="t">2.7 未完成与重试</span><span class="fill"></span><span class="pg">21</span></span></a>
+    <a class="l2" href="#s2-8"><span class="row"><span class="t">2.8 继续输出</span><span class="fill"></span><span class="pg">21</span></span></a>
+    <a class="l2" href="#s2-9"><span class="row"><span class="t">2.9 导出与版式</span><span class="fill"></span><span class="pg">22</span></span></a>
+    <a class="l2" href="#s2-10"><span class="row"><span class="t">2.10 修改已有产物</span><span class="fill"></span><span class="pg">24</span></span></a>
+    <a class="l2" href="#s2-11"><span class="row"><span class="t">2.11 编辑重发与重新生成</span><span class="fill"></span><span class="pg">25</span></span></a>
+    <a class="l2" href="#s2-12"><span class="row"><span class="t">2.12 重命名与任务菜单</span><span class="fill"></span><span class="pg">25</span></span></a>
+    <a class="l2" href="#s2-13"><span class="row"><span class="t">2.13 查看思考过程</span><span class="fill"></span><span class="pg">26</span></span></a>
+    <a class="l2" href="#s2-14"><span class="row"><span class="t">2.14 制作演示文稿</span><span class="fill"></span><span class="pg">27</span></span></a>
+    <a class="l2" href="#s2-15"><span class="row"><span class="t">2.15 存为技能</span><span class="fill"></span><span class="pg">28</span></span></a>
+    <a class="l2" href="#s2-16"><span class="row"><span class="t">2.16 我的记忆</span><span class="fill"></span><span class="pg">29</span></span></a>
+    <a class="l1" href="#c3"><span class="row"><span class="t">3 知识库</span><span class="fill"></span><span class="pg">31</span></span></a>
+    <a class="l2" href="#s3-1"><span class="row"><span class="t">3.1 认识知识库页面</span><span class="fill"></span><span class="pg">31</span></span></a>
+    <a class="l2" href="#s3-2"><span class="row"><span class="t">3.2 新建知识库</span><span class="fill"></span><span class="pg">31</span></span></a>
+    <a class="l2" href="#s3-3"><span class="row"><span class="t">3.3 添加内容</span><span class="fill"></span><span class="pg">32</span></span></a>
+    <a class="l2" href="#s3-4"><span class="row"><span class="t">3.4 预览切片与表格</span><span class="fill"></span><span class="pg">33</span></span></a>
+    <a class="l2" href="#s3-5"><span class="row"><span class="t">3.5 停用、重新解析与删除</span><span class="fill"></span><span class="pg">35</span></span></a>
+    <a class="l2" href="#s3-6"><span class="row"><span class="t">3.6 检索测试</span><span class="fill"></span><span class="pg">35</span></span></a>
+    <a class="l2" href="#s3-7"><span class="row"><span class="t">3.7 共享给好友</span><span class="fill"></span><span class="pg">36</span></span></a>
+    <a class="l2" href="#s3-8"><span class="row"><span class="t">3.8 发布与撤回</span><span class="fill"></span><span class="pg">37</span></span></a>
+    <a class="l2" href="#s3-9"><span class="row"><span class="t">3.9 导出与导出记录</span><span class="fill"></span><span class="pg">37</span></span></a>
+    <a class="l2" href="#s3-10"><span class="row"><span class="t">3.10 重建切片索引</span><span class="fill"></span><span class="pg">38</span></span></a>
+    <a class="l2" href="#s3-11"><span class="row"><span class="t">3.11 在此库提问与总结本库</span><span class="fill"></span><span class="pg">39</span></span></a>
+    <a class="l1" href="#c4"><span class="row"><span class="t">4 助手与技能</span><span class="fill"></span><span class="pg">40</span></span></a>
+    <a class="l2" href="#s4-1"><span class="row"><span class="t">4.1 使用内置专家与技能</span><span class="fill"></span><span class="pg">40</span></span></a>
+    <a class="l2" href="#s4-2"><span class="row"><span class="t">4.2 新建专家</span><span class="fill"></span><span class="pg">42</span></span></a>
+    <a class="l2" href="#s4-3"><span class="row"><span class="t">4.3 管理自建专家与技能</span><span class="fill"></span><span class="pg">43</span></span></a>
+    <a class="l2" href="#s4-4"><span class="row"><span class="t">4.4 导入与导出</span><span class="fill"></span><span class="pg">44</span></span></a>
+    <a class="l1" href="#c5"><span class="row"><span class="t">5 智能任务与定时任务</span><span class="fill"></span><span class="pg">45</span></span></a>
+    <a class="l2" href="#s5-1"><span class="row"><span class="t">5.1 发起智能任务</span><span class="fill"></span><span class="pg">45</span></span></a>
+    <a class="l2" href="#s5-2"><span class="row"><span class="t">5.2 查看执行过程与产出物</span><span class="fill"></span><span class="pg">45</span></span></a>
+    <a class="l2" href="#s5-3"><span class="row"><span class="t">5.3 新建定时任务</span><span class="fill"></span><span class="pg">46</span></span></a>
+    <a class="l2" href="#s5-4"><span class="row"><span class="t">5.4 管理定时任务</span><span class="fill"></span><span class="pg">47</span></span></a>
+    <a class="l1" href="#c6"><span class="row"><span class="t">6 专业工作台</span><span class="fill"></span><span class="pg">49</span></span></a>
+    <a class="l2" href="#s6-1"><span class="row"><span class="t">6.1 标书工作台</span><span class="fill"></span><span class="pg">49</span></span></a>
+    <a class="l2" href="#s6-2"><span class="row"><span class="t">6.2 科研工作台</span><span class="fill"></span><span class="pg">50</span></span></a>
+    <a class="l2" href="#s6-3"><span class="row"><span class="t">6.3 代码工坊</span><span class="fill"></span><span class="pg">50</span></span></a>
+    <a class="l2" href="#s6-4"><span class="row"><span class="t">6.4 文转图与视频制作</span><span class="fill"></span><span class="pg">52</span></span></a>
+    <a class="l2" href="#s6-5"><span class="row"><span class="t">6.5 工作台</span><span class="fill"></span><span class="pg">53</span></span></a>
+    <a class="l1" href="#c7"><span class="row"><span class="t">7 协作</span><span class="fill"></span><span class="pg">54</span></span></a>
+    <a class="l2" href="#s7-1"><span class="row"><span class="t">7.1 好友</span><span class="fill"></span><span class="pg">54</span></span></a>
+    <a class="l2" href="#s7-2"><span class="row"><span class="t">7.2 组织与团队</span><span class="fill"></span><span class="pg">55</span></span></a>
+    <a class="l2" href="#s7-3"><span class="row"><span class="t">7.3 审批中心（组长）</span><span class="fill"></span><span class="pg">56</span></span></a>
+    <a class="l2" href="#s7-4"><span class="row"><span class="t">7.4 了解审批范围</span><span class="fill"></span><span class="pg">57</span></span></a>
+    <a class="l1" href="#c8"><span class="row"><span class="t">8 保密管理员</span><span class="fill"></span><span class="pg">59</span></span></a>
+    <a class="l2" href="#s8-1"><span class="row"><span class="t">8.1 职责与入口</span><span class="fill"></span><span class="pg">59</span></span></a>
+    <a class="l2" href="#s8-2"><span class="row"><span class="t">8.2 新建用户</span><span class="fill"></span><span class="pg">60</span></span></a>
+    <a class="l2" href="#s8-3"><span class="row"><span class="t">8.3 重置口令</span><span class="fill"></span><span class="pg">60</span></span></a>
+    <a class="l2" href="#s8-4"><span class="row"><span class="t">8.4 停用、启用与删除</span><span class="fill"></span><span class="pg">62</span></span></a>
+    <a class="l2" href="#s8-5"><span class="row"><span class="t">8.5 审批开户申请</span><span class="fill"></span><span class="pg">62</span></span></a>
+    <a class="l2" href="#s8-6"><span class="row"><span class="t">8.6 会话策略</span><span class="fill"></span><span class="pg">63</span></span></a>
+    <a class="l2" href="#s8-7"><span class="row"><span class="t">8.7 角色与权限</span><span class="fill"></span><span class="pg">64</span></span></a>
+    <a class="l2" href="#s8-8"><span class="row"><span class="t">8.8 组织与团队</span><span class="fill"></span><span class="pg">66</span></span></a>
+    <a class="l2" href="#s8-9"><span class="row"><span class="t">8.9 给团队授权知识库</span><span class="fill"></span><span class="pg">67</span></span></a>
+    <a class="l2" href="#s8-10"><span class="row"><span class="t">8.10 处理保密审</span><span class="fill"></span><span class="pg">68</span></span></a>
+    <a class="l2" href="#s8-11"><span class="row"><span class="t">8.11 数据大屏</span><span class="fill"></span><span class="pg">69</span></span></a>
+    <a class="l1" href="#c9"><span class="row"><span class="t">9 系统管理员</span><span class="fill"></span><span class="pg">71</span></span></a>
+    <a class="l2" href="#s9-1"><span class="row"><span class="t">9.1 入口与初始化引导</span><span class="fill"></span><span class="pg">71</span></span></a>
+    <a class="l2" href="#s9-2"><span class="row"><span class="t">9.2 模型服务</span><span class="fill"></span><span class="pg">71</span></span></a>
+    <a class="l2" href="#s9-3"><span class="row"><span class="t">9.3 模型列表</span><span class="fill"></span><span class="pg">72</span></span></a>
+    <a class="l2" href="#s9-4"><span class="row"><span class="t">9.4 内置提示词与选库口径</span><span class="fill"></span><span class="pg">73</span></span></a>
+    <a class="l2" href="#s9-5"><span class="row"><span class="t">9.5 出稿分工</span><span class="fill"></span><span class="pg">73</span></span></a>
+    <a class="l2" href="#s9-6"><span class="row"><span class="t">9.6 运行状态</span><span class="fill"></span><span class="pg">74</span></span></a>
+    <a class="l2" href="#s9-7"><span class="row"><span class="t">9.7 沙箱</span><span class="fill"></span><span class="pg">74</span></span></a>
+    <a class="l2" href="#s9-8"><span class="row"><span class="t">9.8 水印</span><span class="fill"></span><span class="pg">75</span></span></a>
+    <a class="l2" href="#s9-9"><span class="row"><span class="t">9.9 备份与恢复</span><span class="fill"></span><span class="pg">75</span></span></a>
+    <a class="l2" href="#s9-10"><span class="row"><span class="t">9.10 技能上架</span><span class="fill"></span><span class="pg">76</span></span></a>
+    <a class="l1" href="#c10"><span class="row"><span class="t">10 审计员</span><span class="fill"></span><span class="pg">77</span></span></a>
+    <a class="l2" href="#s10-1"><span class="row"><span class="t">10.1 审计查询</span><span class="fill"></span><span class="pg">77</span></span></a>
+    <a class="l2" href="#s10-2"><span class="row"><span class="t">10.2 校验审计链</span><span class="fill"></span><span class="pg">78</span></span></a>
+    <a class="l2" href="#s10-3"><span class="row"><span class="t">10.3 查看首条坏记录</span><span class="fill"></span><span class="pg">79</span></span></a>
+    <a class="l2" href="#s10-4"><span class="row"><span class="t">10.4 导出记录</span><span class="fill"></span><span class="pg">80</span></span></a>
+    <a class="l1" href="#c11"><span class="row"><span class="t">11 常见问题与排障</span><span class="fill"></span><span class="pg">81</span></span></a>
+    <a class="l1" href="#cb"><span class="row"><span class="t">附录 A 操作约定与快捷键</span><span class="fill"></span><span class="pg">84</span></span></a>
+    <a class="l1" href="#cc"><span class="row"><span class="t">附录 B 支持的文件格式</span><span class="fill"></span><span class="pg">85</span></span></a>
+    <a class="l1" href="#cd"><span class="row"><span class="t">附录 C 术语表</span><span class="fill"></span><span class="pg">86</span></span></a>
+  </nav>
+</section>
+
+<section class="ch" id="c1">
+  <header class="ch-open"><div class="no">01</div><div class="kicker">CHAPTER&nbsp;01</div><h1>快速上手</h1>
+    <p class="lead">本章带您从登录开始，认识界面，并在几分钟内完成第一次带出处的问答。</p></header>
+
+  <h2 id="s1-1"><span class="n">1.1</span>登录</h2>
+  <ol class="steps">
+    <li><b>打开门户。</b>在浏览器地址栏输入本单位分配的瀚海明微门户地址。</li>
+    <li><b>输入账号与密码。</b>点「登 录」或按 <kbd>Enter</kbd>。</li>
+    <li><b>进入首页。</b>登录成功后自动进入「对话」的新任务页面。</li>
+  </ol>
+  <figure class="fig"><img src="../img/a_login.webp" alt="登录页"><figcaption><b>图 1-1</b>登录页；没有账号时点右下角的「申请开户」</figcaption></figure>
+  <div class="warn"><span class="lbl">注意</span>同一账号连续输错密码达到次数上限后会被锁定一段时间，页面提示「失败次数过多，锁定至某时」，请到时再登录。同一账号同一时间只能在一处登录，在别处登录会被顶替下线。</div>
+
+  <h2 id="s1-2"><span class="n">1.2</span>申请开户</h2>
+  <p>没有账号的用户可以在登录页自助申请，由保密管理员审批开通。</p>
+  <ol class="steps">
+    <li>在登录页点「申请开户」。</li>
+    <li>填写「用户名」（3–32 位字母、数字或下划线）、「姓名」「部门」，在「申请说明」里写明岗位与用途，便于审批。</li>
+    <li>点「提交申请」。审批结果请联系保密办确认；开通后使用保密管理员告知的初始密码登录。</li>
+  </ol>
+  <figure class="fig s60"><img src="../img/a_apply.webp" alt="申请开户"><figcaption><b>图 1-2</b>「申请开户」对话框</figcaption></figure>
+
+  <h2 id="s1-3"><span class="n">1.3</span>首次登录：设置新口令</h2>
+  <p>如果保密管理员为您重置了口令，用临时口令登录后会弹出「请设置新口令」。设置完成之前不能使用其他功能。</p>
+  <ol class="steps">
+    <li>「当前口令」填保密管理员告知的临时口令。</li>
+    <li>「新口令」至少 8 位且含数字，不能与当前口令相同；在「确认新口令」里再输一遍。</li>
+    <li>点「设置并继续」。系统自动重新进入，其它设备上的登录会一并失效。</li>
+  </ol>
+  <figure class="fig s50"><img src="../img/e_must_change.webp" alt="请设置新口令"><figcaption><b>图 1-3</b>口令被重置后，登录时必须先设置新口令</figcaption></figure>
+
+  <h2 id="s1-4"><span class="n">1.4</span>认识界面</h2>
+  <figure class="fig"><img src="../img/a_home.webp" alt="新任务首页"><figcaption><b>图 1-4</b>新任务页面：左侧是导航与任务列表，中间是入口与输入框</figcaption></figure>
+  <figure class="fig"><img src="../img/a_home_pro.webp" alt="首页的专业工作台入口"><figcaption><b>图 1-5</b>首页的「专业工作台」分组：标书、科研、代码、图像与视频的入口</figcaption></figure>
+  <table class="compact">
+    <thead><tr><th style="width:22%">区域</th><th>用途</th></tr></thead>
+    <tbody>
+      <tr><td class="k">左侧导航</td><td>「新建任务」「专家」「技能」「自动化」「知识库」，以及收起其余页面的「更多」。</td></tr>
+      <tr><td class="k">任务列表</td><td>按时间列出您的对话任务。点一条打开；点右侧的铅笔（或选中后按 <kbd>F2</kbd>）重命名；上方可以按标题或对话内容搜索。</td></tr>
+      <tr><td class="k">入口区</td><td>「日常办公」与「专业工作台」两组入口，点一下替您填好示例问题。</td></tr>
+      <tr><td class="k">输入框</td><td>左下「＋」添加附件；「知识范围」选择回答所依据的知识库；「自动」处选择模型；右侧按钮发送。</td></tr>
+      <tr><td class="k">通知与账户</td><td>左下角铃铛查看站内通知；账户菜单里有「修改密码」「皮肤与外观」「帮助与反馈」「退出登录」。</td></tr>
+    </tbody>
+  </table>
+  <figure class="fig"><img src="../img/a_side_more.webp" alt="更多菜单"><figcaption><b>图 1-6</b>侧栏「更多」：其余页面按工作区、管理、个人三组列出</figcaption></figure>
+  <figure class="fig"><img src="../img/a_account_menu.webp" alt="账户菜单"><figcaption><b>图 1-7</b>左下角的账户菜单</figcaption></figure>
+  <figure class="fig"><img src="../img/a_notifications.webp" alt="站内通知"><figcaption><b>图 1-8</b>点左下角的铃铛打开站内通知：智能任务、文转图等后台任务完成后在这里提醒</figcaption></figure>
+
+  <h2 id="s1-5"><span class="n">1.5</span>完成第一次问答</h2>
+  <ol class="steps">
+    <li>点输入框下方的「知识范围：未选择」，勾选一个知识库（例如制度库），选完关闭面板。</li>
+    <li>在输入框里输入问题，例如 <span class="mono">差旅住宿标准是多少？</span>，按 <kbd>Enter</kbd> 发送。</li>
+    <li>回答逐条标注出处。点回答下方引用条目右侧的「查看原文」，核对原始段落。</li>
+    <li>点回答下方的「导出」图标，选择 Word 或 PDF，文件出现在右侧的产物区，可以预览和下载。</li>
+  </ol>
+  <figure class="fig"><img src="../img/a_chat_kb.webp" alt="带出处的回答"><figcaption><b>图 1-9</b>选定知识库后的一次问答：正文里的 [1] 对应下方的引用条目</figcaption></figure>
+  <div class="tip"><span class="lbl">提示</span>不选「知识范围」时平台不查资料、直接回答。日常的写作、翻译、总结不必选库；问制度、标准、条款时再选。</div>
+
+  <h2 id="s1-6"><span class="n">1.6</span>修改密码、外观与帮助</h2>
+  <h3>修改密码</h3>
+  <ol class="steps tight">
+    <li>点左下角账户菜单里的「修改密码」。</li>
+    <li>依次填写「原密码」「新密码」（至少 8 位，且含数字），点「确定」。</li>
+  </ol>
+  <figure class="fig s40"><img src="../img/a_pwd_dialog.webp" alt="修改密码"><figcaption><b>图 1-10</b>「修改密码」对话框</figcaption></figure>
+  <h3>皮肤与外观</h3>
+  <p>在账户菜单里点「皮肤与外观」，可以切换白天 / 黑夜模式、选择内置皮肤或应用自定义主色。设置即选即用，由当前浏览器记住。</p>
+  <figure class="fig"><img src="../img/a_appearance.webp" alt="皮肤与外观"><figcaption><b>图 1-11</b>「皮肤与外观」页</figcaption></figure>
+  <h3>帮助与反馈</h3>
+  <p>在账户菜单里点「帮助与反馈」，「三步上手」「常用操作」「常见问题」随时可以查阅。本手册第 11 章收录了同样的常见问题及处理办法。</p>
+  <figure class="fig"><img src="../img/a_help.webp" alt="帮助与反馈"><figcaption><b>图 1-12</b>「帮助与反馈」页</figcaption></figure>
+</section>
+
+<section class="ch" id="c2">
+  <header class="ch-open"><div class="no">02</div><div class="kicker">CHAPTER&nbsp;02</div><h1>智能对话</h1>
+    <p class="lead">对话是平台最常用的入口。本章按一次对话的先后顺序，说明输入、选库、选模型、看出处、带附件、处理中断、导出成稿，以及任务的管理方式。</p></header>
+
+  <h2 id="s2-1"><span class="n">2.1</span>输入与发送</h2>
+  <ol class="steps">
+    <li>点左侧导航的「新建任务」，在输入框里用一句话描述要做的事。</li>
+    <li>按 <kbd>Enter</kbd> 发送；按 <kbd>Shift</kbd>+<kbd>Enter</kbd> 换行。</li>
+    <li>在输入框行首输入 <kbd>@</kbd> 可以直接选择知识库；输入 <kbd>/</kbd> 可以调用技能。弹出列表后用 ↑ ↓ 选择，<kbd>Enter</kbd> 或 <kbd>Tab</kbd> 确认，<kbd>Esc</kbd> 关闭。</li>
+  </ol>
+  <figure class="fig"><img src="../img/a_home_at.webp" alt="@ 选知识库"><figcaption><b>图 2-1</b>输入 @ 后弹出的知识库列表</figcaption></figure>
+  <figure class="fig"><img src="../img/a_home_slash.webp" alt="/ 调用技能"><figcaption><b>图 2-2</b>输入 / 后弹出的技能列表</figcaption></figure>
+
+  <h2 id="s2-2"><span class="n">2.2</span>选择知识范围</h2>
+  <p>点输入框下方的「知识范围」打开面板。第一项是「全部知识库」，下面逐个列出您有权使用的库。可以只选一个，也可以多选；选完后按钮上会显示当前的范围。面板底部的「管理知识库 ↗」直接跳到知识库页面。</p>
+  <figure class="fig"><img src="../img/a_home_kb.webp" alt="知识范围面板"><figcaption><b>图 2-3</b>「知识范围」面板</figcaption></figure>
+  <div class="note"><span class="lbl">说明</span>「知识范围：未选择」表示不检索、直接回答。只有在选了知识库的情况下，回答才会带出处。</div>
+
+  <h2 id="s2-3"><span class="n">2.3</span>选择模型</h2>
+  <p>输入框下方默认显示「自动」，日常问题直接发送即可。点开后可以在「高级：指定模型」里选择更强的模型。查知识库、出文件、改文件这些事不需要手动切换模型，平台会按需要自动调用工具，回答下方的「N 步」里可以展开查看用了哪些步骤。</p>
+  <figure class="fig"><img src="../img/a_home_model.webp" alt="模型面板"><figcaption><b>图 2-4</b>模型选择面板</figcaption></figure>
+
+  <h2 id="s2-4"><span class="n">2.4</span>查看出处</h2>
+  <p>选定知识库后，回答正文里的引用编号与回答下方的引用条目一一对应，条目上写明文件名与段号。点条目右侧的「查看原文」打开对应的段落。</p>
+  <figure class="fig"><img src="../img/a_chat_kb_cite.webp" alt="查看原文"><figcaption><b>图 2-5</b>点「查看原文」后展开引用的原始段落</figcaption></figure>
+
+  <h2 id="s2-5"><span class="n">2.5</span>添加附件</h2>
+  <ol class="steps">
+    <li>点输入框左下角的「＋」选择文件，或者把多份文件一起拖进页面。一个任务最多 10 份。</li>
+    <li>附件以标签形式显示在输入框上方。此后这个任务里的每一轮对话都会参考它们。</li>
+    <li>点某个附件标签上的叉号可以移除这一份。</li>
+  </ol>
+  <figure class="fig s70"><img src="../img/a_chat_attach_home.webp" alt="已添加附件"><figcaption><b>图 2-6</b>添加附件后，输入框上方出现附件标签</figcaption></figure>
+  <figure class="fig"><img src="../img/a_chat_attach.webp" alt="根据附件回答"><figcaption><b>图 2-7</b>让平台根据附件内容作答</figcaption></figure>
+  <div class="note"><span class="lbl">提示</span>扫描件和图片会自动识别文字，只有图片的 Word、PDF 也能读；整页图片要做视觉理解，通常需要 1–3 分钟。支持的格式见附录 B。</div>
+
+  <h2 id="s2-6"><span class="n">2.6</span>停止生成</h2>
+  <p>回答生成时，状态行显示「正在处理」与已用时间；本机模型处理能力有限、需要排队时，界面会显示已等待的时间和前面还有几个请求。不想等了，点输入框右侧的「停止生成」，回答标为「已停止 · 回答不完整」。</p>
+  <figure class="fig"><img src="../img/a_chat_busy.webp" alt="正在处理"><figcaption><b>图 2-8</b>回答生成中：状态行显示「正在处理」，发送键变为停止键</figcaption></figure>
+  <figure class="fig"><img src="../img/a_chat_stopped.webp" alt="已停止"><figcaption><b>图 2-9</b>停止后的回答</figcaption></figure>
+
+  <h2 id="s2-7"><span class="n">2.7</span>未完成与重试</h2>
+  <p>这一轮没有答完时，回答标为「未完成」，并说明原因（模型繁忙、响应超时，或本轮内容超出模型单次可读上限）。点「重试」通常就能成功；反复出现时换个模型、缩短问题或少带附件。已经出来的那一部分会保留。</p>
+  <figure class="fig"><img src="../img/a_chat_error.webp" alt="未完成与重试"><figcaption><b>图 2-10</b>回答未完成时的提示与「重试」</figcaption></figure>
+
+  <h2 id="s2-8"><span class="n">2.8</span>继续输出</h2>
+  <p>长文稿一次写不完时会被截断，界面明确提示「回答达到单次输出上限，后面的内容没有生成」。点「继续输出」接着写；也可以把要求拆成几步，比如先列提纲、再分段展开。</p>
+  <figure class="fig s70"><img src="../img/a_chat_trunc.webp" alt="继续输出"><figcaption><b>图 2-11</b>被截断的回答与「继续输出」</figcaption></figure>
+  <h2 id="s2-9"><span class="n">2.9</span>导出与版式</h2>
+  <ol class="steps">
+    <li>回答生成完毕后，点回答下方第一排图标里的「导出 Word / PDF / Excel / PPT」。</li>
+    <li>在菜单里选择要的格式。文件生成后出现在页面右侧的产物区，产物卡上标注所用版式。</li>
+    <li>点「版式」可以换一套版式（如公文红头、科技蓝、极简黑白、商务深蓝、炫彩科技），平台按新样式重新出一份。</li>
+    <li>在产物区可以切换产物、预览、下载，或点右上角收起产物区。</li>
+  </ol>
+  <figure class="fig"><img src="../img/a_chat_export_menu.webp" alt="导出菜单"><figcaption><b>图 2-12</b>导出菜单与右侧的产物区</figcaption></figure>
+  <figure class="fig"><img src="../img/a_chat_style_menu.webp" alt="版式菜单"><figcaption><b>图 2-13</b>版式菜单</figcaption></figure>
+  <figure class="fig"><img src="../img/a_chat_artifact_panel.webp" alt="产物区"><figcaption><b>图 2-14</b>产物区：在线预览生成的文档</figcaption></figure>
+  <figure class="fig"><img src="../img/a_chat_notice.webp" alt="通知文稿"><figcaption><b>图 2-15</b>生成一份通知文稿：左边是正文，右边是产物区的文档预览</figcaption></figure>
+
+  <h2 id="s2-10"><span class="n">2.10</span>修改已有产物</h2>
+  <p>在已经生成文件的任务里，直接用一句话提出格式要求，例如 <span class="mono">字体换成仿宋，行距 1.5 倍</span>。平台在原有产物上修改，另存为一份新产物（文件名带「-排版」），原文件保留。文字、图片、表格的内容修改也可以这样提出。</p>
+  <figure class="fig"><img src="../img/a_chat_apply_style.webp" alt="修改格式"><figcaption><b>图 2-16</b>对已有产物提出格式要求后，新生成一份排版文件</figcaption></figure>
+
+  <h2 id="s2-11"><span class="n">2.11</span>编辑重发与重新生成</h2>
+  <h3>编辑重发</h3>
+  <ol class="steps tight">
+    <li>点自己那条消息气泡下面的「编辑」。</li>
+    <li>修改问题后点「保存并发送」，平台删除旧的回答并重新生成；点「取消」放弃修改。</li>
+  </ol>
+  <figure class="fig s70"><img src="../img/a_chat_edit.webp" alt="编辑问题"><figcaption><b>图 2-17</b>编辑自己的提问</figcaption></figure>
+  <h3>重新生成与复制</h3>
+  <p>回答下方第一排图标依次是「复制」「重新生成」「导出」等。对回答不满意时点「重新生成」，或接着补充要求。</p>
+
+  <h2 id="s2-12"><span class="n">2.12</span>重命名与任务菜单</h2>
+  <p>任务标题默认取自第一句提问。点任务页右上角的「更多」可以「重命名」「精简早期对话」或「新建任务」；重命名时输入 1–40 字的新标题，点「保存」。在左侧任务列表里，点某条任务右侧的铅笔或选中后按 <kbd>F2</kbd> 也能重命名。</p>
+  <figure class="fig s70"><img src="../img/a_chat_more.webp" alt="任务菜单"><figcaption><b>图 2-18</b>任务页右上角的「更多」菜单</figcaption></figure>
+  <figure class="fig s50"><img src="../img/a_chat_rename.webp" alt="重命名"><figcaption><b>图 2-19</b>「重命名」对话框</figcaption></figure>
+  <div class="note"><span class="lbl">说明</span>聊得特别长、超出模型单次可读量时，平台会自动把更早的对话整理成要点带给模型，界面上有提示，原文保留，可查看、可撤销。也可以在「更多」里手动点「精简早期对话」。</div>
+
+  <h2 id="s2-13"><span class="n">2.13</span>查看思考过程</h2>
+  <p>使用带推理能力的模型时，回答上方会出现可折叠的「思考过程」。点开可以查看模型在给出答案前的推理文字，便于判断结论是否可靠。</p>
+  <figure class="fig"><img src="../img/a_chat_think.webp" alt="思考过程"><figcaption><b>图 2-20</b>展开的思考过程</figcaption></figure>
+
+  <h2 id="s2-14"><span class="n">2.14</span>制作演示文稿</h2>
+  <ol class="steps">
+    <li>在输入框里说明主题与页数，例如 <span class="mono">做一份 8 页的人工智能发展趋势汇报 PPT</span>，发送。</li>
+    <li>平台先规划、再按页撰写、最后排版校对，生成后在回答下方出现演示文稿产物卡。</li>
+    <li>点「版式」选择外观，或像修改其他产物一样提出修改要求。点产物卡在右侧预览，或下载后继续编辑。</li>
+    <li>想换外观时直接在对话里说一句，例如 <span class="mono">换种风格</span>、<span class="mono">换成炫彩科技</span> 或 <span class="mono">美化一下</span>：平台按已生成的内容重新排版，几秒内出一份新外观的文件，内容和页数不变。也可以在第一句需求里直接点名样式，例如 <span class="mono">用炫彩科技风格做一份…</span>。</li>
+  </ol>
+  <figure class="fig"><img src="../img/a_chat_ppt.webp" alt="制作演示文稿"><figcaption><b>图 2-21</b>生成演示文稿：回答里是各页要点，右侧是预览</figcaption></figure>
+  <figure class="fig"><img src="../img/a_chat_ppt_panel.webp" alt="演示文稿预览"><figcaption><b>图 2-22</b>在产物区预览演示文稿</figcaption></figure>
+
+  <h2 id="s2-15"><span class="n">2.15</span>存为技能</h2>
+  <p>一次问答的方法值得复用时，可以把它沉淀为技能。</p>
+  <ol class="steps">
+    <li>点回答下方的「存为技能」图标（魔法棒）。</li>
+    <li>在对话框里确认「技能名」（不超过 32 字）和「一句话描述」。技能提示词由平台根据这次对话自动总结，可以修改，至少 10 字。</li>
+    <li>点「保存」。以后在输入框里打 <kbd>/</kbd> 就能调用；在「技能」页可以继续编辑或分享。</li>
+  </ol>
+  <figure class="fig s60"><img src="../img/a_chat_skillify.webp" alt="存为技能"><figcaption><b>图 2-23</b>「存为技能」对话框</figcaption></figure>
+
+  <h2 id="s2-16"><span class="n">2.16</span>我的记忆</h2>
+  <p>从侧栏「更多 → 我的记忆」进入。助手会参考这些记忆让回答更贴合您的习惯；记忆仅本人可见，可随时修改或删除。</p>
+  <ul class="tight">
+    <li><b>自动蒸馏</b>：开启后，系统会从对话中自动提炼值得记住的偏好与事实（默认开启，可关闭）。</li>
+    <li><b>手动添加</b>：点「＋ 添加记忆」，填写内容（必填，不超过 400 字），选择类型——偏好（称呼、格式、习惯）、事实（职务、项目、口径）、经验（您提过的修正意见）或事件（决定与节点）。</li>
+    <li><b>编辑与删除</b>：记忆清单里每条记忆右侧有「编辑」「删除」。</li>
+  </ul>
+  <figure class="fig"><img src="../img/a_memory.webp" alt="我的记忆"><figcaption><b>图 2-24</b>「我的记忆」页</figcaption></figure>
+  <figure class="fig s50"><img src="../img/a_memory_add.webp" alt="添加记忆"><figcaption><b>图 2-25</b>「添加记忆」对话框</figcaption></figure>
+</section>
+
+<section class="ch" id="c3">
+  <header class="ch-open"><div class="no">03</div><div class="kicker">CHAPTER&nbsp;03</div><h1>知识库</h1>
+    <p class="lead">把制度、文档、表格放进来，回答时自动引用并注明出处。本章说明知识库从建立、入库、维护到共享、发布的全部操作。</p></header>
+
+  <h2 id="s3-1"><span class="n">3.1</span>认识知识库页面</h2>
+  <p>从左侧导航点「知识库」。页面上方是各个知识库的卡片：标「我的」是自己建的库，标「共享」是好友共享给您的库（只能查阅），标「公开」的是已发布到全员的库。点一张卡片，下方显示这个库的全部条目，可以按类型筛选、按标题过滤。</p>
+  <figure class="fig"><img src="../img/b_kb_main.webp" alt="知识库页面"><figcaption><b>图 3-1</b>「知识库」页：上方是各个库，下方是当前库的条目</figcaption></figure>
+  <p>自己建立的库，卡片上还有「共享」「发布」「删除」；每个库都可以「在此库提问」或「总结本库」。好友共享的库只能查阅，不能添加内容。</p>
+
+  <h2 id="s3-2"><span class="n">3.2</span>新建知识库</h2>
+  <ol class="steps">
+    <li>点右上角「新建知识库」。</li>
+    <li>填写「库名」（不超过 60 字）。可以顺手「选择文件」或把文件拖进来，创建后自动入库。</li>
+    <li>「语义检索」一般保持「系统默认」即可；选了专用模型的库按该模型做语义检索，模型不可用时自动回退默认。</li>
+    <li>点「创建」。</li>
+  </ol>
+  <figure class="fig s60"><img src="../img/b_kb_new.webp" alt="新建知识库"><figcaption><b>图 3-2</b>「新建知识库」对话框</figcaption></figure>
+
+  <h2 id="s3-3"><span class="n">3.3</span>添加内容</h2>
+  <p>在知识库页面点右上角「添加内容」，在对话框里选择内容类型：</p>
+  <table class="compact">
+    <thead><tr><th style="width:16%">内容类型</th><th style="width:40%">怎么填</th><th>适用</th></tr></thead>
+    <tbody>
+      <tr><td class="k">文档</td><td>粘贴正文，或选择 .txt / .md 文件读入；按空行分段自动切块</td><td>临时性的文字材料</td></tr>
+      <tr><td class="k">表格</td><td>粘贴 CSV 文本，首行为表头</td><td>人员名册、计划完成情况等结构化数据</td></tr>
+      <tr><td class="k">链接</td><td>填写标题与内网地址</td><td>内网上已有的专栏、页面</td></tr>
+      <tr><td class="k">文件</td><td>选择或拖入一份或多份文件，可多选；可勾选「深度解析」</td><td>Word、PDF、Excel、演示文稿、图片等</td></tr>
+    </tbody>
+  </table>
+  <ol class="steps">
+    <li>选择「内容类型」与「目标库」。目标库只能选自己建立的库。</li>
+    <li>放入内容后点「入库」。上传时逐个先解析，读不出内容的会说明原因。</li>
+    <li>入库完成后，条目出现在列表中，「状态」列显示切成的段数。</li>
+  </ol>
+  <figure class="fig s60"><img src="../img/b_kb_add.webp" alt="添加内容"><figcaption><b>图 3-3</b>「添加内容到知识库」：选择「文件」并放入一份文件</figcaption></figure>
+  <div class="tip"><span class="lbl">提示</span>「深度解析」让图片、图纸走视觉模型识别标题栏与明细表，较慢，一般在处理带图纸的文件时勾选。</div>
+
+  <h2 id="s3-4"><span class="n">3.4</span>预览切片与表格</h2>
+  <p>点条目的「标题」，在右侧抽屉里查看这份内容被切成了哪些段；检索时每一段都带着它在原文中的标题路径，回答引用起来一目了然。表格类条目点「预览」可以看到解析出的内容。</p>
+  <figure class="fig s40"><img src="../img/b_kb_chunks.webp" alt="切片预览"><figcaption><b>图 3-4</b>点标题预览解析后的内容与切片</figcaption></figure>
+  <figure class="fig s40"><img src="../img/b_kb_table.webp" alt="条目预览"><figcaption><b>图 3-5</b>点「预览」查看解析出的内容</figcaption></figure>
+
+  <h2 id="s3-5"><span class="n">3.5</span>停用、重新解析与删除</h2>
+  <p>条目右侧的「操作」列提供以下按钮：</p>
+  <table class="compact">
+    <thead><tr><th style="width:20%">按钮</th><th>作用</th></tr></thead>
+    <tbody>
+      <tr><td class="k">预览</td><td>查看解析出的内容。链接类条目没有预览。</td></tr>
+      <tr><td class="k">停用 / 启用</td><td>停用后这份内容不再参与检索，内容保留；随时可以启用。</td></tr>
+      <tr><td class="k">更多 → 重新解析</td><td>按当前算法重新解析这份文件，分得太碎、表格错行时使用。</td></tr>
+      <tr><td class="k">更多 → 转 Word</td><td>把解析出的内容转成 Word 文件。</td></tr>
+      <tr><td class="k">更多 → 删除</td><td>从库里删除这份条目。</td></tr>
+    </tbody>
+  </table>
+  <figure class="fig"><img src="../img/b_kb_more.webp" alt="条目操作"><figcaption><b>图 3-6</b>条目的「操作」列与「更多」菜单</figcaption></figure>
+
+  <h2 id="s3-6"><span class="n">3.6</span>检索测试</h2>
+  <p>选中所属的库，点「检索测试」，输入一个问题后点「测试」，可以看到找回了哪些段落、各属于哪份文件的第几段。没有找到相关内容时，请确认这份内容没有停用，或换个说法再试。分得太碎就回到上一节「重新解析」。</p>
+  <figure class="fig s40"><img src="../img/b_kb_test.webp" alt="检索测试"><figcaption><b>图 3-7</b>「检索测试」抽屉</figcaption></figure>
+
+  <h2 id="s3-7"><span class="n">3.7</span>共享给好友</h2>
+  <ol class="steps">
+    <li>在自己的库卡片上点「共享」。</li>
+    <li>在「选择好友」下拉里选一位好友，点「共享给对方」。共享即时生效，对方可以查阅，不能修改。</li>
+    <li>已经共享的列表里可以点「撤销」。</li>
+  </ol>
+  <figure class="fig s60"><img src="../img/b_kb_share.webp" alt="共享"><figcaption><b>图 3-8</b>「共享」对话框</figcaption></figure>
+  <div class="note"><span class="lbl">说明</span>共享只针对好友，是点对点的即时只读授权，不走审批。要让整个组织或全员都能用，请使用「发布」。</div>
+
+  <h2 id="s3-8"><span class="n">3.8</span>发布与撤回</h2>
+  <ol class="steps">
+    <li>在自己的库卡片上点「发布」。</li>
+    <li>选择「发布到组织」（需经组长和安全保密管理员审批）或「全局公开」（只需安全保密管理员审批）；发布到组织时选择所在的团队。</li>
+    <li>点「提交审批」。审批通过后，库卡片上出现「公开」标记；要撤回，点「撤回发布」。</li>
+  </ol>
+  <figure class="fig s60"><img src="../img/b_kb_publish.webp" alt="发布"><figcaption><b>图 3-9</b>「发布」对话框</figcaption></figure>
+
+  <h2 id="s3-9"><span class="n">3.9</span>导出与导出记录</h2>
+  <p>勾选条目前面的复选框，点「导出所选」，平台把所选内容打包成一个压缩文件下载。批量导出不需要审批，但每一次导出都全量留痕；点「导出记录」可以查看历次导出。</p>
+  <figure class="fig s40"><img src="../img/b_kb_exports.webp" alt="导出记录"><figcaption><b>图 3-10</b>「导出记录」抽屉</figcaption></figure>
+
+  <h2 id="s3-10"><span class="n">3.10</span>重建切片索引</h2>
+  <p>选中所属的库，点「重建切片索引」，在确认框里点「开始重建」。平台在后台逐篇重建这个库全部文档的切片与向量，完成后站内通知；期间会占用向量化引擎，建议避开使用高峰。原文档内容不变。</p>
+  <figure class="fig s60"><img src="../img/b_kb_reindex_confirm.webp" alt="重建切片索引"><figcaption><b>图 3-11</b>「重建切片索引」确认框</figcaption></figure>
+  <figure class="fig"><img src="../img/b_kb_reindex.webp" alt="重建进行中"><figcaption><b>图 3-12</b>重建进行中：工具栏下方显示进度；重建期间可以正常检索和提问</figcaption></figure>
+  <figure class="fig"><img src="../img/b_kb_reindex_done.webp" alt="重建进度"><figcaption><b>图 3-13</b>工具栏下方显示重建的进度或上次重建的结果</figcaption></figure>
+
+  <h2 id="s3-11"><span class="n">3.11</span>在此库提问与总结本库</h2>
+  <p>每个库卡片上都有「在此库提问」和「总结本库」。点「在此库提问」直接进入对话，并把「知识范围」设为这个库；点「总结本库」进入对话并自动发送一条总结请求。</p>
+</section>
+<section class="ch" id="c4">
+  <header class="ch-open"><div class="no">04</div><div class="kicker">CHAPTER&nbsp;04</div><h1>助手与技能</h1>
+    <p class="lead">专家替您定好角色和工作方法，技能替您定好做某件事的固定方式。用它们可以把「每次都要交代一遍」的要求省掉。</p></header>
+
+  <h2 id="s4-1"><span class="n">4.1</span>使用内置专家与技能</h2>
+  <p>从左侧导航点「专家」或「技能」。页面上方是「内置 · 全员可用」，下方是「我的 · 共享给我 · 已发布」。</p>
+  <table class="compact">
+    <thead><tr><th style="width:14%">类别</th><th>内置内容</th></tr></thead>
+    <tbody>
+      <tr><td class="k">专家（10 个）</td><td>制度问答、公文写作与校核、故障诊断、会议纪要、汇报演示、数据分析、合同与制度审查、标书与申报、新闻宣传稿、总结与讲话稿</td></tr>
+      <tr><td class="k">技能（11 个）</td><td>公文起草、制度问答、会议纪要、标书检查、数据解读、PPT 制作、PDF 成稿、三格式对照、工作总结、工作方案、信息稿</td></tr>
+    </tbody>
+  </table>
+  <figure class="fig"><img src="../img/c_assist_experts.webp" alt="内置专家"><figcaption><b>图 4-1</b>「专家」页：内置专家对全员可用</figcaption></figure>
+  <figure class="fig"><img src="../img/c_assist_skills.webp" alt="内置技能"><figcaption><b>图 4-2</b>「技能」页</figcaption></figure>
+  <ol class="steps">
+    <li>在卡片上点「用这个专家」或「用这个技能」，进入对话并带入示例问题；首页那一排入口（公文起草、制度问答、PPT 制作等）也是同样的作用。</li>
+    <li>把示例问题改成您自己的内容，按 <kbd>Enter</kbd> 发送。对话输入框上方会显示当前使用的专家。</li>
+    <li>对话中随时在输入框里打 <kbd>/</kbd> 调用技能。</li>
+  </ol>
+  <figure class="fig s70"><img src="../img/a_chat_expert_entry.webp" alt="使用专家"><figcaption><b>图 4-3</b>点首页入口后，示例问题已填好，输入框上方显示所用专家与自动绑定的知识库</figcaption></figure>
+  <figure class="fig"><img src="../img/a_chat_expert.webp" alt="专家回答"><figcaption><b>图 4-4</b>使用「制度问答专家」得到的带出处回答</figcaption></figure>
+  <div class="note"><span class="lbl">说明</span>「制度问答」类的专家需要知识库才能给出有依据的回答。自己新建的专家可以在表单里绑定知识库。</div>
+
+  <h2 id="s4-2"><span class="n">4.2</span>新建专家</h2>
+  <ol class="steps">
+    <li>点右上角「＋ 新建专家」（在「技能」页则是「＋ 新建技能」）。</li>
+    <li>不会写提示词时，在「一句话描述」里说说想要什么，点「帮我填写」；也可以在提示词框下点「按模板填写」，或点「导入技能包」。</li>
+    <li>填写「名称」「说明」；「提示词」在 10 到 4000 字之间。专家的提示词可以按【角色】【适用】【工作方法】【输出】【知识、依据与边界】【自检】六段来写。</li>
+    <li>（仅专家）「建议问题」每行一条，最多 5 条，回答后会作为可点的追问。</li>
+    <li>（仅专家）「绑定模型」：绑定后用这个专家时固定使用该模型；留空则跟随对话里的选择。</li>
+    <li>（仅专家）「绑定知识库」：最多绑定 10 个您自己看得见的库，并选用途是「参考」还是「依据」。分享给别人时，对方看不到的库不生效。</li>
+    <li>点「创建」。</li>
+  </ol>
+  <figure class="fig s70"><img src="../img/c_assist_new.webp" alt="新建专家"><figcaption><b>图 4-5</b>「新建专家」对话框：提示词已按模板填写，正在展开「绑定知识库」</figcaption></figure>
+
+  <h2 id="s4-3"><span class="n">4.3</span>管理自建专家与技能</h2>
+  <p>自建内容出现在「我的 · 共享给我 · 已发布」区域，卡片上列出它绑定的知识库，并提供以下操作：</p>
+  <table class="compact">
+    <thead><tr><th style="width:20%">按钮</th><th>作用</th></tr></thead>
+    <tbody>
+      <tr><td class="k">用这个专家 / 技能</td><td>带入对话使用。</td></tr>
+      <tr><td class="k">共享</td><td>共享给好友，对方直接可用。</td></tr>
+      <tr><td class="k">发布</td><td>申请发布到组织（需组长与安全保密管理员两票审批）或全员公开（只需安全保密管理员审批）。</td></tr>
+      <tr><td class="k">编辑</td><td>修改名称、说明、提示词、绑定关系。</td></tr>
+      <tr><td class="k">导出</td><td>导出为专家包（压缩文件），可以拷到别的环境导入。</td></tr>
+      <tr><td class="k">删除</td><td>删除这个专家或技能。</td></tr>
+    </tbody>
+  </table>
+  <figure class="fig"><img src="../img/c_assist_custom.webp" alt="我的技能"><figcaption><b>图 4-6</b>「我的」区域里的自建技能，卡片上带操作按钮</figcaption></figure>
+
+  <h2 id="s4-4"><span class="n">4.4</span>导入与导出</h2>
+  <p><b>导出</b>：在自建内容的卡片上点「导出」，得到一个专家包文件。<b>导入</b>：在别的环境打开「＋ 新建专家 / 技能」对话框，点「导入技能包」，选择这个文件。来自好友共享或已发布的内容，只能使用，不能编辑。</p>
+</section>
+
+<section class="ch" id="c5">
+  <header class="ch-open"><div class="no">05</div><div class="kicker">CHAPTER&nbsp;05</div><h1>智能任务与定时任务</h1>
+    <p class="lead">需要多步才能完成的事交给「智能任务」在后台跑；需要周期性做的事交给「自动化」里的定时任务。</p></header>
+
+  <h2 id="s5-1"><span class="n">5.1</span>发起智能任务</h2>
+  <p>从侧栏「更多 → 智能任务」进入。</p>
+  <ol class="steps">
+    <li>在「发起任务」卡片里描述目标，例如 <span class="mono">根据制度库整理一份差旅报销要点通报文档</span>。</li>
+    <li>「知识库」可以选择一个或多个库，把检索范围限定在里面；不选则在全部可见库内检索。</li>
+    <li>「模型」默认是账号默认模型；需要让智能体调用检索、出文档等工具时，选择能力档位为强档或旗舰档的模型。</li>
+    <li>点「发起任务」。任务在后台执行（最长 15 分钟、10 轮工具），可以离开本页，完成后侧栏通知提醒。</li>
+  </ol>
+  <figure class="fig s70"><img src="../img/c_agent_form.webp" alt="发起任务"><figcaption><b>图 5-1</b>「发起任务」表单</figcaption></figure>
+
+  <h2 id="s5-2"><span class="n">5.2</span>查看执行过程与产出物</h2>
+  <p>「我的任务」列出最近的任务，显示状态、目标、所用知识库与模型、步数和时间。点一行展开详情：</p>
+  <ul class="tight">
+    <li><b>产出物</b>：任务生成的文件，可以「下载」或「预览」。</li>
+    <li><b>执行时间线</b>：按轮次列出每一步调用的工具与简要结果，例如检索、出稿、产物。</li>
+    <li><b>最终交付</b>：智能体给出的一段总结。</li>
+  </ul>
+  <figure class="fig"><img src="../img/c_agent_list.webp" alt="任务列表"><figcaption><b>图 5-2</b>「我的任务」列表与展开的详情</figcaption></figure>
+  <figure class="fig"><img src="../img/c_agent_detail.webp" alt="任务详情"><figcaption><b>图 5-3</b>任务详情：产出物、执行时间线与最终交付</figcaption></figure>
+  <div class="note"><span class="lbl">提示</span>任务展开着的时候，完成后把这一行收起再展开，可以看到最终结果。</div>
+
+  <h2 id="s5-3"><span class="n">5.3</span>新建定时任务</h2>
+  <p>从左侧导航点「自动化」，再点「新建定时任务」。到点后平台以您的身份在所选知识库中检索并回答。</p>
+  <ol class="steps">
+    <li>「任务名称」：例如 <span class="mono">每日制度晨报</span>；「提问内容」：到点要回答的问题。</li>
+    <li>「知识库」选择一个或多个库（至少选一个）。</li>
+    <li>「回答模型」默认是账号默认，可以指定。</li>
+    <li>「重复规则」选「每天」「每周」或「间隔」：每天选运行时间；每周再选星期；间隔填小时数。</li>
+    <li>「建后启用」保持开启，任务创建后即按规则运行。对话框底部的规则预览用一句话复述您刚才的设置，核对无误后点「创建」。</li>
+  </ol>
+  <figure class="fig s60"><img src="../img/c_sched_dialog.webp" alt="新建定时任务"><figcaption><b>图 5-4</b>「新建定时任务」对话框</figcaption></figure>
+
+  <h2 id="s5-4"><span class="n">5.4</span>管理定时任务</h2>
+  <table class="compact">
+    <thead><tr><th style="width:22%">操作</th><th>说明</th></tr></thead>
+    <tbody>
+      <tr><td class="k">启用开关</td><td>列表最后一列的开关控制任务是否按规则运行；停用后不再定时运行。</td></tr>
+      <tr><td class="k">立即运行</td><td>不等下一个时间点，马上跑一次。任务停用时该按钮不可用。</td></tr>
+      <tr><td class="k">记录</td><td>打开运行记录抽屉，按时间列出每次运行的结果。</td></tr>
+      <tr><td class="k">删除</td><td>删除这个任务。</td></tr>
+      <tr><td class="k">搜索与筛选</td><td>列表上方可以按任务名或提问内容搜索，并按「全部 / 运行中 / 已停用 / 最近失败」筛选。页顶的统计卡显示任务数、运行中数量、累计运行与失败次数。</td></tr>
+    </tbody>
+  </table>
+  <figure class="fig"><img src="../img/c_sched_list.webp" alt="自动化"><figcaption><b>图 5-5</b>「自动化」页：统计卡与任务列表</figcaption></figure>
+  <figure class="fig s40"><img src="../img/c_sched_runs.webp" alt="运行记录"><figcaption><b>图 5-6</b>「运行记录」抽屉</figcaption></figure>
+</section>
+
+<section class="ch" id="c6">
+  <header class="ch-open"><div class="no">06</div><div class="kicker">CHAPTER&nbsp;06</div><h1>专业工作台</h1>
+    <p class="lead">标书、科研项目、代码、图像与视频，各有专门的工作台。这些属于受控功能：能否看到入口，取决于保密管理员为您的角色勾选了哪些菜单。</p></header>
+
+  <h2 id="s6-1"><span class="n">6.1</span>标书工作台</h2>
+  <p>从侧栏「更多 → 标书工作台」进入。页面上方的「模型」留空即可，系统自动选择；指定后本次任务全程使用所选模型。</p>
+  <h3>标书审查</h3>
+  <ol class="steps tight">
+    <li>在「上传招标文件」「上传投标文件」两个区域放入文件（每份不超过 10 MB）。</li>
+    <li>点「开始审查」。审查把招标要求与投标响应逐条比对。</li>
+    <li>结果表格可以按「全部 / 偏离 / 未响应 / 部分响应 / 响应」筛选，点「导出偏离表 Word」保存。</li>
+  </ol>
+  <h3>标书制作</h3>
+  <p>切换到「标书制作」页签，上传招标文件，平台按招标要求的大纲分章成稿并带目录，可以下载投标文件。</p>
+  <figure class="fig"><img src="../img/c_bid.webp" alt="标书工作台"><figcaption><b>图 6-1</b>标书工作台：已放入招标文件与投标文件</figcaption></figure>
+  <div class="note"><span class="lbl">说明</span>文件合计过长时，超出上限的部分不纳入审查，页面会提示拆分后分批审查；读不出文字的文件也会单独提示。</div>
+
+  <h2 id="s6-2"><span class="n">6.2</span>科研工作台</h2>
+  <p>从侧栏「更多 → 科研工作台」进入，有「立项审查」「结题审查」「申报成册」三个页签。</p>
+  <table class="compact">
+    <thead><tr><th style="width:16%">页签</th><th>做什么</th><th style="width:22%">产出</th></tr></thead>
+    <tbody>
+      <tr><td class="k">立项审查</td><td>上传立项材料，可选「审查依据制度库」，点「开始审查」：提取要件信息卡，并按维度给出审查意见。</td><td>审查意见表 Word</td></tr>
+      <tr><td class="k">结题审查</td><td>上传结题材料，把立项承诺逐条对照。</td><td>审查意见表 Word</td></tr>
+      <tr><td class="k">申报成册</td><td>填写成册标题，上传 2 到 10 份材料，按添加顺序汇编成带目录的册子。</td><td>汇编文档（Word，带目录）</td></tr>
+    </tbody>
+  </table>
+  <figure class="fig"><img src="../img/c_research.webp" alt="科研工作台"><figcaption><b>图 6-2</b>科研工作台</figcaption></figure>
+  <div class="warn"><span class="lbl">注意</span>工作台给出的是辅助审查意见，正式的立项决策须由专家委员会复核。</div>
+
+  <h2 id="s6-3"><span class="n">6.3</span>代码工坊</h2>
+  <p>从侧栏「更多 → 代码工坊」进入。左侧是编辑器，右侧是运行结果、工作区文件和编程助手。</p>
+  <ol class="steps">
+    <li>在编辑器里编写 Python 或 JavaScript 代码；不熟悉时先点工具栏的模板（你好平台、写文件、读文件、统计计算等）。</li>
+    <li>点「运行」或按 <kbd>Ctrl</kbd>+<kbd>Enter</kbd>。运行结果显示在右侧：退出码、耗时与输出。</li>
+    <li>需要保存时点「保存为文件」，文件出现在「工作区文件」里，可以下载或删除。也可以点「导入项目」上传一个压缩包。</li>
+  </ol>
+  <figure class="fig"><img src="../img/c_codelab_empty.webp" alt="代码工坊"><figcaption><b>图 6-3</b>代码工坊：已选中「统计计算」模板</figcaption></figure>
+  <figure class="fig"><img src="../img/c_codelab_run.webp" alt="运行结果"><figcaption><b>图 6-4</b>运行后的结果面板</figcaption></figure>
+  <div class="note"><span class="lbl">说明</span>代码在受控的隔离环境中运行，有并发、内存与时长限制；当前文件的语言不是 Python 或 JavaScript 时不能直接运行。</div>
+
+  <h2 id="s6-4"><span class="n">6.4</span>文转图与视频制作</h2>
+  <ol class="steps">
+    <li>从侧栏「更多 → 文转图」或「视频制作」进入。</li>
+    <li>在「新建任务」里描述想生成的画面（视频制作再选时长），点「提交任务」。</li>
+    <li>生成在服务器端完成，耗时较长，可以离开页面，完成后有站内通知；在「我的任务」里点「下载」。失败的作业可以点「重试」。</li>
+  </ol>
+  <figure class="fig"><img src="../img/c_gent2i.webp" alt="文转图"><figcaption><b>图 6-5</b>「文转图」页</figcaption></figure>
+  <figure class="fig"><img src="../img/c_genvid.webp" alt="视频制作"><figcaption><b>图 6-6</b>「视频制作」页</figcaption></figure>
+  <div class="warn"><span class="lbl">注意</span>模型下拉显示「未注册可用端点」时，说明还没有登记图像或视频生成模型，请联系系统管理员。生成的产物自动附加操作人水印。</div>
+
+  <h2 id="s6-5"><span class="n">6.5</span>工作台</h2>
+  <p>从侧栏「更多 → 工作台」进入，可以看到当前身份、我的技能与知识库数量、常用页面入口和最近对话。点「最近对话」里的一条直接打开。</p>
+  <figure class="fig"><img src="../img/a_dash.webp" alt="工作台"><figcaption><b>图 6-7</b>工作台</figcaption></figure>
+</section>
+
+<section class="ch" id="c7">
+  <header class="ch-open"><div class="no">07</div><div class="kicker">CHAPTER&nbsp;07</div><h1>协作</h1>
+    <p class="lead">协作只做一件事：让该看到某个知识库的人看得到。好友、团队与审批都围绕它设计。</p></header>
+
+  <h2 id="s7-1"><span class="n">7.1</span>好友</h2>
+  <ol class="steps">
+    <li>从侧栏「更多 → 好友」进入。在「添加好友」里按用户名或姓名搜索，点「加好友」发送申请。</li>
+    <li>对方在「收到的请求」里点「接受」后成为好友。您收到的请求也在这里处理，可以「接受」或「拒绝」。</li>
+    <li>在「我的好友」里点「共享库给对方」跳到知识库页面进行共享。</li>
+  </ol>
+  <figure class="fig"><img src="../img/d_friends_search.webp" alt="好友"><figcaption><b>图 7-1</b>「好友」页：搜索用户、我的好友、收到的请求</figcaption></figure>
+  <figure class="fig"><img src="../img/d_friends.webp" alt="好友列表"><figcaption><b>图 7-2</b>接受请求后，对方出现在「我的好友」里</figcaption></figure>
+  <div class="note"><span class="lbl">说明</span>好友需要双方确认，只用于知识库的共享授权。解除好友即撤销双向共享。</div>
+
+  <h2 id="s7-2"><span class="n">7.2</span>组织与团队</h2>
+  <p>从侧栏「更多 → 组织与团队」进入。页面列出各个团队：每个团队卡片上有组长、成员和已授权的知识库（标明「仅使用」还是「可维护」）。团队由保密管理员组建，换组长和知识库授权也由保密管理员维护；<b>组长可以自己增减本组成员</b>——在「好友」页的「我带领的团队」卡片里，搜索到人选中即入组，点成员标签上的叉即移出，即时生效、无需审批，操作自动留痕。业务用户需要建组时，按下面的步骤提交申请。</p>
+  <ol class="steps">
+    <li>点右上角「申请建组」。</li>
+    <li>填写「团队名称」（2–36 字）、「拟任组长」（组长用户名，须为在职账号）和「事由」。</li>
+    <li>点「提交申请」，由保密管理员审批。</li>
+  </ol>
+  <figure class="fig"><img src="../img/d_org.webp" alt="组织与团队"><figcaption><b>图 7-3</b>「组织与团队」页（业务用户视角）</figcaption></figure>
+  <figure class="fig s60"><img src="../img/d_org_apply.webp" alt="申请建组"><figcaption><b>图 7-4</b>「申请建组」对话框</figcaption></figure>
+
+  <h2 id="s7-3"><span class="n">7.3</span>审批中心（组长）</h2>
+  <p>从侧栏「更多 → 审批中心」进入。团队成员申请把个人知识库、技能或专家发布到本团队时，审批单出现在这里，由您做内容审。</p>
+  <ol class="steps">
+    <li>在列表里找到待审的申请，核对「对象」与「说明」。</li>
+    <li>点「同意」提交内容审；之后由安全保密管理员做保密审，两票都通过后才可见。</li>
+    <li>不同意时点「驳回」，填写驳回原因（将通知发起人，可留空）。</li>
+  </ol>
+  <figure class="fig"><img src="../img/d_approval_wang.webp" alt="审批中心"><figcaption><b>图 7-5</b>组长视角的「审批中心」：一条待内容审的库发布申请</figcaption></figure>
+
+  <h2 id="s7-4"><span class="n">7.4</span>了解审批范围</h2>
+  <p>审批中心顶部的卡片说明了哪些事走审批、哪些不走：个人知识库、技能、助手的发布走审批（两票）；登录页的开户申请由保密管理员审。好友共享是即时只读授权，批量导出是登记制，团队的知识库授权由保密管理员直接授予——这些都不需要您审批。</p>
+  <figure class="fig"><img src="../img/d_approval_zhang.webp" alt="审批范围"><figcaption><b>图 7-6</b>「审批中心」顶部的范围说明；没有待办时显示空状态</figcaption></figure>
+</section>
+
+<section class="ch" id="c8">
+  <header class="ch-open"><div class="no">08</div><div class="kicker">CHAPTER&nbsp;08</div><h1>保密管理员</h1>
+    <p class="lead">安全保密管理员（下文简称保密管理员）负责账号、权限、团队与保密审批。按三员分立的要求，这个角色不配置对话、知识库等业务功能菜单，登录后直达自己的职能页。</p></header>
+
+  <h2 id="s8-1"><span class="n">8.1</span>职责与入口</h2>
+  <p>保密管理员登录后，左侧导航里只有与本职相关的页面：</p>
+  <table class="compact">
+    <thead><tr><th style="width:24%">菜单</th><th>负责什么</th></tr></thead>
+    <tbody>
+      <tr><td class="k">用户管理</td><td>新建、启用、停用、删除业务账号，重置口令，审批开户申请，配置会话策略。</td></tr>
+      <tr><td class="k">角色与权限</td><td>决定各业务角色能看到哪些功能菜单，新建自定义角色。</td></tr>
+      <tr><td class="k">组织与团队</td><td>新建、编辑、解散团队，添加成员，给团队授权知识库。</td></tr>
+      <tr><td class="k">审批中心</td><td>处理保密审：知识库、技能、专家的发布申请，以及建组申请。</td></tr>
+      <tr><td class="k">数据大屏</td><td>查看全站运行情况的汇总图表。</td></tr>
+    </tbody>
+  </table>
+  <div class="note"><span class="lbl">约定</span>这几页里的新建、启停、重置、删除都是立即生效并写入审计日志的。您不能在界面上操作自己的账号；三员账号（安全保密管理员、系统管理员、审计员）由部署初始化时设定，不经界面创建和变更。</div>
+  <figure class="fig"><img src="../img/e_users.webp" alt="用户管理"><figcaption><b>图 8-1</b>「用户管理」页签：账号、姓名、部门、角色、状态与操作。三员账号的开关与操作按钮不可用</figcaption></figure>
+
+  <h2 id="s8-2"><span class="n">8.2</span>新建用户</h2>
+  <ol class="steps">
+    <li>打开「用户管理」，点右上角「＋ 新建用户」。</li>
+    <li>填写「账号」（3 到 32 位字母、数字或下划线）、「姓名」「部门」。</li>
+    <li>在「角色」里选择业务角色；如果已经建了自定义角色，也在同一个下拉框里。</li>
+    <li>设置「初始密码」（至少 8 位且含数字），点「创建」。</li>
+    <li>把账号和初始密码通过单位规定的安全方式告知本人。对方首次登录后，须先设置自己的新口令才能使用业务功能。</li>
+  </ol>
+  <figure class="fig s60"><img src="../img/e_user_create.webp" alt="新建用户"><figcaption><b>图 8-2</b>「新建用户」对话框</figcaption></figure>
+
+  <h2 id="s8-3"><span class="n">8.3</span>重置口令</h2>
+  <p>用户忘记口令，或者口令可能已经泄露时，由保密管理员重置。</p>
+  <ol class="steps">
+    <li>在「用户管理」里找到这个账号，点操作列的「重置口令」。</li>
+    <li>在「重置口令」对话框里输入「临时口令」（至少 8 位且含数字），点「确认重置」。</li>
+    <li>重置生效后，该用户已有的登录会话全部立即失效；列表的状态列会显示「待改密」标记，直到对方设置了新口令。</li>
+  </ol>
+  <figure class="fig s60"><img src="../img/e_reset_dialog.webp" alt="重置口令"><figcaption><b>图 8-3</b>「重置口令」对话框：临时口令只用于下一次登录</figcaption></figure>
+  <figure class="fig"><img src="../img/e_users_mustchange.webp" alt="待改密"><figcaption><b>图 8-4</b>重置后，列表里该账号带「待改密」标记</figcaption></figure>
+  <h3>用户这边会看到什么</h3>
+  <p>对方用临时口令登录后，会看到一个不能直接关掉的「请设置新口令」对话框，必须填写「当前口令」（即临时口令）、「新口令」和「确认新口令」，点「设置并继续」后才能进入系统。新口令至少 8 位且含数字，不能与当前口令相同。设置成功后会自动重新进入，其它设备上的登录会一并失效。此时也可以点「退出登录」稍后再处理，但在设置新口令之前无法使用任何功能。</p>
+  <figure class="fig s60"><img src="../img/e_must_change.webp" alt="请设置新口令"><figcaption><b>图 8-5</b>被重置口令的用户登录后看到的「请设置新口令」对话框</figcaption></figure>
+  <div class="warn"><span class="lbl">注意</span>临时口令只应通过单位规定的安全方式告知本人。重置口令、设置新口令都会写入审计日志。</div>
+
+  <h2 id="s8-4"><span class="n">8.4</span>停用、启用与删除</h2>
+  <table class="compact">
+    <thead><tr><th style="width:20%">操作</th><th>说明</th></tr></thead>
+    <tbody>
+      <tr><td class="k">停用 / 启用</td><td>用「状态」列的开关。停用后该账号无法登录，数据保留；重新打开即恢复。因长期不活跃被自动停用的账号，也在这里恢复。</td></tr>
+      <tr><td class="k">重置口令</td><td>见 8.3。</td></tr>
+      <tr><td class="k">删除</td><td>人员离岗时使用。删除会同时回收该用户名下的知识库、对话、记忆、任务、产物与共享授权，审计日志保留。</td></tr>
+    </tbody>
+  </table>
+  <div class="warn"><span class="lbl">注意</span>如果该用户是某个团队的归属人（组长），需要先在「组织与团队」页把归属人换成别人，才能删除。</div>
+
+  <h2 id="s8-5"><span class="n">8.5</span>审批开户申请</h2>
+  <ol class="steps">
+    <li>没有账号的人可以在登录页提交开户申请（见 1.2）。待处理的数量显示在「开户申请」页签的角标上。</li>
+    <li>打开「开户申请」页签，核对申请账号、姓名、部门与申请说明。</li>
+    <li>同意时点「通过」，在对话框里选定「角色」、设置「初始密码」，点「通过并开通」，账号随即创建。</li>
+    <li>不同意时点「驳回」。</li>
+  </ol>
+  <figure class="fig"><img src="../img/e_account_apply.webp" alt="开户申请"><figcaption><b>图 8-6</b>「开户申请」页签：一条待审批的申请</figcaption></figure>
+  <figure class="fig s60"><img src="../img/e_approve_dialog.webp" alt="通过申请"><figcaption><b>图 8-7</b>「通过申请」对话框：指定角色与初始密码</figcaption></figure>
+  <div class="note"><span class="lbl">说明</span>通过即创建账号并写入审计。请通过线下渠道把初始密码告知申请人；对方首次登录后须先设置自己的新口令。</div>
+
+  <h2 id="s8-6"><span class="n">8.6</span>会话策略</h2>
+  <p>打开「会话策略」页签，这里有两项全站设置，点「保存策略」后立即生效。</p>
+  <table class="compact">
+    <thead><tr><th style="width:30%">设置项</th><th>说明</th></tr></thead>
+    <tbody>
+      <tr><td class="k">并发登录会话上限</td><td>同一账号同时在线的会话数，可设 1 到 10。超出时，新登录会挤掉最旧的那个会话。</td></tr>
+      <tr><td class="k">不活跃自动停用</td><td>可以关闭，或设为连续 30、60、90、180 天。按「最近使用」计算，登录或任意操作都算使用。账号被停用后，在「用户管理」页签打开开关即可恢复。</td></tr>
+    </tbody>
+  </table>
+  <figure class="fig"><img src="../img/e_session_policy.webp" alt="会话策略"><figcaption><b>图 8-8</b>「会话策略」页签：页面底部显示当前全站的活跃会话数</figcaption></figure>
+
+  <h2 id="s8-7"><span class="n">8.7</span>角色与权限</h2>
+  <p>「角色与权限」页是一张矩阵：每一行是一个功能菜单，每一列是一个业务角色。勾选表示该角色在导航里能看到这个菜单。</p>
+  <ol class="steps">
+    <li>按岗位勾选或取消勾选，点页面上方的「保存修改」。</li>
+    <li>需要预设角色之外的组合时，点「＋ 新建自定义角色」，填写「角色标识」（小写字母、数字或下划线，16 位以内）和「角色名称」（24 字以内），点「创建」。</li>
+    <li>回到矩阵，为新角色勾选菜单并保存。之后在「新建用户」和开户审批里就能把账号设为这个角色。</li>
+  </ol>
+  <figure class="fig"><img src="../img/e_roleperm.webp" alt="角色与权限"><figcaption><b>图 8-9</b>「角色与权限」矩阵</figcaption></figure>
+  <figure class="fig"><img src="../img/e_roleperm_admin.webp" alt="三员固定菜单"><figcaption><b>图 8-10</b>矩阵下方列出三员各自固定的菜单，不可调整</figcaption></figure>
+  <figure class="fig s60"><img src="../img/e_role_new.webp" alt="新建自定义角色"><figcaption><b>图 8-11</b>「新建自定义角色」对话框</figcaption></figure>
+  <div class="note"><span class="lbl">说明</span>有三类菜单不在这张矩阵里：业务预设角色始终具备的「组织与团队」「皮肤与外观」「自动化」；三员各自的职能页，由制度固定；治理与系统页面（用户管理、角色与权限、审计中心、系统设置等）只属于对应的管理角色。标书工作台、代码工坊、科研工作台、文转图、视频制作属于受控功能，默认不向任何角色开放，需要在这里按角色勾选。</div>
+
+  <h2 id="s8-8"><span class="n">8.8</span>组织与团队</h2>
+  <p>保密管理员打开「组织与团队」后，可以直接维护团队。</p>
+  <ol class="steps">
+    <li>点右上角「＋ 新建团队」，填写「团队名称」（2 到 36 字）、「归属人」（即组长，只能选在职账号）和「描述」（选填），点「保存」。</li>
+    <li>在每个团队的卡片上，可以点「编辑」修改名称、归属人和描述，或点「解散」。</li>
+    <li>在成员区域点「＋ 添加」，选择要加入的账号（可多选），点「加入」。</li>
+  </ol>
+  <figure class="fig"><img src="../img/e_org.webp" alt="组织与团队"><figcaption><b>图 8-12</b>保密管理员视角的「组织与团队」页：团队卡片上有成员与已授权的知识库</figcaption></figure>
+  <div class="grid2">
+    <figure class="fig"><img src="../img/e_org_create.webp" alt="新建团队"><figcaption><b>图 8-13</b>「新建团队」对话框</figcaption></figure>
+    <figure class="fig"><img src="../img/e_org_members.webp" alt="添加成员"><figcaption><b>图 8-14</b>「添加成员」对话框</figcaption></figure>
+  </div>
+  <p>业务用户也可以在「组织与团队」页提交建组申请（见 7.2），申请在「审批中心」由保密管理员审批。</p>
+
+  <h2 id="s8-9"><span class="n">8.9</span>给团队授权知识库</h2>
+  <p>团队授权让一个团队的全体成员按统一口径使用某个知识库，由保密管理员直接授予，不走审批。</p>
+  <ol class="steps">
+    <li>在团队卡片的知识库区域点「＋ 授权知识库」。</li>
+    <li>选择「知识库」，再选「授权维度」：「使用（检索/引用）」让成员能在对话中检索和引用这个库；「编辑（可维护内容）」还允许成员维护库里的内容。</li>
+    <li>点「授权」。已经授权过的库，再次打开这个对话框可以调整授权范围。</li>
+  </ol>
+  <figure class="fig s60"><img src="../img/e_org_grant.webp" alt="授权知识库"><figcaption><b>图 8-15</b>「授权知识库」对话框</figcaption></figure>
+
+  <h2 id="s8-10"><span class="n">8.10</span>处理保密审</h2>
+  <p>打开「审批中心」。需要保密管理员处理的有两类：</p>
+  <ul class="tight">
+    <li><b>发布申请的保密审</b>：业务用户把知识库、技能或专家发布到团队（组长已做内容审），或申请全员公开（只需保密审）。</li>
+    <li><b>建组申请</b>：业务用户在「组织与团队」页提交的申请。</li>
+  </ul>
+  <ol class="steps">
+    <li>在待办列表里核对申请类型、对象与说明。</li>
+    <li>同意时点「同意」；不同意时点「驳回」，可以填写原因。</li>
+  </ol>
+  <figure class="fig"><img src="../img/e_approval_sec.webp" alt="审批中心"><figcaption><b>图 8-16</b>保密管理员视角的「审批中心」：一条待保密审的发布申请</figcaption></figure>
+  <div class="note"><span class="lbl">说明</span>页面标明保密管理员不得自审自批，全部操作写入审计日志。</div>
+
+  <h2 id="s8-11"><span class="n">8.11</span>数据大屏</h2>
+  <p>从左侧导航点「数据大屏」，以图表查看全站情况：在册账号、在库文档等总量指标，近 7 日对话趋势，治理动作排行，模型服务与模型用量，沙箱与审批，账号构成，审计事件流。点击图表标题可以放大，再次点击缩回。</p>
+  <figure class="fig"><img src="../img/e_screen.webp" alt="数据大屏"><figcaption><b>图 8-17</b>数据大屏</figcaption></figure>
+</section>
+
+<section class="ch" id="c9">
+  <header class="ch-open"><div class="no">09</div><div class="kicker">CHAPTER&nbsp;09</div><h1>系统管理员</h1>
+    <p class="lead">系统管理员负责平台的运行配置：接入模型服务、维护模型列表、调整运行限额、备份与恢复。登录后进入「系统设置」，所有变更写入审计日志。</p></header>
+
+  <h2 id="s9-1"><span class="n">9.1</span>入口与初始化引导</h2>
+  <p>系统管理员登录后直达「系统设置」。页面顶部有三个页签：「模型配置」「服务运维」「技能上架」。</p>
+  <p>平台刚部署好时，「模型配置」页签上方有一张「部署检查」卡片，列出两步：</p>
+  <table class="compact">
+    <thead><tr><th style="width:28%">步骤</th><th>做法</th></tr></thead>
+    <tbody>
+      <tr><td class="k">接入推理服务</td><td>配置 OpenAI 兼容端点，或注册本地模型，见 9.2、9.3。</td></tr>
+      <tr><td class="k">建立知识库</td><td>由业务用户新建知识库并导入制度文档，之后对话即可附出处引用，见第 3 章。</td></tr>
+    </tbody>
+  </table>
+  <p>两步都完成后，这张卡片自动收起。</p>
+
+  <h2 id="s9-2"><span class="n">9.2</span>模型服务</h2>
+  <p>在「模型配置」页签的「推理端点」区域，填写平台默认使用的模型服务。</p>
+  <ol class="steps">
+    <li>「端点地址」：推理服务提供的 OpenAI 兼容接口地址。</li>
+    <li>「API 密钥」：推理服务分配给平台的密钥。</li>
+    <li>点「测试连通」，确认平台能连上推理服务。</li>
+    <li>点「保存端点」。</li>
+  </ol>
+  <figure class="fig"><img src="../img/f_sys_llm_top.webp" alt="模型配置"><figcaption><b>图 9-1</b>「模型配置」页签：推理端点与模型列表（图中地址为示例）</figcaption></figure>
+  <div class="note"><span class="lbl">说明</span>没有配置推理端点时，平台没有真实的推理能力，对话只能得到内置的占位回答。</div>
+
+  <h2 id="s9-3"><span class="n">9.3</span>模型列表</h2>
+  <p>「模型列表」里登记平台可以调用的各个模型。点「＋ 添加模型」，或在已有模型上点「编辑」。</p>
+  <table class="compact">
+    <thead><tr><th style="width:32%">字段</th><th>说明</th></tr></thead>
+    <tbody>
+      <tr><td class="k">模型名称</td><td>调用时使用的模型标识，须与推理服务上的名称一致。</td></tr>
+      <tr><td class="k">类型</td><td>分两组：「生成能力」（用户可选用）和「知识检索流水线」（系统调用，用户无需选择）。</td></tr>
+      <tr><td class="k">备注</td><td>选填，便于识别，例如「日常问答」。</td></tr>
+      <tr><td class="k">专属端点地址、密钥环境变量名</td><td>这个模型不在默认端点上时单独指定。</td></tr>
+      <tr><td class="k">能力档</td><td>自动、标准档、强档、旗舰档。智能任务的工具编排等能力按档位放行，见 5.1。</td></tr>
+      <tr><td class="k">备用模型</td><td>主模型连接失败时自动切换到它；留空则直接报错。</td></tr>
+      <tr><td class="k">上下文窗口、最大输出</td><td>按模型实际情况填写；0 表示未知或不限制。</td></tr>
+      <tr><td class="k">使用名单</td><td>留空表示全员可用；指定后只有名单里的账号能选用。</td></tr>
+      <tr><td class="k">开放使用、设为默认</td><td>「开放使用」控制这个模型能否被选用；对话类模型可以「设为默认」。</td></tr>
+    </tbody>
+  </table>
+  <p>填写后可以点「测试连接」验证，再点「添加」或「保存」。列表里每个模型一行，可以用开关直接启停，或点「编辑」「删除」。</p>
+  <figure class="fig"><img src="../img/f_sys_models.webp" alt="模型列表"><figcaption><b>图 9-2</b>「模型列表」</figcaption></figure>
+
+  <h2 id="s9-4"><span class="n">9.4</span>内置提示词与选库口径</h2>
+  <h3>内置提示词</h3>
+  <p>拼在每次对话的系统提示词最前面，对所有用户生效。适合写明平台的身份说明、回答口径与禁忌，例如用户问「你是谁」时按它回答。点「保存」后在下一轮提问时生效；留空保存或点「恢复默认」即回到出厂内容。内容过长会占用模型的上下文。</p>
+  <h3>选库口径</h3>
+  <p>用户选定了知识库，但其中没有检索到相关内容时，强档模型怎么回答，有两种口径：「说明库内无依据后可简答」和「只说明库内没有」。选其中一项作为默认。</p>
+  <figure class="fig"><img src="../img/f_sys_prompt_scope.webp" alt="内置提示词与选库口径"><figcaption><b>图 9-3</b>「内置提示词」与「选库口径」</figcaption></figure>
+
+  <h2 id="s9-5"><span class="n">9.5</span>出稿分工</h2>
+  <p>演示文稿、Word 文档、PDF 文档和 Excel 表格采用流水线制作：复杂模型负责规划与审校，快速模型负责分章、分表撰写，平台负责排版与校对。在「出稿分工」里指定这两类模型：</p>
+  <table class="compact">
+    <thead><tr><th style="width:38%">设置项</th><th>说明</th></tr></thead>
+    <tbody>
+      <tr><td class="k">复杂任务模型（规划 / 审校）</td><td>留空时用账号默认模型。</td></tr>
+      <tr><td class="k">快速任务模型（分章撰写）</td><td>留空时用模型注册表里该账号可用的第一个。</td></tr>
+      <tr><td class="k">演示流水线</td><td>关闭后退回「一次生成 Markdown 再排版」的做法。</td></tr>
+    </tbody>
+  </table>
+  <p>改动后点「保存」，下一轮提问起生效。出稿时按这里的分工选模型，对话里手选的模型只在这两项都不可用时兜底。存着的模型如果已经不在对话模型名单里（例如离线部署后外联模型不再可用），卡片上会提示它当前不生效并写明实际使用的模型，保存后该项恢复为默认。</p>
+  <figure class="fig"><img src="../img/f_sys_docgen.webp" alt="出稿分工"><figcaption><b>图 9-4</b>「出稿分工」</figcaption></figure>
+
+  <h2 id="s9-6"><span class="n">9.6</span>运行状态</h2>
+  <p>打开「服务运维」页签，顶部的卡片汇总当前状态：版本与运行时长、数据库与产物占用、用户与文档数量、任务与审计条数、对话负载（正在回答与排队的数量）。点「刷新」更新。</p>
+  <figure class="fig"><img src="../img/f_sys_ops.webp" alt="服务运维"><figcaption><b>图 9-5</b>「服务运维」页签：运行状态卡片与沙箱（数据库信息已做遮盖）</figcaption></figure>
+
+  <h2 id="s9-7"><span class="n">9.7</span>沙箱</h2>
+  <p>出文件、转换格式、运行代码共用一个受控的执行环境，页面上称为沙箱。达到上限的任务先排队，队列满了会被明确拒绝。</p>
+  <ul class="tight">
+    <li><b>正在使用</b>：多少人在用、多少个任务在跑、多少个在排队，以及队列上限和最长等待时间。</li>
+    <li><b>各类在跑 / 上限</b>：按任务类型分别统计，并显示每人同时在跑与最多排队的数量。</li>
+    <li><b>隔离等级</b>：当前运行环境的隔离方式。</li>
+  </ul>
+  <p>「限额」区域可以调整同时在跑总数、各类任务（文档渲染、格式转换、模型脚本、代码运行）的并发与内存、队列上限与最长等待、每人的在跑与排队数量，以及工作目录、临时文件、预览缓存的保留量。改后点「保存限额」，下一轮任务生效；点「恢复默认」还原。</p>
+  <figure class="fig"><img src="../img/f_sys_sandbox.webp" alt="沙箱"><figcaption><b>图 9-6</b>「沙箱」：使用情况与限额</figcaption></figure>
+  <div class="tip"><span class="lbl">提示</span>「立即清扫」用于回收过期的临时目录与预览缓存；用户生成的产物和上传的附件不参与清扫。</div>
+
+  <h2 id="s9-8"><span class="n">9.8</span>水印</h2>
+  <table class="compact">
+    <thead><tr><th style="width:24%">设置项</th><th>说明</th></tr></thead>
+    <tbody>
+      <tr><td class="k">文档水印</td><td>导出 Word、PDF、PPT、Excel 时是否附加操作人水印：「始终附加」「用户可选」（导出时对话框里出现「水印」开关）或「不附加」。</td></tr>
+      <tr><td class="k">全局水印</td><td>打开后，全站页面平铺带有账号与姓名的水印，用于截图溯源。</td></tr>
+    </tbody>
+  </table>
+  <figure class="fig"><img src="../img/f_sys_wm_backup.webp" alt="水印"><figcaption><b>图 9-7</b>文档水印、全局水印与「立即备份」</figcaption></figure>
+  <div class="note"><span class="lbl">说明</span>涉密环境建议保持「始终附加」并打开全局水印。</div>
+
+  <h2 id="s9-9"><span class="n">9.9</span>备份与恢复</h2>
+  <ol class="steps">
+    <li>在「备份与恢复」区域点「立即备份」，平台做一次在线一致性备份，完成后出现在列表里，显示文件名、大小与时间。</li>
+    <li>需要恢复时，在对应备份那一行点「恢复」。</li>
+    <li>阅读确认提示：恢复副本会先暂存，重启服务后生效，届时当前数据会被覆盖。确认后点「恢复」。</li>
+  </ol>
+  <figure class="fig"><img src="../img/f_sys_backup.webp" alt="备份与恢复"><figcaption><b>图 9-8</b>「备份与恢复」：备份列表</figcaption></figure>
+  <div class="warn"><span class="lbl">注意</span>恢复会覆盖当前数据，请在确认备份时间点无误、并已安排好服务重启之后再操作。部署层面的每日定时备份见《产品说明书》第 6 章。</div>
+
+  <h2 id="s9-10"><span class="n">9.10</span>技能上架</h2>
+  <p>全局技能由系统管理员上架，上架后全员在对话输入框的「技能」里都能看到。</p>
+  <ol class="steps">
+    <li>打开「技能上架」页签，点「＋ 上架技能」。</li>
+    <li>填写「名称」「描述」（选择器里显示的一句话说明）和「提示词」（技能指令），点「上架」。</li>
+    <li>列表里每条技能可以点「上架」或「下架」，下架后立即对用户隐藏。页面下方只读列出内置技能。</li>
+  </ol>
+  <figure class="fig"><img src="../img/f_sys_skill.webp" alt="技能上架"><figcaption><b>图 9-9</b>「技能上架」页签：上架按钮与内置技能（只读）</figcaption></figure>
+  <div class="note"><span class="lbl">说明</span>全局技能的内容就是一段提示词。个人自建的技能由本人或在专家与技能页管理，不需要在这里上架，见第 4 章。</div>
+</section>
+
+<section class="ch" id="c10">
+  <header class="ch-open"><div class="no">10</div><div class="kicker">CHAPTER&nbsp;10</div><h1>审计员</h1>
+    <p class="lead">审计员使用「审计中心」查看平台留下的操作记录，并校验这些记录没有被改动。页面只读，查询、校验、导出这三个动作本身也会写入审计记录。</p></header>
+
+  <h2 id="s10-1"><span class="n">10.1</span>审计查询</h2>
+  <ol class="steps">
+    <li>用审计员账号登录，进入「审计中心」。</li>
+    <li>在工具栏里按「账号」或「动作」输入关键字（例如账号名、export），选择时间范围（全部时间、最近 1 天、7 天或 30 天）。</li>
+    <li>点「查询」（在输入框里按回车也可以）。</li>
+  </ol>
+  <p>结果表列出每条记录的序号、时间、用户、动作、对象、详情和哈希。登录类记录的详情里显示登录来源地址与浏览器标识；发生过会话顶替时一并注明。</p>
+  <figure class="fig"><img src="../img/g_audit.webp" alt="审计中心"><figcaption><b>图 10-1</b>「审计中心」：查询条件、校验与导出按钮、记录表</figcaption></figure>
+  <figure class="fig"><img src="../img/g_audit_filter.webp" alt="按条件查询"><figcaption><b>图 10-2</b>按账号与动作过滤后的结果</figcaption></figure>
+
+  <h2 id="s10-2"><span class="n">10.2</span>校验审计链</h2>
+  <p>审计记录逐条相连成链：每条记录的哈希由上一条记录和本条内容共同算出，并从某个起点开始附带密钥签名。任何一条记录被增、删、改，后面的哈希都对不上。</p>
+  <ol class="steps">
+    <li>点工具栏的「校验审计链」。平台从头重新计算整条链并核对签名。</li>
+    <li>结果以标签显示在工具栏下方。通过时显示「校验通过 · 已校验 N 条」，并注明「签名起点 #序号」：从这条记录起按带密钥的签名校验，起点之前的记录按不依赖密钥的哈希校验。</li>
+  </ol>
+  <figure class="fig"><img src="../img/g_audit_ok.webp" alt="校验通过"><figcaption><b>图 10-3</b>校验通过：已校验条数与签名起点</figcaption></figure>
+  <div class="tip"><span class="lbl">建议</span>在例行检查、人员变动或怀疑数据被改动时各校验一次，并把结果记入检查记录。</div>
+
+  <h2 id="s10-3"><span class="n">10.3</span>查看首条坏记录</h2>
+  <p>校验不通过时，标签变为红色的「链已断裂 · 已校验 N 条 · M 条校验不过」，旁边给出「首条坏记录」的序号和原因。它的含义是：从这条记录起校验不过，它之前的记录是完好的。</p>
+  <ol class="steps">
+    <li>记下首条坏记录的序号、时间、用户与原因。</li>
+    <li>按单位的审计制度处置，并通报系统管理员排查该时间点前后发生的异常。</li>
+    <li>问题处置后重新点「校验审计链」，直到显示「校验通过」。</li>
+  </ol>
+  <figure class="fig"><img src="../img/g_audit_broken.webp" alt="链已断裂"><figcaption><b>图 10-4</b>校验不通过：标出首条坏记录与原因</figcaption></figure>
+  <figure class="fig"><img src="../img/g_audit_restored.webp" alt="重新校验通过"><figcaption><b>图 10-5</b>处置后重新校验通过</figcaption></figure>
+  <div class="note"><span class="lbl">说明</span>审计中心是只读的，审计员不能在这里修改或删除任何记录。</div>
+
+  <h2 id="s10-4"><span class="n">10.4</span>导出记录</h2>
+  <p>设置好查询条件后点「导出 CSV」，把审计记录保存为表格文件，便于归档或用其它工具分析。每次导出都会在审计链里留下一条导出记录。</p>
+</section>
+
+<section class="ch" id="c11">
+  <header class="ch-open"><div class="no">11</div><div class="kicker">CHAPTER&nbsp;11</div><h1>常见问题与排障</h1>
+    <p class="lead">按现象查找原因。涉及账号与权限的问题找保密管理员，涉及模型服务与运行状态的问题找系统管理员。</p></header>
+
+  <h2><span class="n">11.1</span>登录与账号</h2>
+  <div class="faq"><b>登录时提示「失败次数过多，锁定至 HH:MM:SS」。</b>
+    <p>同一账号从同一来源地址连续输错口令达到 5 次，会被锁定 10 分钟；提示里的时间是解除锁定的时刻，按服务器时间显示。请等到时间后再登录，并核对账号与口令。仍然登不上时，请保密管理员重置口令（见 8.3）。</p></div>
+  <figure class="fig s70"><img src="../img/e_login_locked.webp" alt="登录失败锁定"><figcaption><b>图 11-1</b>登录页上的锁定提示</figcaption></figure>
+  <div class="faq"><b>登录后弹出「请设置新口令」，关不掉。</b>
+    <p>保密管理员新建了您的账号、审批通过了您的开户申请，或者重置了您的口令。按提示填写当前口令（管理员告知的口令）和新口令，点「设置并继续」，见 1.3。</p></div>
+  <div class="faq"><b>明明登录着，突然回到了登录页。</b>
+    <p>平台限制每个账号同时在线的会话数，默认只保留最近 1 个：在另一台设备或另一个浏览器登录后，最旧的会话会被挤下线。管理员重置口令、您修改口令之后，旧会话也会全部失效。需要调整时请联系保密管理员，见 8.6。</p></div>
+  <div class="faq"><b>账号被停用了。</b>
+    <p>可能是开启了「不活跃自动停用」：连续若干天没有登录或操作，账号会被自动停用。请保密管理员在「用户管理」里恢复，见 8.4、8.6。</p></div>
+
+  <h2><span class="n">11.2</span>对话与知识库</h2>
+  <div class="faq"><b>回答内容不完整，或者提示已截断。</b>
+    <p>单次回答的长度有上限，内容太长时会被截断。点回答下方的「继续输出」让它接着写（见 2.8）；也可以把问题拆成几次问，或者先点「精简早期对话」再问（见 2.12）。</p></div>
+  <div class="faq"><b>回答中途停了，或者显示未完成。</b>
+    <p>网络波动或模型服务中断时会出现。点「重试」重新生成这一条，见 2.7。</p></div>
+  <div class="faq"><b>选了知识库，回答却说库内没有。</b>
+    <p>先确认文档已经成功入库（见 3.3、3.5），再到知识库的「检索测试」里用同一个问题试一试（见 3.6）。能检索到内容而回答仍说没有时，多半是问法与原文用词相差较大，换用文档里的原词再试。</p></div>
+  <div class="faq"><b>回答没有出处。</b>
+    <p>只有选定了知识范围时才会检索并附出处。请检查输入框下方的「知识范围」是不是「未选择」，见 2.2。</p></div>
+  <div class="faq"><b>回答只是泛泛的套话。</b>
+    <p>平台还没有配置推理端点时，对话只返回内置的占位回答。请联系系统管理员，见 9.2。</p></div>
+  <div class="faq"><b>导出的文档上有我的名字。</b>
+    <p>这是操作人水印，由系统管理员统一设置，用于溯源，属于正常现象，见 9.8。</p></div>
+  <div class="faq"><b>文件传不上去。</b>
+    <p>请对照附录 B 检查文件格式。对话附件一个任务最多 10 份，不接受压缩包；标书工作台与科研工作台的材料每份不超过 10 MB。WPS 格式请先另存为 Word、Excel、PPT 格式，OFD 请转成 PDF。</p></div>
+
+  <h2><span class="n">11.3</span>功能入口</h2>
+  <div class="faq"><b>找不到标书工作台、代码工坊、科研工作台、文转图、视频制作等入口。</b>
+    <p>这些是受控功能，默认不开放。请保密管理员在「角色与权限」里为您的角色勾选，见 8.7。</p></div>
+  <div class="faq"><b>智能任务只给了一段回答，没有检索和出文件。</b>
+    <p>智能任务的工具编排需要相应能力档位的模型。发起任务时把「模型」选为强档或旗舰档的模型，见 5.1。</p></div>
+  <div class="faq"><b>任务详情一直显示「执行中」。</b>
+    <p>展开着的详情不会自动刷新。把这一行收起再展开，就能看到最终结果，见 5.2。</p></div>
+  <div class="faq"><b>文转图、视频制作的模型下拉框显示「未注册可用端点」。</b>
+    <p>还没有登记图像或视频生成模型，请联系系统管理员，见 9.3。</p></div>
+  <div class="faq"><b>显示排队中，或者提示已达上限。</b>
+    <p>出文件、格式转换、运行代码共用沙箱，繁忙时任务先排队，请稍等。这种情况经常出现时，请系统管理员调整限额，见 9.7。</p></div>
+
+  <h2><span class="n">11.4</span>管理与运维</h2>
+  <div class="faq"><b>审计链校验不通过。</b>
+    <p>记下「首条坏记录」，按单位的审计制度处置，并通报系统管理员排查，见 10.3。</p></div>
+  <div class="faq"><b>定时任务到点没有运行。</b>
+    <p>在「自动化」页确认任务的开关处于启用状态，再点「记录」查看最近几次运行的结果，见 5.4。</p></div>
+  <div class="faq"><b>想恢复以前的数据。</b>
+    <p>备份由系统管理员在「系统设置 → 服务运维」里执行，恢复须重启服务后生效，见 9.9。</p></div>
+  <div class="faq"><b>反馈问题时需要提供什么？</b>
+    <p>请说明所在页面、操作步骤、出现的时间和页面上的提示文字。截图时注意不要带出涉密内容。您也可以在左下角账户菜单的「帮助与反馈」里查看常见问题，见 1.6。</p></div>
+</section>
+
+<section class="ch" id="cb">
+  <header class="ch-open"><div class="no">A</div><div class="kicker">APPENDIX&nbsp;A</div><h1>操作约定与快捷键</h1>
+    <p class="lead">本手册的写法约定，以及各页面通用的键盘操作。</p></header>
+  <h2><span class="n">A.1</span>写法约定</h2>
+  <table class="compact">
+    <thead><tr><th style="width:30%">写法</th><th>含义</th></tr></thead>
+    <tbody>
+      <tr><td class="k">「新建知识库」</td><td>界面上的菜单、按钮、页签或字段的名称，原样引用。</td></tr>
+      <tr><td class="k">更多 → 智能任务</td><td>操作路径：先点「更多」，再点「智能任务」。</td></tr>
+      <tr><td class="k">① ② ③</td><td>步骤编号，按顺序操作。</td></tr>
+      <tr><td class="k">见 8.3</td><td>指本手册第 8 章第 3 节。</td></tr>
+      <tr><td class="k">保密管理员</td><td>安全保密管理员的简称。</td></tr>
+    </tbody>
+  </table>
+  <div class="note"><span class="lbl">说明</span>文中截图来自演示环境，其中的账号、姓名、文档与数据都是演示数据。手册不包含任何口令，请按单位的口令规定设置和保管。</div>
+  <h2><span class="n">A.2</span>快捷键</h2>
+  <table class="compact">
+    <thead><tr><th style="width:26%">位置</th><th style="width:26%">按键</th><th>作用</th></tr></thead>
+    <tbody>
+      <tr><td class="k">对话输入框</td><td><kbd>Enter</kbd></td><td>发送。</td></tr>
+      <tr><td class="k">对话输入框</td><td><kbd>Shift</kbd> + <kbd>Enter</kbd></td><td>换行。</td></tr>
+      <tr><td class="k">对话输入框</td><td>输入 <kbd>@</kbd></td><td>弹出知识库选择。</td></tr>
+      <tr><td class="k">对话输入框</td><td>行首输入 <kbd>/</kbd></td><td>调用技能。</td></tr>
+      <tr><td class="k">弹出列表</td><td><kbd>↑</kbd> / <kbd>↓</kbd></td><td>上下移动选择。</td></tr>
+      <tr><td class="k">弹出列表</td><td><kbd>Enter</kbd> 或 <kbd>Tab</kbd></td><td>选中当前项。</td></tr>
+      <tr><td class="k">弹出列表</td><td><kbd>Esc</kbd></td><td>关闭列表。</td></tr>
+      <tr><td class="k">对话列表</td><td><kbd>F2</kbd></td><td>重命名当前选中的对话。</td></tr>
+      <tr><td class="k">「请设置新口令」对话框</td><td><kbd>Enter</kbd></td><td>在「确认新口令」框内按回车，等同点「设置并继续」。</td></tr>
+      <tr><td class="k">代码工坊编辑器</td><td><kbd>Ctrl</kbd> + <kbd>Enter</kbd></td><td>运行。</td></tr>
+      <tr><td class="k">登录页、审计中心</td><td><kbd>Enter</kbd></td><td>在输入框内按回车，等同点「登录」或「查询」。</td></tr>
+    </tbody>
+  </table>
+</section>
+
+<section class="ch" id="cc">
+  <header class="ch-open"><div class="no">B</div><div class="kicker">APPENDIX&nbsp;B</div><h1>支持的文件格式</h1>
+    <p class="lead">按用途列出可以上传的文件类型。不在清单里的格式，请先另存或转换为清单里的格式。</p></header>
+  <table>
+    <thead><tr><th style="width:20%">类别</th><th>格式</th></tr></thead>
+    <tbody>
+      <tr><td class="k">文档</td><td>pdf、doc、docx、odt、rtf</td></tr>
+      <tr><td class="k">表格</td><td>xls、xlsx、xlsm、ods、csv、tsv</td></tr>
+      <tr><td class="k">演示</td><td>ppt、pptx、odp</td></tr>
+      <tr><td class="k">图片</td><td>jpg、jpeg、png、bmp、webp、tif、tiff</td></tr>
+      <tr><td class="k">网页与文本</td><td>htm、html、txt、md</td></tr>
+      <tr><td class="k">数据与其它</td><td>json、xml、log、eml（邮件）、dxf</td></tr>
+      <tr><td class="k">压缩包</td><td>zip</td></tr>
+    </tbody>
+  </table>
+  <table class="compact">
+    <thead><tr><th style="width:34%">用途</th><th>可用的格式</th></tr></thead>
+    <tbody>
+      <tr><td class="k">知识库导入</td><td>上表全部格式，含 zip。</td></tr>
+      <tr><td class="k">对话附件</td><td>上表全部格式，不含 zip。</td></tr>
+      <tr><td class="k">标书工作台、科研工作台上传</td><td>pdf、doc、docx、odt、xls、xlsx、ods、ppt、pptx、odp、rtf、txt、md。</td></tr>
+      <tr><td class="k">代码工坊导入项目</td><td>zip。</td></tr>
+    </tbody>
+  </table>
+  <div class="note"><span class="lbl">常见的不支持格式</span>WPS 的 wps、et、dps 请用 WPS「另存为」doc / docx、xlsx / xls、pptx / ppt；rar、7z 请改为 zip；OFD 请转成 PDF。</div>
+  <p class="muted">各页面上传区域会列出该处可用的格式，实际以上传区域的提示为准。</p>
+</section>
+
+<section class="ch" id="cd">
+  <header class="ch-open"><div class="no">C</div><div class="kicker">APPENDIX&nbsp;C</div><h1>术语表</h1>
+    <p class="lead">按在手册中出现的先后排列。</p></header>
+  <div class="keep">
+  <table class="compact">
+    <thead><tr><th style="width:24%">术语</th><th>含义</th></tr></thead>
+    <tbody>
+      <tr><td class="k">知识库</td><td>一组文档的集合。对话时选定知识库，回答才会从这些文档里找依据。</td></tr>
+      <tr><td class="k">切片</td><td>文档入库时切分成的小段。检索和引用都以切片为单位。</td></tr>
+      <tr><td class="k">检索</td><td>按您的问题在知识库的切片里查找相关内容。</td></tr>
+      <tr><td class="k">出处</td><td>回答后面附上的来源标注，说明每条内容来自哪个文档的哪一段。</td></tr>
+      <tr><td class="k">知识范围</td><td>对话输入框上的选择项，决定这次提问检索哪些知识库。「未选择」时不检索，直接回答。</td></tr>
+      <tr><td class="k">专家</td><td>针对某类工作预先写好的角色与做法，可以绑定知识库和模型。在对话里选用后，回答按它的要求生成。</td></tr>
+      <tr><td class="k">技能</td><td>一段可复用的指令，在输入框里以「/」调用，用来完成特定的写法或格式。</td></tr>
+      <tr><td class="k">全局技能</td><td>由系统管理员上架、全员可见的技能。</td></tr>
+      <tr><td class="k">产物</td><td>对话或任务生成并保存在平台里的文件，例如 Word 文档、演示文稿、表格。</td></tr>
+      <tr><td class="k">智能任务</td><td>交给智能体在后台分多步完成的任务，可以调用检索、出文档等工具。</td></tr>
+      <tr><td class="k">定时任务</td><td>按每天、每周或固定间隔自动运行的提问，在「自动化」页管理。</td></tr>
+      <tr><td class="k">沙箱</td><td>平台内部负责出文件、格式转换和运行代码的受控执行环境，有并发、内存和时长限制。</td></tr>
+      <tr><td class="k">模型</td><td>为平台提供回答、向量、重排、图像与视频等能力的大模型服务，由系统管理员登记。</td></tr>
+      <tr><td class="k">端点</td><td>模型服务的接口地址。</td></tr>
+      <tr><td class="k">能力档</td><td>模型的档位标注：标准档、强档、旗舰档。工具编排等能力按档位放行。</td></tr>
+      <tr><td class="k">占位回答</td><td>没有接入模型服务时，平台内置的示例式回答。</td></tr>
+      <tr><td class="k">会话</td><td>一次登录状态。并发登录会话上限决定同一账号可以同时在线多少个。</td></tr>
+      <tr><td class="k">三员</td><td>安全保密管理员、系统管理员、审计员，分别负责账号权限与保密审批、系统运行配置、审计监督，职责分离。</td></tr>
+      <tr><td class="k">组长（归属人）</td><td>团队的负责人，负责维护成员，并对发布到本团队的申请做内容审。</td></tr>
+      <tr><td class="k">内容审、保密审</td><td>发布审批的两个环节。内容审由组长把关内容是否适合共享；保密审由安全保密管理员把关能否公开。</td></tr>
+      <tr><td class="k">审计链</td><td>审计记录按时间逐条哈希相连形成的链，用来发现记录被增、删、改。</td></tr>
+      <tr><td class="k">签名起点</td><td>审计链上开始附带密钥签名的第一条记录。</td></tr>
+      <tr><td class="k">水印</td><td>叠加在页面或导出文档上的账号与姓名标记，用于溯源。</td></tr>
+      <tr><td class="k">备份</td><td>数据库在某一时刻的副本，可用于恢复。</td></tr>
+    </tbody>
+  </table>
+  <div class="end">— 全文完 —</div>
+  </div>
+</section>
+</body>
+</html>

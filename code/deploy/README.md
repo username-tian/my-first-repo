@@ -19,6 +19,8 @@
 
 仅 80/8000 对外；引擎互访走 compose 服务名（`http://eng-chat:8080/v1`）。
 
+front 是 app 的可信代理：compose 里 app 的 `HANHAI_TRUSTED_PROXY` 已钉成 front 的固定内网 IP。自己改拓扑（裸机加 nginx、改网段）时必须同步配这一项——不配或配错时应用读不到真实客户端 IP：审计里的登录 IP 全部失真，登录硬锁定按「用户名 + 来源 IP」计退化成按用户名计，可被人恶意锁号。
+
 ## 目录约定（bind mount，`/opt/hanhai/`）
 
 ```

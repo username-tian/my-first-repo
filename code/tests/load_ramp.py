@@ -85,7 +85,9 @@ class Sampler:
         import threading
 
         def loop():
-            prev = {p.pid: p.cpu_percent(interval=None) for p in (self.server, self.llama) if p}
+            for p in (self.server, self.llama):        # 预热 cpu_percent 基线：首读从此算增量（原为赋值给未用的 prev）
+                if p:
+                    p.cpu_percent(interval=None)
             while not self._stop:
                 time.sleep(3)
                 try:

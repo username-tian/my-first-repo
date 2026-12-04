@@ -26,7 +26,6 @@ def check(name, cond, extra=""):
 def main():
     import asyncio
     from hanhai_server import llm_client as L
-    from hanhai_server import config as cfg
 
     # ===== ② strip_think 纯函数 =====
     c, n = L.strip_think("<think>先想 100 字</think>答案是 42")

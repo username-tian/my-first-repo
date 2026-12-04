@@ -273,7 +273,7 @@ check("K", "改绑后删角色成功", st == 200, st)
 # ============ L. 审计过滤/导出 ============
 section("L 审计")
 st, logs = call("GET", "/api/audit/logs?username=zhang&days=1&limit=50", t=taud)
-check("L", "按人+时间过滤", st == 200 and all(l["user"] == "zhang" for l in logs), st)
+check("L", "按人+时间过滤", st == 200 and all(ln["user"] == "zhang" for ln in logs), st)
 st, csv = call("GET", "/api/audit/export?username=zhang", t=taud, raw=True)
 check("L", "CSV 导出 BOM + 行数", st == 200 and csv[:3] == b"\xef\xbb\xbf" and csv.count(b"\n") >= 5, st)
 st, ver = call("GET", "/api/audit/verify", t=taud)
@@ -291,7 +291,6 @@ section("清理")
 for u in ("xtest1", "xtest2", "xlei", "xroleu"):
     st, _ = call("DELETE", f"/api/admin/users/{u}", None, tsec)
     print(f"  del {u}: {st}")
-import sqlite3
 c = _db_db_conn()
 c.execute("DELETE FROM friendships WHERE requester LIKE 'xtest%' OR addressee LIKE 'xtest%'")
 c.execute("DELETE FROM account_requests WHERE username='xlei'")

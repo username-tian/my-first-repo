@@ -15,6 +15,9 @@
   e) 模块地图：docs/模块说明.md 三张表里点名的文件 / 目录都存在；后端目录下的模块都写进了后端表；
   f) 数字类声明：README / 模块说明里的几个具体数字（锁定次数与时长、token 时长、附件上限、PG 版本、
      运行 uid、技能与专家个数）与代码常量逐一对表；README 文档索引里的链接都指向存在的文件。
+  g) 安全口径（2026-12-04 纠偏）：三处部署文档都写明加反代必须配 HANHAI_TRUSTED_PROXY；「审计链查不出的
+     三类」在 README / SECURITY / 模块说明 / audit.py 是同一份清单；SECURITY「已知边界」含 SQLite 恢复备份
+     与开发模式签名密钥两条；MCP 条写明无隔离边界与脚本参数白名单；README 三员表述带监督通道例外。
 
 文档改了口径而代码没跟上（或反过来）时，这里红——先分清哪边是真值（decisions.md > CHANGELOG > README），
 再改另一边，不要为了让这条测试变绿去改断言里的数字。"""
@@ -310,3 +313,52 @@ def test_doc_links_in_readme_point_to_existing_files():
     assert links, "README 里没扫到相对链接——扫描规则失效"
     missing = sorted({link for link in links if not (ROOT / link).exists()})
     assert not missing, f"README 里有链接指向不存在的文件：{missing}"
+
+
+# ---------- g) 安全口径（2026-12-04 文档纠偏）----------
+def test_trusted_proxy_is_named_in_all_deployment_docs():
+    """加反向代理必须配 HANHAI_TRUSTED_PROXY——三处部署文档都要写。不配时来源 IP 全是反代地址：
+    审计登录 IP 失真、登录硬锁定（按「用户名 + 来源 IP」计）退化成按用户名计。"""
+    missing = [rel for rel in ("README.md", "code/deploy/README.md", "docs/升级与迁移.md")
+               if "HANHAI_TRUSTED_PROXY" not in read(rel)]
+    assert not missing, (f"这些部署文档没有写「加反代必须配 HANHAI_TRUSTED_PROXY」：{missing}"
+                         "（README 上线四件事 / deploy README 拓扑节 / 升级与迁移 §6 各一处）")
+
+
+_AUDIT_GAP_KEYS = ("截掉链尾", "密钥泄露", "重算并删")
+
+
+def test_audit_chain_gap_list_is_the_same_three_items_everywhere():
+    """「审计链查不出什么」以 SECURITY.md「已知边界」的三类为准（截尾 / 密钥泄露伪造 / 整链旧规则
+    重算并删起点标记），各处文本都要含同样三个要点——评审 7-3 扣分点就是四处说法不一。"""
+    problems = []
+    for rel in ("SECURITY.md", "README.md", "docs/模块说明.md", "code/server/hanhai_server/audit.py"):
+        missing = [k for k in _AUDIT_GAP_KEYS if k not in read(rel)]
+        if missing:
+            problems.append(f"{rel} 的「查不出」清单缺 {missing}（以 SECURITY.md「已知边界」三类为准）")
+    assert not problems, "审计链「查不出」的清单各文档说法不一：\n  " + "\n  ".join(problems)
+
+
+def test_security_known_boundaries_cover_sqlite_restore_and_dev_key():
+    """SECURITY.md「已知边界」要写明两条残余边界：SQLite 部署下「恢复备份」重启时整库替换（等于
+    功能截掉链尾）；开发模式没配 JWT 密钥时签名密钥派生自公开默认值（签名不构成防护）。"""
+    boundary = read("SECURITY.md").split("## 已知边界", 1)[-1]
+    for key in ("恢复备份", "整库替换", "开发模式"):
+        assert key in boundary, f"SECURITY.md「已知边界」缺「{key}」这条边界（评审 5-5 的文档部分）"
+
+
+def test_mcp_boundary_and_script_args_declared_in_security_md():
+    """SECURITY.md 的 MCP 条要写明边界与校验范围：子进程无文件系统 / 网络隔离、以服务账号权限运行；
+    脚本类文件参数也在目录白名单校验范围内（评审 5-6）。"""
+    line = next((ln for ln in read("SECURITY.md").splitlines() if "MCP" in ln), "")
+    assert line, "SECURITY.md 里找不到 MCP 一条（「已知边界」的 MCP 服务）"
+    for key in ("服务账号", "文件系统", "脚本"):
+        assert key in line, f"SECURITY.md 的 MCP 条缺「{key}」（无隔离边界 / 脚本参数白名单）"
+
+
+def test_readme_three_role_claim_carries_the_supervision_exception():
+    """README「三员不接触业务数据」必须带保密管理员经审计的监督通道例外——sec 可按编号回查任意
+    用户的产物 / 附件（sandbox.py 的 sec_artifact_inspect 审计），绝对化表述与代码不符（评审 7-4）。"""
+    line = next((ln for ln in lines("README.md") if "不接触业务数据" in ln), "")
+    assert line, "README 里找不到「三员不接触业务数据」的治理模型句"
+    assert "监督" in line, "README 的三员表述缺「监督通道例外」：sec 有经审计的产物 / 附件回查通道"
