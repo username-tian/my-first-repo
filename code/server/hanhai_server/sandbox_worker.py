@@ -1200,6 +1200,101 @@ def render_spec_xls(spec):
     return out, info
 
 
+# ---------- D164：按源渲染（出稿子系统，job_type = docstudio）----------
+# 渲染层（docstudio/render/）把「源」排成文件：Markdown + 模板 + 选项 → docx / pdf / pptx / xlsx，不连库、不调模型。
+# worker 以 -P 启动、包目录不在 import 路径里，而渲染层是真正的包（render/__init__.py 靠相对导入 .base / .word 登记
+# 引擎，登记表里写的也是带包名的模块路径），按路径单个加载进不来——安占位包后按包名导入（_load_render）。
+# 渲染先在暂存目录里做，成了才把产物挪进工作目录（stdout 报产物名）；不成则清掉暂存目录、非 0 退出、stdout 不报产物，
+# stderr 末行是给用户的中文原因（sandbox._run_job 把这一行放进失败通知），技术原因写在它前面。
+DS_STAGE = "_ds_out"
+DS_FAIL = "出稿失败："
+DS_GENERIC = "文件没能生成，请稍后重试或换一种格式"
+_DS_BAD = re.compile(r'[\\/:*?"<>|\x00-\x1f]')     # 文件名里放不了的字符（\ / : * ? " < > | 与控制字符）
+
+
+def _ds_stem(name) -> str:
+    """产物文件名里「名字」那一段：任务名去掉路径与扩展名，放不进文件名的字符换成下划线，连续的点并成一个
+    （sandbox._run_job 的产物白名单不认带「..」的文件名），限 80 字。"""
+    stem = _DS_BAD.sub("_", os.path.splitext(os.path.basename(str(name or "").replace("\\", "/")))[0])
+    return re.sub(r"\.{2,}", ".", stem).strip(" .")[:80].rstrip(" .") or "产物"
+
+
+def _load_render():
+    """出稿渲染层（hanhai_server.docstudio.render）：进程里已有就用现成的；包能导入就正常导入；都不行
+    （worker 以 -P 启动、包目录不在 import 路径里）给它安占位包后按包名导入——hanhai_server 只借个名字、不给搜索路径
+    （db / config 这些平台模块在 worker 里照样导不进来），hanhai_server.docstudio 指向真正的 docstudio 目录。
+    这样 render/__init__.py 的相对导入与登记表里的模块路径都按包名解析，各处拿到的是同一份 RenderError / RenderResult。"""
+    import importlib
+    import importlib.machinery
+    import importlib.util
+    name = "hanhai_server.docstudio.render"
+    mod = sys.modules.get(name)
+    if mod is not None:
+        return mod
+    try:
+        return importlib.import_module(name)
+    except ImportError:
+        pass
+    root_spec = importlib.machinery.ModuleSpec("hanhai_server", None, is_package=True)
+    root_spec.submodule_search_locations = []         # 只借名字：平台包里的其它模块（db / config…）在 worker 里仍然导不进来
+    pkg_spec = importlib.machinery.ModuleSpec("hanhai_server.docstudio", None, is_package=True)
+    pkg_spec.submodule_search_locations = [os.path.join(os.path.dirname(os.path.abspath(__file__)), "docstudio")]
+    for spec in (root_spec, pkg_spec):
+        sys.modules[spec.name] = importlib.util.module_from_spec(spec)     # 先登记再导入子包
+    return importlib.import_module(name)
+
+
+def _ds_failure(e, layer) -> str:
+    """渲染失败 → 要写进 stderr 的文字：技术原因在前，末行是给用户的中文原因（单行）。"""
+    cls = getattr(layer, "RenderError", None)
+    if cls is not None and isinstance(e, cls):
+        msg = " ".join(str(getattr(e, "message", "") or "").split()) or DS_GENERIC
+        return (f"[sandbox_worker] docstudio 渲染失败：{type(e).__name__}: {str(e).strip()[:300]}"
+                f"（原因：{str(getattr(e, 'reason', '') or '').strip()[:300]}）\n{DS_FAIL}{msg}\n")
+    import traceback
+    tb = traceback.format_exc().strip()[-1500:]      # 引擎或渲染层自己出的错：留一段栈，排障用
+    return (f"[sandbox_worker] docstudio 渲染失败（引擎或渲染层自己出的错）：\n{tb}\n"
+            f"{DS_FAIL}出稿没能完成（{type(e).__name__}），请稍后重试或换一种格式\n")
+
+
+def _render_docstudio(source, wm, soffice=""):
+    """按源渲染：返回 (True, 产物名, 统计, "")；失败返回 (False, "", {}, 要写进 stderr 的文字)。暂存目录无论成败都清掉。
+    传给渲染层的是：源的标题 / 模板 / Markdown 原样；options = 源的选项 + 平台下发的 wm + 任务所有者 owner
+    （水印以平台按策略解析后下发的为准，不认源里的 wm）+ 平台探测的 soffice（docx / pdf 的目录页码回填与转换
+    降级要 LibreOffice；pptx / xlsx 的参数里没有这个键）；style_params 不给（样式由模板决定）。
+    产物名 job<任务号>_<名字>.<格式>；引擎回报的产物必须落在暂存目录里、确实是个文件，才算成功。"""
+    import shutil
+    src = source if isinstance(source, dict) else {}
+    fmt = str(src.get("format") or "").strip().lower()
+    out = f"job{job_id}_{_ds_stem(input_name)}.{fmt}"
+    stage = os.path.realpath(os.path.abspath(DS_STAGE))
+    opts = src.get("options")
+    layer = None
+    try:
+        layer = _load_render()
+        os.makedirs(stage, exist_ok=True)
+        res = layer.render(src.get("markdown") or "", os.path.join(stage, out), format=fmt,
+                           title=str(src.get("title") or ""), template=str(src.get("template") or ""),
+                           options={**(opts if isinstance(opts, dict) else {}), "wm": bool(wm), "owner": owner,
+                                    **({"soffice": str(soffice)} if soffice else {})},
+                           style_params=None)
+        made = os.path.realpath(os.path.abspath(str(getattr(res, "path", "") or os.path.join(stage, out))))
+        try:
+            inside = os.path.commonpath([stage, made]) == stage
+        except ValueError:                            # 不在同一个盘上：一定不在暂存目录里
+            inside = False
+        if not inside or not os.path.isfile(made):
+            raise layer.RenderError(DS_GENERIC, reason="引擎回报成功，但暂存目录里没有产物文件")
+        os.replace(made, out)                         # 成了才落到工作目录；同一个目录树内，原子改名
+        pages = getattr(res, "pages", None)
+        return True, out, {"format": fmt, "engine": str(getattr(res, "engine", "") or ""), "pages": pages,
+                           "warnings": len(getattr(res, "warnings", None) or [])}, ""
+    except Exception as e:  # noqa: BLE001 —— 渲染层的 RenderError / 引擎自己出的错 / 回报成功却没有文件，一律在这里收口
+        return False, "", {}, _ds_failure(e, layer)
+    finally:
+        shutil.rmtree(stage, ignore_errors=True)     # 暂存目录连同引擎留下的中间文件、半截文件一起清掉
+
+
 # ---------- F-A 样式包（D97）：服务端注册表解析成具体值经 extra.style 下发 ----------
 # 默认包 gov-red 参数为空 → 上方常量即最终值（纯重构：不传样式行为与 D70 版一致）。
 # 注意：本块必须位于 dispatch 之前——函数体在调用期读全局名，重绑即生效；
@@ -1281,6 +1376,28 @@ elif job_type == "chatspec":          # D159：按规格 JSON 渲染（版式引
             "：" + "；".join(str(w) for w in _warn[:3])[:300] if _warn else ""))
     else:
         raise RuntimeError(f"规格的 kind「{_kind}」不认识（可用：pptx / docx / pdf / xlsx）")
+elif job_type == "docstudio":          # D164：按源渲染（出稿子系统）——渲染层按占位包加载；失败收口成一句中文，不留半截文件
+    _ok, out, _info, _why = _render_docstudio(extra.get("source"), WM, str(extra.get("soffice") or ""))
+    if not _ok and str(((extra.get("source") or {}) if isinstance(extra.get("source"), dict) else {}).get("format") or "").lower() == "pdf":
+        # PDF 排版 / 转换组件在沙箱里出不了稿（Windows 受限模式下 soffice 是 worker 的孙进程，实测会闪退；
+        # Linux 部署上主路径是 WeasyPrint 进程内排版，不走这里）：退回对话直出的 fpdf2 渲染器重排，
+        # 文头下如实标「版式重排」，不让用户空手——与按规格出 PDF 的回退（_reflow）同一口径。
+        _dsrc = extra.get("source") if isinstance(extra.get("source"), dict) else {}
+        _dmd = str(_dsrc.get("markdown") or "").strip()
+        if _dmd:
+            try:
+                out = render_pdf(str(_dsrc.get("title") or input_name or "文档"), _dmd,
+                                 note=REFLOW_NOTE + "（本机的排版与转换组件没能出这份稿）")
+                _ok, _info = True, {"format": "pdf", "engine": "fpdf2", "pages": None, "warnings": 1}
+                sys.stderr.write("[sandbox_worker] docstudio(pdf) 退回 fpdf2 重排：{}\n".format(
+                    (_why.strip().splitlines() or [""])[-1][:160]))
+            except Exception as _re:  # noqa: BLE001 —— 重排也出不了：沿用原失败原因收口
+                sys.stderr.write(f"[sandbox_worker] docstudio(pdf) 重排也失败：{type(_re).__name__}: {str(_re)[:160]}\n")
+    if not _ok:
+        sys.stderr.write(_why)         # 末行 = 给用户的中文原因（任务通知取这一行）；stdout 留给产物名，失败时不报
+        sys.exit(1)
+    sys.stderr.write("[sandbox_worker] docstudio(%s) 引擎 %s · 页数 %s · 告警 %d\n" % (   # 返回值只记统计，告警原文不进日志
+        _info["format"], _info["engine"], _info["pages"] if _info["pages"] is not None else "-", _info["warnings"]))
 else:
     doc = std_doc(f"{job_names[job_type]} · {safe_name}")
     body = {

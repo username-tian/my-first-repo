@@ -1,0 +1,143 @@
+/* 瀚海明微 · PDF 模板「公文」（gongwen）——与 Word 同名模板同风格：红头文件样式。
+   仿宋三号正文、28 磅固定行距、公文版心，黑体 / 楷体 / 仿宋加粗分级标题，首行缩进两字；封面发文机关与装饰线为红色。
+
+   改这个文件就能改版式。引擎会在这份样式后面追加三样东西（不用在这里写）：
+   - 页眉页脚要用的值：CSS 变量 --hh-head（页眉左侧）/ --hh-title（页眉右侧的文档标题）/ --hh-wm（页脚的操作人水印）/
+     --hh-pageno（「第 X 页 共 Y 页」）；下面用 var(--hh-…) 取它们。
+   - 封面那页的置空规则（@page cover），所以封面自动没有页眉页脚。
+   - 平台自托管字体的 @font-face（HH Sans 黑体面 / HH Serif 宋体面 / HH Mono 等宽）：机器上没装仿宋 / 黑体时汉字仍有字可排。
+
+   正文里的 HTML 结构：h2 = 章、h3 = 节、h4 起 = 更细的分级；p 段落；ul.lst / ol.lst 列表；table.tbl 管道表格；
+   blockquote 引用；pre 代码块；.formula 公式块；span.math 行内公式（.math-src = 认不出的公式，按源码排）；
+   p.fig 图片；hr.rule 分隔线。 */
+
+:root {
+  --body-font: "FangSong", "仿宋", "FangSong_GB2312", "STFangsong", "HH Serif", serif;      /* 仿宋 */
+  --hei: "SimHei", "黑体", "Heiti SC", "Microsoft YaHei", "HH Sans", sans-serif;           /* 黑体 */
+  --kai: "KaiTi", "楷体", "STKaiti", "Kaiti SC", "HH Serif", serif;                        /* 楷体 */
+  --song: "SimSun", "宋体", "Songti SC", "HH Serif", serif;                                /* 宋体 */
+  --mono: "Consolas", "HH Mono", "HH Sans", monospace;
+}
+
+/* ---------- 页面：公文版心（上 3.7 下 3.5 左 2.8 右 2.6 厘米） ---------- */
+@page {
+  size: A4;
+  margin: 37mm 26mm 35mm 28mm;
+  @top-left {
+    content: var(--hh-head);
+    font-family: var(--body-font); font-size: 9pt; color: #7f7f7f;
+    vertical-align: bottom; padding-bottom: 2mm;
+  }
+  @top-right {
+    content: var(--hh-title);
+    font-family: var(--body-font); font-size: 9pt; color: #7f7f7f; text-align: right;
+    vertical-align: bottom; padding-bottom: 2mm;
+  }
+  @bottom-left {
+    content: var(--hh-wm);
+    font-family: var(--body-font); font-size: 7pt; font-style: italic; color: #7f7f7f;
+    vertical-align: top; padding-top: 2mm;
+  }
+  @bottom-right {
+    content: var(--hh-pageno);
+    font-family: var(--body-font); font-size: 14pt; color: #000000; text-align: right;
+    vertical-align: top; padding-top: 1mm;
+  }
+}
+
+/* ---------- 封面 ---------- */
+.cover { page: cover; break-after: page; text-align: center; }
+.cover p, .cover h1 { text-indent: 0; }
+.cover-org {
+  font-family: var(--kai); font-size: 20pt; font-weight: bold; color: #c00000;
+  margin: 62mm 0 4mm 0; letter-spacing: 0.08em;
+}
+.cover-title {
+  font-family: var(--song); font-size: 34pt; font-weight: bold; line-height: 1.25;
+  margin: 0 0 6pt 0;
+}
+.cover-rule {                                   /* 红色分隔线 */
+  height: 2.4pt; background: #c00000;
+  margin: 0 15% 14pt 15%;
+}
+.cover-subtitle { font-family: var(--kai); font-size: 16pt; color: #404040; margin: 0 0 6pt 0; }
+.cover-meta { margin-top: 60mm; }
+.cover-meta p { font-family: var(--body-font); font-size: 16pt; line-height: 1.3; margin: 0 0 3pt 0; }
+.cover-date { font-family: var(--body-font); font-size: 16pt; margin: 10pt 0 0 0; }
+
+/* ---------- 目录 ---------- */
+.toc { break-after: page; }
+.toc-title {
+  font-family: var(--hei); font-size: 18pt; font-weight: normal; text-align: center;
+  margin: 0 0 10pt 0;
+}
+.toc-list { list-style: none; margin: 0; padding: 0; }
+.toc-entry { margin: 0; font-family: var(--hei); font-size: 14pt; line-height: 2; }
+.toc-entry.lvl-1 { font-family: var(--body-font); padding-left: 2em; }
+.toc-entry a { display: block; text-decoration: none; color: #000000; }
+.toc-entry a::after { content: leader(". ") target-counter(attr(href), page); }
+
+/* ---------- 正文 ---------- */
+body {
+  margin: 0;
+  font-family: var(--body-font); font-size: 16pt; line-height: 28pt; color: #000000;
+  text-align: justify;
+}
+main.body { text-indent: 2em; }                 /* 首行缩进两字（标题、表格、列表等下面各自改回不缩进） */
+h1.doc-title {                                   /* 没有封面 / 没有目录时，正文开头的那行标题 */
+  font-family: var(--song); font-size: 22pt; font-weight: bold; text-align: center; text-indent: 0;
+  margin: 0 0 12pt 0; line-height: 1.3;
+}
+h2, h3, h4, h5, h6 { page-break-after: avoid; break-after: avoid; line-height: 1.3; margin: 0; }
+h2 { font-family: var(--hei); font-size: 16pt; font-weight: normal; }
+h3 { font-family: var(--kai); font-size: 16pt; font-weight: bold; }
+h4, h5, h6 { font-family: var(--body-font); font-size: 16pt; font-weight: bold; }
+p { margin: 0; orphans: 2; widows: 2; }
+
+ul.lst, ol.lst { margin: 0; padding-left: 2em; }
+li { text-indent: 0; }
+ul.lst { list-style: disc; }
+ol.lst { list-style: decimal; }
+li > ul.lst, li > ol.lst { margin-left: 1.5em; }
+
+blockquote {                                   /* 引用：楷体、左右各缩两字 */
+  margin: 6pt 2em; padding: 0; text-indent: 0;
+  font-family: var(--kai); border-left: 2pt solid #c00000; padding-left: 6pt;
+}
+blockquote p { margin: 0; }
+
+table.tbl {
+  width: 100%; border-collapse: collapse; text-indent: 0;
+  margin: 6pt 0 8pt 0;
+  font-family: var(--song); font-size: 10.5pt; line-height: 1.4;
+}
+table.tbl th, table.tbl td {
+  border: 0.5pt solid #000000; padding: 2.5pt 4pt; vertical-align: middle;
+  text-align: left; overflow-wrap: break-word;
+}
+table.tbl thead { display: table-header-group; }          /* 跨页时重复表头 */
+table.tbl th { background: #f2f2f2; font-weight: bold; text-align: center; }
+
+pre {
+  font-family: var(--mono); font-size: 9.5pt; line-height: 1.25; text-indent: 0;
+  background: #f7f7f7; border: 0.5pt solid #d0d0d0; padding: 5pt 8pt;
+  margin: 6pt 0 8pt 0; white-space: pre-wrap; overflow-wrap: break-word;
+}
+code {
+  font-family: var(--mono); font-size: 0.88em; background: #f2f2f2; padding: 0 1.5pt;
+}
+pre code { font-size: inherit; background: none; padding: 0; }
+
+.formula {                                      /* 公式块：居中，按近似写法排印 */
+  text-align: center; text-indent: 0; margin: 8pt 0;
+  font-family: var(--song); font-size: 12pt; line-height: 1.6;
+}
+span.math { font-family: var(--song); }
+.math-src { font-family: var(--mono); font-size: 0.85em; background: #fff8e1; }   /* 认不出的公式：按源码排 */
+
+p.fig { text-align: center; text-indent: 0; margin: 6pt 0; break-inside: avoid; }
+img { max-width: 100%; }
+hr.rule { border: 0; border-top: 0.5pt solid #bfbfbf; margin: 8pt 0; }
+
+a { color: inherit; text-decoration: none; }
+sup, sub { font-size: 0.7em; line-height: 0; }

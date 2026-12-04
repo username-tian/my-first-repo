@@ -62,6 +62,12 @@ services:
       # 要用 MCP（系统设置 → MCP 服务）时，非开发模式必须把 MCP 程序所在目录列进 HANHAI_MCP_CMD_ROOTS（逗号分隔，
       # 写在 .env 里；用虚拟环境里的 python 启动的要把它的 bin 目录一并列进去），否则已配置的 MCP server 不启动
       # HANHAI_MCP_CMD_ROOTS: ${HANHAI_MCP_CMD_ROOTS:-}
+      # D164：出稿子系统的 Word 引擎要用的 pandoc 不在系统目录里时（自带的一份解到 /opt/hanhai/pandoc/bin 之类，并给本服务
+      # 加一行只读挂载），在 .env 写 HANHAI_PANDOC=<pandoc 可执行文件的完整路径>（目录清单用 HANHAI_PANDOC_DIRS，逗号分隔）。
+      # 服务进程读它、只把所在目录交给渲染 worker 的 PATH，变量本身不给 worker。镜像用 apt 装的 pandoc 在 /usr/bin，
+      # 本来就在白名单里，不用配（见 README「出稿子系统的 pandoc」）
+      HANHAI_PANDOC: ${HANHAI_PANDOC:-}
+      HANHAI_PANDOC_DIRS: ${HANHAI_PANDOC_DIRS:-}
     ports: ["127.0.0.1:8000:8000"]   # D104：收紧回环——对外一律走 front:80
     networks:
       hanhai:

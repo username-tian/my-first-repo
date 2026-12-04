@@ -245,6 +245,19 @@ def tier_at_least(name: str, min_tier: str = "strong") -> bool:
     return _TIER_ORDER.get(model_tier(name), 0) >= _TIER_ORDER.get(min_tier, 1)
 
 
+# D164 出稿能力（出稿子系统）：模型注册表条目的 docgen_level 字段，说明的是「写稿能力」，不是能不能挂工具——
+# 不复用上面的 tier（本地模型为了解锁工具调用都标成了 strong）。auto 自动（成稿先过校验器，不过再转重型路径）/
+# strong 强模型（校验只做格式修正、不做质量门槛）/ weak 已知偏弱（一开始就走重型路径）。默认 auto
+DOCGEN_LEVELS = ("auto", "strong", "weak")
+
+
+def model_docgen_level(name: str) -> str:
+    """模型的出稿能力档（D164）：注册条目 docgen_level 归一（去空白、小写）后在取值范围里才算；
+    没标注 / 非法值 / 没有这个条目一律 auto——不因为一项标注让出稿失败。"""
+    level = str(model_entry(name).get("docgen_level") or "").strip().lower()
+    return level if level in DOCGEN_LEVELS else "auto"
+
+
 EMBED_DIM = 2048  # 演示用伪向量（滑窗词袋）维度：256 时哈希碰撞噪声盖过信号（千切片库实测
                   # 不相关切片也稳定 0.09 分），2048 将噪声压到 ~0.03 以下；真向量仍挂 P1（bge-m3）
 

@@ -363,6 +363,30 @@ export async function chatStream(query, onEvent, opts = {}) {
  *  回 answered(cancelled)+done 后释放引擎槽。不在途的会话返回 active=false（幂等）。 */
 export const chatCancel = (convId) => api('/api/chat/cancel', { method: 'POST', body: { conv_id: convId } })
 
+// ---------- 出稿子系统 docstudio（D164）：产物卡上的三个明确操作 + 新出稿开关 ----------
+// 接口契约见 docs/docstudio-design.md §3.6：三个动作都返回一个出稿任务 { job: { id, name, ext, label, style, queue_pos } }，
+// 前端按现有产物机制呈现（排队 / 可下载，轮询 /api/jobs/{id}/artifact）；旧产物（source_kind=legacy）不支持这三个动作。
+/** 某格式的内置模板清单：{ templates: [{ id, name, note }] }；format 不认识时 400 */
+export const docTemplates = format => api('/api/docstudio/templates?format=' + encodeURIComponent(format))
+/** 产物详情（能否换模板 / 改内容 / 导出，权威口径）：{ job_id, format, title, template, source_kind,
+ *  can_restyle, can_revise, can_export, export_formats }；404 = 不是你的产物（不泄露存在性） */
+export const docInfo = jobId => api('/api/docs/' + encodeURIComponent(jobId))
+/** 换模板（不调模型，同一份源换版式重渲染） */
+export const docRestyle = (jobId, template) =>
+  api('/api/docstudio/restyle', { method: 'POST', body: { job_id: jobId, template } })
+/** 换格式导出（同一份源换格式渲染） */
+export const docExport = (jobId, format) =>
+  api('/api/docstudio/export', { method: 'POST', body: { job_id: jobId, format } })
+/** 按意见改内容（调模型，同步等待，首个版本不做流式进度——可能要等几分钟，放宽超时） */
+export const docRevise = (jobId, feedback) =>
+  api('/api/docstudio/revise', { method: 'POST', body: { job_id: jobId, feedback }, timeoutMs: 600_000 })
+
+/** D164 新出稿开关（sys）：对话出稿走 Markdown 源 + 模板渲染。GET → { enabled }；默认关（关＝行为与现在一致） */
+export const getDocstudioSettings = () => api('/api/admin/docstudio-settings')
+/** 改新出稿开关：{ enabled } → 同回 */
+export const setDocstudioSettings = enabled =>
+  api('/api/admin/docstudio-settings', { method: 'POST', body: { enabled: !!enabled } })
+
 // ---------- 标书工作台（D71：审查偏离表 / 制作成稿；D132：一侧可传多份文件） ----------
 export const bidReview = (tenderFids, bidFids, model = '') =>
   api('/api/bid/review', { method: 'POST', body: { tender_fids: tenderFids, bid_fids: bidFids, model } })

@@ -19,7 +19,7 @@ from .auth import login as do_login
 from .auth import current_user, revoke_token, user_info
 from .config import DEV_MODE
 from .db import async_session, engine
-from .routers import (account, admin, agent_tasks, agents, audit, bid, chat, codelab, gen, kb,
+from .routers import (account, admin, agent_tasks, agents, audit, bid, chat, codelab, docstudio, gen, kb,
                       memory, nav, research,
                       sched, screen, social)
 from .routers import sbox as sbox_api
@@ -109,6 +109,9 @@ async def lifespan(app: FastAPI):
     from .routers.admin import load_llm_settings, load_role_settings
     await load_llm_settings()
     await load_role_settings()
+    # D164：按源出 Word 要用 pandoc——按部署配置（HANHAI_PANDOC / HANHAI_PANDOC_DIRS）登记它所在的目录，worker 的 PATH
+    # 末尾多出这些目录；没配 / 目录不存在 = 与原来完全一致。镜像里 apt 装在 /usr/bin 的本来就在白名单里，不必配
+    sandbox.configure_pandoc()
     # 定时任务调度循环（进程内 30s tick；随进程退出取消）
     from .routers.sched import scheduler_loop
     _sched_task = asyncio.create_task(scheduler_loop())
@@ -130,7 +133,7 @@ async def lifespan(app: FastAPI):
     await engine.dispose()
 
 
-APP_VERSION = "0.9.81"   # 版本号单一来源：FastAPI() 与 /healthz 共用（升版时与 admin.py /status、portal/package.json 一并改）
+APP_VERSION = "0.9.82"   # 版本号单一来源：FastAPI() 与 /healthz 共用（升版时与 admin.py /status、portal/package.json 一并改）
 
 
 def docs_urls(dev_docs: bool) -> dict:
@@ -184,6 +187,7 @@ app.include_router(memory.router)   # F-B 记忆系统（D98）
 app.include_router(agent_tasks.router)   # D107 长程智能体任务（目标后台自主跑）
 app.include_router(codelab.router)       # D120 代码工坊恢复（受控开关，菜单默认全关）
 app.include_router(research.router)      # D123 科研工作台（受控开关：立项/结题审查、申报成册）
+app.include_router(docstudio.router)     # D164 出稿子系统（模板清单 / 产物详情 / 换模板 / 导出 / 改内容；系统开关仅 sys）
 
 
 @app.get("/healthz")

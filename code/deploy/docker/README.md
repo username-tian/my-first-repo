@@ -100,4 +100,7 @@ docker compose exec hanhai bash
   正式生产用 `../docker-compose.yml`（PG 全量拓扑，不设任何开发开关）；接口文档三件套
   与该开关解耦：未显式 `HANHAI_DEV_DOCS=1` 时 `/docs` `/redoc` `/openapi.json` 一律 404
 - 升级：换镜像/重建后入口脚本自动 `python -m hanhai_server.migrate upgrade`（失败不起服务），数据在 `./data` 卷（见 `../README.md`「升级」节）
+- D164 起镜像带 pandoc（apt 装在 `/usr/bin`；装不上只在构建日志留一行 WARN）：出稿子系统按源出 Word 用，**不用配置**。
+  要用自带的一份：解进容器里看得见的目录，在本服务 `volumes` 加一行只读挂载，并在 `.env` 写
+  `HANHAI_PANDOC=<可执行文件完整路径>`（compose 已透传；`HANHAI_PANDOC_DIRS` 可给目录清单）。详见 `../README.md`「出稿子系统的 pandoc」
 - 同机 8000 端口只能给一个实例（systemd 版与容器版勿同时起）

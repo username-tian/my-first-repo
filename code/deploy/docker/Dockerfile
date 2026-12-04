@@ -36,6 +36,10 @@ RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-ins
       > /etc/fonts/conf.d/99-hanhai-cjk.conf \
     && fc-cache -f && rm -rf /var/lib/apt/lists/*
 
+# D164：pandoc（出稿子系统的 Word 引擎用，说明见 Dockerfile.app 的同名层）。单独一层、装不上不挡构建
+RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends pandoc \
+    || echo "WARN: pandoc unavailable - docstudio Word export will report it is not installed"; rm -rf /var/lib/apt/lists/*
+
 # D148：uid/gid 固定 10001（与 Dockerfile.app 一致）——宿主机按这个号 chown 挂载目录 data/ uploads/。
 # 此前 useradd -r 取动态系统 uid（构建机不同可能不同），换镜像后宿主目录属主对不上，SQLite 建库会报
 # unable to open database file

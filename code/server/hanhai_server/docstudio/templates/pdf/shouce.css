@@ -1,0 +1,51 @@
+/* 手册模板（PDF，D164）：微软雅黑正文五号不缩进，章标题压浅青底色，表格与提示框紧凑。 */
+@page {
+  size: A4;
+  margin: 22mm 20mm 20mm 20mm;
+  @top-left { content: var(--hh-head); font-family: "HH Sans", "Microsoft YaHei", sans-serif; font-size: 8.5pt; color: #909090; }
+  @top-right { content: var(--hh-title); font-family: "HH Sans", "Microsoft YaHei", sans-serif; font-size: 8.5pt; color: #909090; }
+  @bottom-left { content: var(--hh-wm); font-family: "HH Sans", "Microsoft YaHei", sans-serif; font-size: 7pt; font-style: italic; color: #a6a6a6; }
+  @bottom-right { content: var(--hh-pageno); font-family: "HH Sans", "Microsoft YaHei", sans-serif; font-size: 9pt; color: #404040; }
+}
+body { font-family: "HH Sans", "Microsoft YaHei", "微软雅黑", sans-serif; font-size: 10.5pt; line-height: 1.55;
+  color: #1a1a1a; margin: 0; }
+
+section.cover { page: cover; page-break-after: always; text-align: center; padding-top: 30%; }
+.cover-org { font-size: 14pt; font-weight: bold; color: #1F6F5C; margin: 0 0 24pt; }
+h1.cover-title { font-size: 24pt; font-weight: bold; color: #145243; margin: 0; line-height: 1.4; }
+.cover-rule { width: 42%; border-bottom: 3pt solid #1F6F5C; margin: 14pt auto 12pt; }
+.cover-subtitle { font-size: 12pt; color: #595959; margin: 0 0 20pt; }
+.cover-meta { font-size: 11pt; line-height: 1.9; color: #404040; margin-top: 28pt; }
+.cover-meta p { margin: 0; }
+.cover-date { font-size: 11pt; color: #404040; margin-top: 24pt; }
+
+nav.toc { page-break-after: always; }
+.toc-title { font-size: 14pt; font-weight: bold; text-align: center; margin: 6pt 0 13pt; color: #145243; }
+.toc-list { list-style: none; padding: 0; margin: 0; }
+.toc-entry { font-size: 10.5pt; margin: 3pt 0; }
+.toc-entry.lvl-1 { padding-left: 2em; font-size: 10pt; color: #505050; }
+.toc-entry a { text-decoration: none; color: inherit; }
+.toc-entry a::after { content: target-counter(attr(href), page); float: right; color: #1F6F5C; }
+
+main.body h1.doc-title { text-align: center; font-size: 16pt; color: #145243; margin: 0 0 10pt; }
+main.body h2 { font-size: 13pt; font-weight: bold; color: #145243; background: #DCEFEA; padding: 4pt 8pt; border-radius: 2pt;
+  margin: 13pt 0 6pt; page-break-after: avoid; }
+main.body h3 { font-size: 11.5pt; font-weight: bold; color: #1F6F5C; margin: 9pt 0 3pt; page-break-after: avoid; }
+main.body h4, main.body h5, main.body h6 { font-size: 10.5pt; font-weight: bold; margin: 7pt 0 3pt; page-break-after: avoid; }
+main.body p { margin: 0 0 4pt; text-align: justify; }
+
+table.tbl { width: 100%; border-collapse: collapse; font-size: 9.5pt; margin: 5pt 0 7pt; }
+table.tbl th { background: #DCEFEA; font-weight: bold; color: #145243; }
+table.tbl th, table.tbl td { border: 0.5pt solid #9CC7BC; padding: 2.5pt 4.5pt; text-align: left; }
+table.tbl tr { page-break-inside: avoid; }
+
+ul.lst, ol.lst { margin: 2pt 0 5pt; padding-left: 2em; }
+ul.lst li, ol.lst li { margin: 1pt 0; }
+blockquote { border-left: 3pt solid #1F6F5C; background: #F0F8F6; margin: 5pt 0; padding: 4pt 8pt; color: #333; }
+blockquote p { margin: 0; }
+pre { background: #F6F6F6; border: 0.5pt solid #DDD; padding: 5pt 7pt; white-space: pre-wrap; word-break: break-all; }
+pre code { font-family: "HH Mono", "Consolas", monospace; font-size: 9pt; }
+div.formula { text-align: center; margin: 5pt 0; }
+div.formula.math-src { color: #595959; font-style: italic; }
+p.fig { text-align: center; color: #404040; }
+hr.rule { border: none; border-top: 1pt solid #9CC7BC; margin: 9pt 0; }

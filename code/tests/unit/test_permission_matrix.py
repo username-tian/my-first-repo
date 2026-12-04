@@ -12,7 +12,8 @@ config.ROLE_MENUS）各建一个账号，对 47 个代表性接口逐格断言 2
 不把菜单表再抄一份进断言——保密员改了默认菜单，这里跟着变。
 
 覆盖面：知识库全生命周期（清单、建库、删库、入库、检索、共享名单、共享、撤回共享、发布、撤回发布）、对话历史、
-出稿样式、助手（清单 / 创建双形态 / 上架 / 导出）、记忆、智能任务（列表 / 详情）、定时任务、生成类能力（受控开关）、
+出稿样式、出稿子系统（模板清单 / 产物详情 / 换模板 / 导出 / 改内容走对话菜单，系统开关仅 sys，别人的产物 404）、
+助手（清单 / 创建双形态 / 上架 / 导出）、记忆、智能任务（列表 / 详情）、定时任务、生成类能力（受控开关）、
 标书 / 代码工坊 / 科研（受控开关，含任务详情与导出）、好友、通讯录、组织与团队、库授权、角色矩阵（读 / 写）、
 用户管理（查 / 建 / 改 / 删 / 重置口令）、审批（查 / 裁决）、审计（查询 / 链校验）、数据大屏、模型配置 / 清单、
 系统状态 / 沙箱 / 备份恢复 / 导航 / MCP / 内置提示词、通知、授权状态、产物与附件下载、技能与专家卡片。
@@ -28,6 +29,7 @@ sys/restore 用不存在的备份名让 sys 落 404）；没有第 6 元素的�
     他们自己名下的库（夹具给每个角色都建了库）：拦在菜单闸门（403），不是「库不存在」（404）。
   - 库清单接口只认「知识库」菜单（此前还认 chat / bid / research / sched / org，其中 org / sched 是业务角色的恒有菜单，
     关了知识库菜单照样列得出库名）；另放行保密管理员——它没有业务菜单，但组织页给团队授权前要在这里选库。"""
+import os
 import secrets
 import shutil
 import tempfile
@@ -38,7 +40,7 @@ from sqlalchemy import select
 
 import hh_client
 from hanhai_server import config as cfg
-from hanhai_server import db
+from hanhai_server import db, sandbox
 from hanhai_server.main import app
 from hh_client import ROLES, call, run, wipe_kb_rows
 
@@ -74,6 +76,21 @@ ENDPOINTS = [
     # —— 对话 / 出稿 ——
     ("GET", "/api/chat/history", None, "menu:chat", "routers/chat.py history：require_menu('chat')"),
     ("GET", "/api/styles", None, "login", "routers/chat.py styles：Depends(current_user)（样式包清单，不含业务内容）"),
+    # —— 出稿子系统（D164）：五个业务接口挂对话菜单（产物是在对话里出的，与 /chat/todoc 同一道闸门）。过了闸门的格子用
+    #    夹具给的旧版产物（没有源）：模板清单不带 format、三个动作碰上旧版产物，都卡在业务校验落 400——行为细节在
+ #    test_docstudio_api；别人的产物 404 见 test_docstudio_actions_only_reach_your_own_products。系统开关两个接口仅 sys ——
+    ("GET", "/api/docstudio/templates", None, "menu:chat", {"user": 400, "data": 400, "scene": 400},
+     "routers/docstudio.py docstudio_templates：require_menu('chat')（D164；不带 format 过闸门后 400）"),
+    ("GET", "/api/docs/{job}", None, "menu:chat",
+     "routers/docstudio.py doc_info：require_menu('chat')；本人名下的产物回详情（夹具里是旧版产物，source_kind = legacy）"),
+    ("POST", "/api/docstudio/restyle", lambda c, r: {"job_id": c.job[r], "template": "zhidu"}, "menu:chat",
+     {"user": 400, "data": 400, "scene": 400},
+     "routers/docstudio.py doc_restyle：require_menu('chat')；旧版产物没有源，过闸门后 400（不调模型、不进沙箱）"),
+    ("POST", "/api/docstudio/export", lambda c, r: {"job_id": c.job[r], "format": "pdf"}, "menu:chat",
+     {"user": 400, "data": 400, "scene": 400}, "routers/docstudio.py doc_export：require_menu('chat')；旧版产物 400"),
+    ("POST", "/api/docstudio/revise", lambda c, r: {"job_id": c.job[r], "feedback": "补上报销要附的单据"}, "menu:chat",
+     {"user": 400, "data": 400, "scene": 400},
+     "routers/docstudio.py doc_revise：require_menu('chat')；旧版产物在调用模型之前就被拒（400），不调模型"),
     ("GET", "/api/agents", None, "menu:assistant,chat,sysset",
      "routers/agents.py list：require_menu('assistant','chat','sysset')（系统管理员在系统设置里管技能）"),
     ("POST", "/api/agents", lambda c, r: {"kind": "skill", "name": f"矩阵建-{r}", "desc": "矩阵",
@@ -176,6 +193,10 @@ ENDPOINTS = [
     ("PUT", "/api/nav/sites", lambda c, r: {"sites": []}, "role:sys", "routers/nav.py set_sites：require_role('sys')"),
     ("GET", "/api/mcp/servers", None, "role:sys", "routers/admin.py：require_role('sys')"),
     ("GET", "/api/admin/builtin-prompt", None, "role:sys", "routers/admin.py：require_role('sys')（D146）"),
+    ("GET", "/api/admin/docstudio-settings", None, "role:sys",
+     "routers/docstudio.py docstudio_settings_get：require_role('sys')（D164 新出稿开关，默认关）"),
+    ("POST", "/api/admin/docstudio-settings", lambda c, r: {"enabled": False}, "role:sys",
+     "routers/docstudio.py docstudio_settings_set：require_role('sys')（写开关并审计 docstudio_settings_set；这里写回默认的关）"),
     ("GET", "/api/llm/models", None, "login", "routers/admin.py：Depends(current_user)（按人过滤后的模型清单）"),
     ("GET", "/api/license", None, "admin",
      "routers/admin.py license_status：函数体内判 u.role in config.ADMIN_ROLES（403「授权状态仅三员可见」，D97）"),
@@ -212,7 +233,7 @@ ROWS = [(role, i) for i in range(len(ENDPOINTS)) for role in ROLES]
 
 
 @pytest.fixture
-def ctx(clean_db):
+def ctx(clean_db, monkeypatch):
     """六角色账号（每人：一个私有库、一个已发布的库、两位已确认好友（一位已有共享）、
     一个自建技能、一条智能任务、一个带真实产物文件的出稿任务、一条带真实文件的附件登记、
     一张 assignee=role:<角色> 的待办审批单）+ 一个全局公开库 + 一支团队 + 一条全局技能
@@ -222,6 +243,10 @@ def ctx(clean_db):
     run(hh_client.seed_accounts([(FRIEND, "user"), (PAL, "user"),
                                  (VICTIM_DEL, "user"), (VICTIM_RESET, "user")]))
     tmpdir = tempfile.mkdtemp(prefix="hh_perm_")
+    # D164：出稿子系统的产物详情与三个动作会按任务号去找「源」与旧规格（uploads/sources、uploads/specs）。指到临时目录——
+    # 夹具的任务号很小，不指的话会去线上真实的 uploads 里找同号文件（还顺手在那里建目录），线上的源一存在这几行就不确定了
+    monkeypatch.setattr(sandbox, "SOURCE_DIR", os.path.join(tmpdir, "sources"))
+    monkeypatch.setattr(sandbox, "SPEC_DIR", os.path.join(tmpdir, "specs"))
 
     def _tmpfile(name):
         p = f"{tmpdir}/{name}"
@@ -280,6 +305,7 @@ def ctx(clean_db):
         shutil.rmtree(tmpdir, ignore_errors=True)
         wipe_kb_rows()
         run(_drop_setting("nav_sites"))
+        run(_drop_setting("docstudio_enabled"))     # POST /api/admin/docstudio-settings 那一格写过的开关
 
 
 async def _drop_setting(key):
@@ -347,6 +373,8 @@ def test_matrix_covers_six_roles_and_the_representative_interfaces(ctx):
     assert call(ctx.app, "GET", "/api/kb/spaces", None).status == 401
     assert call(ctx.app, "GET", "/api/sys/status", None).status == 401
     assert call(ctx.app, "GET", "/api/me", None).status == 401
+    assert call(ctx.app, "GET", "/api/docstudio/templates", None).status == 401       # D164：出稿子系统的两类接口同样要登录
+    assert call(ctx.app, "GET", "/api/admin/docstudio-settings", None).status == 401
 
 
 def test_controlled_switches_open_only_after_the_sec_grants_the_menu(ctx, monkeypatch):
@@ -433,3 +461,39 @@ def test_custom_role_gets_exactly_its_menus_and_no_admin_surfaces(ctx, monkeypat
                  ("GET", "/api/audit/logs"), ("GET", "/api/screen/metrics"), ("GET", "/api/sys/status"),
                  ("GET", "/api/sched"), ("GET", "/api/codelab/runtimes")):
         assert call(ctx.app, m, p, tok).status == 403, f"自定义角色不该进得去：{p}"
+
+
+def test_docstudio_actions_only_reach_your_own_products(ctx):
+    """出稿子系统（D164）的产物详情与三个动作只认产物所有者：别人的产物一律 404，响应与「不存在」逐字相同——
+    不泄露存在性。本人的旧版产物（没有源）过得了所有权检查、卡在业务校验（400），说明 404 确实发生在所有权这一步。
+    保密管理员没有对话菜单，先被闸门拦下（403），连存在性都探不到——它的监督通道是 /api/jobs/{id}/artifact
+    （矩阵另有行），不在这几个接口上。被拒的请求不建任务、不落审计。"""
+    user, sec = ctx.accounts["user"].token, ctx.accounts["sec"].token
+    mine, theirs, ghost = ctx.job["user"], ctx.job["data"], 987654321
+    calls = [("GET", "/api/docs/{j}", None),
+             ("POST", "/api/docstudio/restyle", {"job_id": 0, "template": "zhidu"}),
+             ("POST", "/api/docstudio/export", {"job_id": 0, "format": "pdf"}),
+             ("POST", "/api/docstudio/revise", {"job_id": 0, "feedback": "补上报销要附的单据"})]
+
+    def go(token, jid, method, path, body):
+        return call(ctx.app, method, path.format(j=jid), token, json_body={**body, "job_id": jid} if body else None)
+
+    for method, path, body in calls:
+        foreign, missing = go(user, theirs, method, path, body), go(user, ghost, method, path, body)
+        assert foreign.status == 404 and missing.status == 404, (method, path, foreign.text, missing.text)
+        assert foreign.json == missing.json == {"detail": "产物不存在"}, (method, path, foreign.text)
+        own = go(user, mine, method, path, body)                 # 本人：详情照回（旧版产物 source_kind = legacy）；动作 400
+        assert own.status == (200 if method == "GET" else 400), (method, path, own.text)
+        assert go(sec, mine, method, path, body).status == 403, (method, path)   # 保密员：没有对话菜单，闸门先拦
+    assert go(user, mine, "GET", "/api/docs/{j}", None).json["source_kind"] == "legacy"
+
+    def state():
+        async def go_():
+            async with db.async_session() as s:
+                acts = [r.action for r in (await s.execute(select(db.AuditLog))).scalars().all()
+                        if str(r.action).startswith("doc_")]
+                jobs = [j.id for j in (await s.execute(select(db.DocJob))).scalars().all()]
+                return acts, jobs
+        return run(go_())
+    acts, jobs = state()
+    assert acts == [] and len(jobs) == len(ROLES), (acts, jobs)     # 被拒的请求：不落审计、不建任务（夹具的六条产物任务原样）

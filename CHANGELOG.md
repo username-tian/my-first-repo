@@ -3,6 +3,61 @@
 本格式遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 完整决策背景见 [docs/decisions.md](docs/decisions.md)（D1–D164）。
 
+## [0.9.82] - 2026-12-04
+
+> 出稿子系统重做（D164）的第 1–2 期交付：源与产物分离、模型只写 Markdown、意图靠明确操作。系统开关 `docstudio_enabled`
+> **默认关**——关着的时候对话行为与 0.9.81 逐项一致（开关关闭态回归 49 项全过），打开后对话里点名出文件的话先判意图，
+> 写稿只写 Markdown 内容，版式由内置模板决定。验收数字见 docs/decisions.md 的 D164（二）。
+
+### 新增
+- **新出稿路径（对话编排 `chat.py::_docstudio_turn` + `docstudio/intent.py` + `docstudio/composer.py` + `docstudio/service.py`）**：
+  开关打开时，像出稿的话交给意图判定（显式操作 → 确定性规则 → 一次很小的模型分类 → 反问，绝不猜着做）；新稿走「规划 → 分部分撰写
+  → 校验器 → 模板渲染」，产物事件与摘要与旧路径同形（带 `source_kind=docstudio`，历史回放靠 `artifact_source_kind`）。
+  定不下来的说法回反问 + 可点选项；改内容时没点到的部分逐字不变（拼接后逐字核对）。护栏测试钉住「chat.py 的编排段
+  不解析任何说法」（AST 护栏：无正则、无字面量比对，说法只在 docstudio.intent 一处）
+- **渲染引擎四件套（`docstudio/render/`，纯函数、不连库、不调模型）**：
+  - Word：Markdown → pandoc（套四套参考文档模板，公式转 Word 原生公式）→ python-docx 后处理（封面、目录域 + 实排页码回填、
+    页眉页脚与水印、表格列表图片）；找不到 pandoc 报中文 RenderError
+  - PPT：Markdown（版式标记）→ 演示规格（逐页校修裁剪，内容不丢）→ 现有版式引擎；降级 / 拆页 / 截断记告警
+  - PDF：Markdown → HTML + 四套 CSS 模板 → WeasyPrint（目录页码 CSS target-counter 一遍排出，排版过程只认本地资源）→
+    降级 LibreOffice 两遍法 → 都没有则中文 RenderError；成品做可重复归一。**修掉了旧稿的降级链反逻辑**
+    （weasyprint 缺失时永不降级）；Windows 受限沙箱里 soffice 是孙进程会闪退（实测 3221226505），沙箱 worker 给 PDF 加了
+    与按规格出稿同一口径的 fpdf2 重排兜底，文头下如实标「版式重排」
+  - Excel：源的 markdown 字段装表格规格 JSON → xlsx_layouts（活公式 / 原生图表），时间戳归一化（同输入同字节）
+- **产物卡三个明确操作（前端 `DocStudioOps.vue`）**：换模板（模板预览弹窗）、导出为…、修改（意见弹窗）；旧产物置灰并提示
+  「重新生成后才能换模板 / 改内容」；`GET /api/docs/{id}` 给 can_restyle / can_export / can_revise；系统设置页「新出稿」开关卡
+  （仅系统管理员，默认关，失败自动拨回）
+- **沙箱任务类型 `docstudio`（`sandbox.spawn_docstudio` / worker 分派）**：源随任务号落盘（`uploads/sources/`），
+  docx / pdf 走 convert 类、pptx / xlsx 走 render 类；`worker_env(pandoc=True)` 在 chatspec 白名单的 PATH 末尾追加登记的
+  pandoc 目录（`HANHAI_PANDOC` / `HANHAI_PANDOC_DIRS`，启动时登记，不透传任何 HANHAI_* 变量）；soffice 由 `_run_job`
+  探测后经任务参数下发（docx 目录页码回填 / pdf 转换降级用），完整隔离的只读挂载带上 LibreOffice 目录树；
+  worker 失败收口成中文（stderr 末行），stdout 不报产物、不留半截文件；占位包加载保持「平台业务模块在 worker 里导不进来」
+- **模型注册表加「出稿能力」`docgen_level`**（auto / strong / weak，默认 auto；改内容与写稿按它决定重型路径触发）
+- **7 条新路由**（`GET /api/docstudio/templates`、`GET /api/docs/{job_id}`、`POST /api/docstudio/restyle|export|revise`、
+  `GET|POST /api/admin/docstudio-settings`）：业务五个挂「对话」菜单，设置两个仅系统管理员（写审计）；别人的产物一律 404
+- **Docker 镜像带 pandoc**：三个 Dockerfile 各加一层（装不上只告警不挡构建），compose 透传 `HANHAI_PANDOC`，
+  部署文档写明配置方式；SECURITY.md 补 PATH 白名单口径
+
+### 测试
+- 全量单测 1926 项：1921 通过、5 跳过（docstudio 全家 320 项全绿，含「编排段不解析说法」的 AST 护栏；跳过的是 4 项迁移用例
+  ——本机没设 `HANHAI_TEST_PG_*`，CI 的 PostgreSQL 16 里实跑——与 1 项 WeasyPrint 主路径用例，本机缺 Pango）；
+  `ruff check hanhai_server code/tests` 0 告警；`npm run lint` 0 错误 0 警告
+- 隔离实例 8765（0.9.82 代码，开关打开）：新路径端到端 8 组全过——新稿（28.9 秒，31 个标题，封面 / 目录 / 实排页码）、
+  换模板（内容逐段相同，渲染 6.4–7.6 秒）、导出 PDF（版式重排兜底如实标注）、改内容（意见点到的字句进了新版本）、
+  对话换模板（11.4 秒不调模型）、反问、PPT（14 页）；旧产物换模板被拒（400 中文说明）；三种格式样张 PNG 目检通过
+- **开关关闭态回归**：换风格 17 项、Word / PDF / Excel 流水线 32 项全过——与 0.9.81 逐项一致
+- **意图评测（`tests/docstudio_intent_eval.py`，真模型）**：glm-5.3-flash 与本地 qwen3-4b 在 65 条回归表 + 17 条盲测集上
+  **全部判对（36/36 + 32/32，100%）**，零「猜着做」、该反问的全反问了——验收线 ≥ 95% 达标，小模型不掉链子
+- 小模型差距量化（6 条需求 × glm-5.3-flash / qwen3-4b / qwen3-30b-a3b / qianwe27b 串行，`_tmp/zcode_fix_20261202/dm_quant.py`）：
+  **24 / 24 全部成稿，校验错误全 0、自动修全 0**，结构完整（Word 6–9 章、PPT 4 章带摘要页），篇幅相当（1.5k–7.2k 字），
+  耗时 20–55 秒；本地 4B / 27B / 30B 的产物质量与 glm-5.3-flash 同一水平——对比换血前（12-03 线上实测）：4B 规划 2 分钟
+  不出大纲、产物 5–8 页 / 每页 60–150 字。骨架命中一项的计算口径有误（命中的是文种名不是章节名），数字不采信，已记入待修
+
+### 修复
+- **PDF 引擎降级链反逻辑**（旧稿遗留，主线接管时修）：`missing` 里「weasyprint 不可用」恒为真导致有 LibreOffice 也直接报
+  「没有安装组件」——改成两条路都走不通才报错；f-string 表达式带反斜杠的 py311 SyntaxError 一并清掉
+  （引擎模块导入只许 ImportError 失败，否则整个导入链在 py311 / CI / 镜像上崩）
+
 ## [0.9.81] - 2026-12-04
 
 > 独立打分第 1 轮给 0.9.79 打 74 分，补分清单见 `docs/reports/score-2026-12-04-第1轮.md` §5。这一版把清单甲档（工作量小、拿分多）

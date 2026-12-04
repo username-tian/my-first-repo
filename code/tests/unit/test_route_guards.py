@@ -201,6 +201,27 @@ def test_deferred_entries_keep_their_guards():
         assert actual == guard, f"{m} {p} 的守卫链变了：登记 {guard!r}，实际 {actual!r}。若是有意收紧请更新本表；若是删弱请恢复守卫"
 
 
+# D164 出稿子系统的七条新路由：全部进权限矩阵（矩阵行逐角色断言 200 / 403 / 400），这里再钉住守卫链本身——
+# 降级成裸登录、把系统开关换到菜单闸门、把业务接口换到角色白名单，都直接红
+DOCSTUDIO_GUARDS = {
+    "current_user + menu(('chat',))": [
+        ("GET", "/api/docstudio/templates"), ("GET", "/api/docs/{job_id}"),
+        ("POST", "/api/docstudio/restyle"), ("POST", "/api/docstudio/export"), ("POST", "/api/docstudio/revise")],
+    "current_user + role(('sys',))": [
+        ("GET", "/api/admin/docstudio-settings"), ("POST", "/api/admin/docstudio-settings")],
+}
+
+
+def test_docstudio_routes_keep_their_guards_and_stay_in_the_matrix():
+    """出稿子系统（D164）：五个业务接口挂对话菜单（require_menu('chat')，与 /chat/todoc 同一道闸门——三员 403），
+    两个系统开关接口仅系统管理员（require_role('sys')）；七条都已在权限矩阵里有一行（行为断言在那边）。"""
+    table = {(m, p): g for m, p, g in GUARDS}
+    for guard, routes in DOCSTUDIO_GUARDS.items():
+        for key in routes:
+            assert table.get(key) == guard, f"{key} 的守卫链应为 {guard!r}，实际 {table.get(key)!r}"
+            assert any(m == key[0] and _match(p, key[1]) for m, p in MATRIX_PATHS), f"{key} 应在权限矩阵 ENDPOINTS 里有一行"
+
+
 @pytest.mark.parametrize(("m", "p", "why"), PUBLIC, ids=[f"{m} {p}" for m, p, _w in PUBLIC])
 def test_public_endpoints_are_public_on_purpose(m, p, why):
     """白名单接口当前确实无守卫（理由 why 仅作文档；真正的断言在 test_no_unguarded_api_route）。"""

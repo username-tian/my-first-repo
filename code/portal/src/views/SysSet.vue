@@ -153,6 +153,20 @@
         <el-alert v-if="dgMissingText" type="warning" :closable="false" show-icon :title="dgMissingText" style="margin-top:6px" />
       </div>
 
+      <!-- D164 新出稿：对话出稿走「先判意图 → 写 Markdown 源 → 内置模板渲染」，默认关（关＝行为与现在完全一致）。
+           仅系统管理员；403 / 接口未上线时整卡置灰并提示「接口未就绪」，不报红 -->
+      <div class="hh-card hh-card--roomy panel" :class="{ off: !ds.ready }">
+        <div class="phd">
+          <h3>新出稿（对话出稿走 Markdown 源 + 模板渲染）</h3>
+          <span class="hh-hint" style="margin-top:0;flex:1;min-width:0">打开后新出稿的产物卡上有「换模板 / 导出为… / 修改」三个明确操作</span>
+          <el-switch v-model="ds.enabled" :loading="dsSaving" :disabled="!ds.ready || dsSaving" @change="setDsEnabled" />
+        </div>
+        <div class="hh-hint" style="margin-bottom:6px">打开后，对话里点名出文件的话先判意图，写稿只写 Markdown 内容，版式由内置模板决定。</div>
+        <div class="hh-hint" style="margin:0">
+          关闭时出稿行为与现在完全一致（默认关）。<template v-if="!ds.ready">接口未就绪：新版出稿服务未上线或当前账号无权管理，开关暂不可用。</template>
+        </div>
+      </div>
+
       <!-- 添加/编辑模型（Cherry 式配置弹窗：类型目录 + 专属端点 + 参数胶囊 + 测试连接） -->
       <el-dialog v-model="mdlDlg" :title="mdlIdx >= 0 ? `编辑模型 · ${models[mdlIdx]?.name || ''}` : '添加模型'" width="580">
         <el-form label-position="top" class="mdlform" @submit.prevent>
@@ -446,7 +460,7 @@ import { confirmDanger } from '../ui'
 const restoring = ref(false), delBusy = ref(-1)   // 恢复数据库 / 删除模型 的进行中标志
 import { api, setDocWm as setDocWmApi, getBuiltinPrompt, setBuiltinPrompt,
   getKbScopeMode, setKbScopeMode, getSysSandbox, setSandboxLimits, sweepSandbox,
-  getDocgenSettings, setDocgenSettings } from '../api'
+  getDocgenSettings, setDocgenSettings, getDocstudioSettings, setDocstudioSettings } from '../api'
 import store from '../store'
 
 const tab = ref('llm')
@@ -606,6 +620,7 @@ onMounted(async () => {
   loadOps()                                    // D110：开箱引导需要 st（文档计数），进页即拉（ops 页签再点时幂等重拉）
   loadBuiltinPrompt()                          // D146：内置提示词（接口自己吞错：非 sys / 旧后端时面板留空）
   loadDocgen()                                 // D159：出稿分工（同上，整卡不可点）
+  loadDocstudio()                              // D164：新出稿开关（403 / 未上线时整卡置灰提示「接口未就绪」）
   loadScopeMode()                              // D149：选库口径（同上，非 sys 时单选不可点）
   sbTimer = setInterval(() => { if (tab.value === 'ops' && sb.value) loadSandbox() }, 10000)   // D150：运维页签上每 10 秒刷新沙箱占用
   try {
@@ -719,6 +734,27 @@ async function saveDocgen() {
     dgTake(await setDocgenSettings({ complex: dg.value.complex, fast: dg.value.fast, enabled: dg.value.enabled }))
     ElMessage.success('出稿分工已保存，下一轮提问起生效')
   } catch (e) { ElMessage.error(String(e.message || e)) } finally { dgSaving.value = false }
+}
+
+// D164 新出稿开关：enabled = 开关当前值；ready = 接口给过数据（403 / 未上线时整卡置灰提示「接口未就绪」，不报红）
+const ds = ref({ ready: false, enabled: false })
+const dsSaving = ref(false)
+async function loadDocstudio() {
+  try {
+    const r = await getDocstudioSettings()
+    ds.value = { ready: true, enabled: !!r.enabled }
+  } catch (e) { ds.value = { ready: false, enabled: false } }
+}
+async function setDsEnabled(on) {
+  dsSaving.value = true
+  try {
+    const r = await setDocstudioSettings(on)
+    ds.value = { ready: true, enabled: !!r.enabled }
+    ElMessage.success(`新出稿已${r.enabled ? '打开' : '关闭'}，下一轮出稿起生效`)
+  } catch (e) {
+    ElMessage.error(String(e.message || e))
+    ds.value.enabled = !ds.value.enabled   // 保存失败把开关拨回
+  } finally { dsSaving.value = false }
 }
 
 // D150 沙箱面板：sb=接口全貌；sbForm=限额表单（与 sb.limits 同步）；SB_KINDS=四类任务的 (值, 中文名)
@@ -898,6 +934,8 @@ async function testLlm() {
 .panel { margin-top: 14px; }
 .panel:first-of-type { margin-top: 0; }
 .panel h3 { font-size: 14px; font-weight: 600; margin-bottom: 10px; }
+.panel.off { opacity: .68; }          /* D164：接口未就绪时新出稿卡置灰 */
+.panel.off .phd h3 { color: var(--hh-text3); }
 .phd { display: flex; align-items: center; gap: 10px; margin-bottom: 14px; }
 .phd h3 { margin-bottom: 0; }
 .wmrow { margin-left: auto; display: flex; align-items: center; gap: 6px; }

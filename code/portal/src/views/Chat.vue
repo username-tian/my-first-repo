@@ -158,16 +158,23 @@
                     <div v-if="m.filtered_out" class="cite fgate">已滤除 {{ m.filtered_out }} 条与问题无关的内容</div>
                   </div>
 
-                  <!-- 产物卡：点卡片在右侧产物区打开；右侧图标钮直接下载；卡下一行写版式 / 水印（D139） -->
+                  <!-- 产物卡：点卡片在右侧产物区打开；右侧图标钮直接下载；卡下一行写版式 / 水印（D139）。
+                       D164：新出稿产物（source_kind=docstudio）加「换模板 / 导出为… / 修改」三个明确操作（点击时再查权威 can_*）；
+                       旧版产物（legacy）不显示，卡片悬停提示重新生成后才能换模板 / 改内容 -->
                   <template v-if="m.artifact">
                     <div class="artcard">
-                      <button type="button" class="art" :title="canPreview(m.artifact) ? '预览' : '在产物区打开'" @click="openArt(m.artifact)">
+                      <button type="button" class="art" :title="artTitle(m.artifact)" @click="openArt(m.artifact)">
                         <span class="fi" :class="fiKind(m.artifact.ext)"><el-icon :size="17"><component :is="fiIcon(m.artifact.ext)" /></el-icon></span>
                         <span class="ainfo"><b>{{ artLabel(m.artifact) }}</b><small>{{ fiLabel(m.artifact.ext) }}<template v-if="m.artifact.label"> · {{ m.artifact.label }}</template></small></span>
                       </button>
                       <button class="hh-iconbtn" type="button" title="下载" :disabled="dlBusy" @click="dlArt(m.artifact)">
                         <el-icon :class="{ 'is-loading': dlBusy }"><Download /></el-icon>
                       </button>
+                    </div>
+                    <div v-if="canDocOps(m.artifact)" class="artops">
+                      <button type="button" class="artop" title="同一份内容换内置模板重新排版（不调模型、不改内容）" @click="openDocOp('restyle', m)">换模板</button>
+                      <button type="button" class="artop" title="同一份内容换格式导出（Word / PDF / PPT / Excel）" @click="openDocOp('export', m)">导出为…</button>
+                      <button type="button" class="artop" title="填一句修改意见，平台改写内容后重新出稿" @click="openDocOp('revise', m)">修改</button>
                     </div>
                     <div v-if="artNote(m.artifact)" class="artnote">{{ artNote(m.artifact) }}</div>
                   </template>
@@ -221,6 +228,9 @@
                 </div>
               </template>
             </div>
+
+            <!-- D164：产物卡动作（换模板 / 导出 / 修改）提交后的系统小字，样式与产物提示一致 -->
+            <div v-for="(n, k) in sysNotes" :key="'sn' + k" class="sysnote">{{ n }}</div>
           </div>
 
           <!-- D151 工作文件：本任务最近一份文件型产物（转换 / 修改 / 脚本的输出）——不用重新上传，直接说「把 X 改成 Y」
@@ -305,6 +315,9 @@
         <el-button type="primary" :loading="sk.saving" @click="saveSkill">保存</el-button>
       </template>
     </el-dialog>
+
+    <!-- D164 出稿子系统：产物卡「换模板 / 导出为… / 修改」的弹窗（提交成功后由 onDsSubmitted 更新产物卡） -->
+    <DocStudioOps ref="dsOps" @submitted="onDsSubmitted" />
   </div>
 </template>
 <script setup>
@@ -332,6 +345,7 @@ import store from '../store'
 import { useCaps } from '../caps'
 import { SKILL_ICON, SKILL_EXAMPLE, EXPERT_ICON } from '../scenes'
 import PromptBox from '../components/PromptBox.vue'
+import DocStudioOps from '../components/DocStudioOps.vue'
 
 marked.setOptions({ breaks: true })
 
@@ -879,7 +893,8 @@ function applyHistory(d, live = false) {
       : m.meta?.artifact_job_id
       ? { id: m.meta.artifact_job_id, name: m.meta.artifact_name || '产物', ext: m.meta.artifact_ext || 'docx',
           style: m.meta.artifact_style || '', wm: m.meta.artifact_wm, label: m.meta.artifact_label || '',
-          note: m.meta.artifact_note || '' } : null,   // D139：版式/水印随卡回显
+          note: m.meta.artifact_note || '',
+          source_kind: m.meta.artifact_source_kind || m.meta.source_kind || '' } : null,   // D139：版式/水印随卡回显；D164：新出稿标记（chat.py 落 meta.artifact_source_kind，仅新出稿产物有此键；source_kind 为旧后端兜底）
     charts: m.meta?.charts || [],
     // D140：序号与结束状态（升级前的消息 status=done）
     seq: m.seq || 0, status: m.status || 'done',
@@ -942,6 +957,7 @@ async function openConv(id) {
   clearAttach(true)
   skillSel.value = ''; kbSels.value = []; scene.value = 'qa'
   const live = !!d.phase && d.phase !== 'idle'   // 还在生成（离开页面后后台继续）：套完历史接续显
+  sysNotes.value = []                            // D164：动作回执小字随任务走，切换任务不把上一任务的小字带过来
   applyHistory(d, live)
   if (live) startResume(id)
   await nextTick()
@@ -954,6 +970,7 @@ function newChat() {
   editing.value = null
   convStyle.value = ''   // D141：新任务不继承别处选的版式
   ctxUpto.value = 0; ctxSummary.value = ''    // 精简状态随任务走，新任务清零
+  sysNotes.value = []                         // D164：动作回执小字同上
   openIds.value = []; activeId.value = null
   clearAttach(true)   // 新任务静默清空挂载附件（没附件就不提示）
   skillSel.value = ''; kbSels.value = []; scene.value = 'qa'   // 新任务＝干净的上下文（要依据的入口会自动再带上知识库）
@@ -1125,7 +1142,8 @@ async function stream(question, opts = {}) {
           ? { ...fileArt(ev.file_id, ev.name || '文件'), ext: (ev.ext || '').toLowerCase(), label: ev.label || '',
               note: ev.note || '', queue: Number(ev.queue_pos) || 0, style: ev.style || '', wm: ev.wm }
           : { id: ev.job_id, name: ev.name, ext: ev.ext || 'docx', style: ev.style || '', wm: ev.wm, label: ev.label || '',
-              note: ev.note || '', queue: Number(ev.queue_pos) || 0 }
+              note: ev.note || '', queue: Number(ev.queue_pos) || 0,
+              source_kind: ev.source_kind || '' }   // D164：docstudio=新出稿产物（产物卡显示换模板 / 导出 / 修改），旧路径没有这个字段
         a._style = ev.style || ''
         // 版式与产物区只跟着「用户正在看的任务」走：产物帧在 answered 之后才到，那时界面已解锁、用户可能已切到
         // 别的任务（或本页已卸载）——迟到的帧不许改掉别的任务的版式、把产物区弹开
@@ -1292,6 +1310,42 @@ async function pickStyle(m, id) {
   const fmt = ext === 'pptx' || ext === 'ppt' ? (caps.ppt ? 'ppt' : 'docx')
     : (['docx', 'pdf', 'xlsx'].includes(ext) ? ext : 'docx')
   await toDocMsg(m, fmt)
+}
+
+// ---------- D164 出稿子系统：产物卡上的「换模板 / 导出为… / 修改」 ----------
+// 只对新出稿产物（source_kind=docstudio）显示；旧路径产物（无该字段 / legacy）不显示，
+// 悬停卡片可见说明。三个动作弹窗在 DocStudioOps 组件里，点击时才查 /api/docs/{id} 拿权威 can_*。
+const DS_ACTION_TEXT = { restyle: '换模板', export: '导出', revise: '修改' }
+const sysNotes = ref([])          // 动作提交后的系统小字（本会话内的回执，刷新后以产物卡与审计为准）
+const dsOps = ref(null)
+let dsTargetMsg = null            // 提交成功后要把哪条消息的产物卡更新为新任务
+/** 新出稿产物才有三个明确操作（文件型产物 src=file 永远没有） */
+const canDocOps = a => !!a && !a.src && !!a.id && a.source_kind === 'docstudio'
+/** 卡片悬停提示；旧版出稿产物顺带说明为什么没有换模板 / 修改入口 */
+function artTitle(a) {
+  const base = canPreview(a) ? '预览' : '在产物区打开'
+  if (a && !a.src && a.id && a.source_kind !== 'docstudio') return base + '（这份是旧版出的，重新生成后才能换模板 / 改内容）'
+  return base
+}
+function openDocOp(action, m) {
+  if (!m.artifact?.id) return
+  dsTargetMsg = m
+  dsOps.value?.open(action, m.artifact)
+}
+/** 动作提交成功：产物卡更新为新任务（排队 / 可下载走现有产物机制），对话区追加一条系统小字 */
+function onDsSubmitted({ action, job }) {
+  const label = DS_ACTION_TEXT[action] || action
+  const m = dsTargetMsg
+  dsTargetMsg = null
+  if (m && m.artifact && job?.id != null) {
+    m.artifact = { ...m.artifact, id: job.id, name: job.name || m.artifact.name,
+      ext: (job.ext || m.artifact.ext || 'docx').toLowerCase(),
+      label: job.label || '', style: job.style || m.artifact.style, wm: m.artifact.wm,
+      queue: Number(job.queue_pos) || 0, source_kind: 'docstudio', note: '' }
+    if (!disposed && msgs.value.includes(m)) openArt(m.artifact)
+  }
+  sysNotes.value.push(`已提交${label}（任务号 ${job?.id ?? '—'}），完成后可下载`)
+  if (!disposed) nextTick(() => logEl.value?.scrollTo({ top: 1e9 }))
 }
 
 // ---------- 存为技能（D26）：总结本次对话 → 自建技能 ----------
@@ -1476,6 +1530,14 @@ onMounted(async () => {
 .ainfo b { display: block; max-width: 240px; font-size: 13px; font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ainfo small { font-size: 11.5px; color: var(--hh-text3); }
 .artnote { margin-top: 6px; font-size: 12px; line-height: 1.5; color: var(--hh-text2); }
+/* D164 产物卡上的出稿操作（换模板 / 导出为… / 修改）与动作回执小字 */
+.artops { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+.artop { padding: 3px 12px; border: 1px solid var(--hh-border); border-radius: 999px; background: var(--hh-surface);
+  color: var(--hh-text2); font-family: inherit; font-size: 12px; cursor: pointer;
+  transition: border-color var(--hh-t) var(--hh-ease), color var(--hh-t) var(--hh-ease), background-color var(--hh-t) var(--hh-ease); }
+.artop:hover, .artop:focus-visible { border-color: var(--hh-primary); color: var(--hh-primary); background: var(--hh-primary-tint); outline: none; }
+.sysnote { font-size: 12px; line-height: 1.6; color: var(--hh-text2); }
+.sysnote::before { content: "· "; color: var(--hh-text3); }
 /* 操作行 */
 .ops { display: flex; align-items: center; gap: 2px; margin-top: 6px; margin-left: -6px; }
 .hh-iconbtn.is-set { color: var(--hh-primary); }   /* D141：已选非默认版式时画笔高亮 */

@@ -43,6 +43,12 @@ RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-ins
 RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends libreoffice-draw \
     || DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends libreoffice-pdfimport \
     || echo "WARN: PDF import filter unavailable"; rm -rf /var/lib/apt/lists/*
+# D164：出稿子系统（docstudio）的 Word 引擎用 pandoc 把规范 Markdown 套模板转成 .docx——独立程序，在沙箱 worker 里
+# 调用、不联网、不链接。apt 装在 /usr/bin，本来就在渲染 worker 的 PATH 白名单里，不必配 HANHAI_PANDOC。
+# 单独一层、装不上不挡构建（pandoc 的许可能否随交付包分发待用户确认，见 docs/decisions.md D164）：缺了只是
+# 按源出 Word 如实报「本机没有安装文档转换组件 pandoc」，其余格式不受影响。确定不带就删掉这一层
+RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends pandoc \
+    || echo "WARN: pandoc unavailable - docstudio Word export will report it is not installed"; rm -rf /var/lib/apt/lists/*
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 COPY hanhai_server ./hanhai_server

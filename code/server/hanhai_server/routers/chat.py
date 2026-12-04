@@ -2037,6 +2037,85 @@ def _spec_note(kind: str, res) -> str:
     return f"有 {len(bad)} 个部分的篇幅与规划目标相差超过三成，说一声可以单独扩写或精简：" + "；".join(str(x) for x in bad[:2])
 
 
+# ============================ D164：新出稿路径（对话编排） ============================
+# 系统开关 docstudio_enabled 打开后，像出稿的话先交给 docstudio.intent 判定（显式操作 → 确定性规则 → 一次很小的模型分类 →
+# 反问），这里只做编排：意图 → 内容生产（docstudio.composer）→ 渲染任务（docstudio.service）→ 产物事件 + 摘要。
+# 本段与 gen() 里的 _docstudio_turn 不解析任何说法——出稿意图的说法只在 docstudio.intent 里有一份
+# （护栏：tests/unit/test_docstudio_chat_turn.py）。
+_DS_LABEL = {"docx": "生成 Word 文档", "pdf": "生成 PDF 文档", "pptx": "生成演示文稿", "xlsx": "生成 Excel 表格"}
+_DS_NAME = {"docx": "Word 文档", "pdf": "PDF 文档", "pptx": "演示文稿", "xlsx": "Excel 工作簿"}
+_DS_EXPORT = {"docx": "导出成 PDF", "pdf": "导出成 Word 文档", "pptx": "导出成 PDF", "xlsx": "导出成 Word 文档"}   # 下一句的选项，规则层认得出
+_DS_FMT_WORD = {"docx": "Word 文档", "pdf": "PDF", "pptx": "PPT", "xlsx": "Excel 表格"}     # 反问「导出成哪种格式」时的选项文字
+_DS_DEFAULT = "docx"          # 意图是新稿却没点名格式（也没有上一份可沿用）时的格式
+
+
+def _ds_outline(fmt: str, markdown: str) -> dict:
+    """规范 Markdown（docstudio 的源）的骨架：标题、总字数、表格数、章（标题 / 字数 / 演示里这一章的页数）。"""
+    out = {"title": "", "chars": 0, "tables": 0, "chapters": []}
+    cur, in_table = None, False
+    for ln in (markdown or "").splitlines():
+        s = ln.strip()
+        if not s:
+            in_table = False
+            continue
+        if s.startswith("# ") and not out["title"]:
+            out["title"] = s[2:].strip()
+        elif s.startswith("## "):
+            cur = {"heading": s[3:].strip(), "chars": 0, "pages": 0}
+            out["chapters"].append(cur)
+        elif s.startswith("### ") and fmt == "pptx":
+            out["pages"] = out.get("pages", 0) + 1
+            if cur is not None:
+                cur["pages"] += 1
+        elif s.startswith("|"):
+            if not in_table:
+                out["tables"] += 1
+            in_table = True
+        else:
+            in_table = False
+            n = len(re.sub(r"[*_`>#\s|]", "", s))
+            out["chars"] += n
+            if cur is not None:
+                cur["chars"] += n
+    return out
+
+
+def _ds_pages(markdown: str) -> tuple[int, list[str]]:
+    """演示稿的页数与「Markdown → 规格」时的告警（版式降级、超长裁剪），算不出来给 0。"""
+    try:
+        from ..docstudio.render.pptx import build_deck
+        spec, warns = build_deck(markdown)
+        return int(_deck_pages(spec) or 0), [str(w) for w in (warns or []) if str(w).strip()]
+    except Exception:  # noqa: BLE001 —— 只为了摘要里的一句页数，算不出就不写
+        return 0, []
+
+
+def _ds_summary(fmt: str, markdown: str, warnings=None, by: str = "", template: str = "") -> str:
+    """新出稿路径交付后对话里给的内容（整份在文件里，对话只给骨架）：文档给每个章的字数，演示给每章几页；内容生产层与
+    「Markdown → 规格」的提示最多 3 条；改法提示与产物卡上的操作对得上。template 是模板的显示名。"""
+    o = _ds_outline(fmt, markdown)
+    title, tpl = o["title"] or _DS_NAME[fmt], (f"，模板《{template}》" if template else "")
+    if fmt == "pptx":
+        head = f"已生成《{title}》（演示文稿，{_ds_pages(markdown)[0]} 页，{len(o['chapters'])} 章{tpl}）。"
+    elif fmt == "xlsx":
+        head = f"已生成《{title}》（Excel 工作簿，{max(1, o['tables'])} 张表{tpl}）。"
+    else:
+        head = (f"已生成《{title}》（{_DS_NAME[fmt]}，正文 {o['chars']} 字，{len(o['chapters'])} 章"
+                + (f"、{o['tables']} 张表" if o["tables"] else "") + f"{tpl}）。")
+    out = [head]
+    if o["chapters"]:
+        out += ["", "**章节**", ""]
+        for c in o["chapters"][:8]:
+            out.append(f"- **{c['heading']}**（{c['pages']} 页）" if fmt == "pptx" else f"- **{c['heading']}**（{c['chars']} 字）")
+    notes = [str(w).strip() for w in (warnings or []) if str(w).strip()][:3]
+    if notes:
+        out += ["", "**说明**", ""] + [f"- {n[:120]}" for n in notes]
+    if by:
+        out += ["", by]
+    out += ["", "要改可以直接说，也可以用产物卡上的操作：换模板 / 导出为… / 修改。"]
+    return "\n".join(out)
+
+
 _CN_H2_TITLE = re.compile(r"^（[一二三四五六七八九十]{1,3}）")
 
 
@@ -2423,21 +2502,33 @@ async def _chat_stream_impl(body: ChatIn, u: User, _turn) -> StreamingResponse:
         prev_style = _pa.get("artifact_style") or ""
     # D151 平台直通：整句就是「转格式」或「把 X 改成 Y」时由平台直接做（见 _file_direct_route），不调模型、
     # 也不用先读附件全文
+    # D164：新出稿路径的开关（系统设置 docstudio_enabled，默认关）。在直通判定之前读，是因为开着的时候，
+    # 对产物说的「换个模板 / 美化一下」要交给意图判定（docstudio.restyle：换一套模板重渲染），不再走原地改文件；
+    # 这里只决定「要不要去问意图」，不决定动作（开关关着 = 行为与现在逐项一致）
+    _fmt = _explicit_fmt(query)
+    _new_doc = _wants_new_doc(query)
+    _ds_on = False
+    if body.scene != "data" and (_fmt or _new_doc or _style_words(query) or _wants_beautify(query)
+                                 or bool((_pa or {}).get("artifact_job_id"))):
+        try:
+            from ..docstudio.settings import enabled as _ds_enabled
+            _ds_on = bool(await _ds_enabled())
+        except Exception:  # noqa: BLE001 —— docstudio 包读不到 / 库不可用：按关处理
+            _ds_on = False
     _direct = _file_direct_route(u, file_rows, query)
     # D154 改格式直通：整句只是在说格式（换版式 / 字体 / 字号 / 行距 / 比例 / 动效 / 配色 …）→ 在这份文件上直接改，
     # 不调模型、不重新生成内容。没有附件 / 工作文件时取对话里最近一份平台出稿的产物
     # 0.9.81：「美化一下」这类只说外观的话也来找（接不接由 _style_route 按有没有规格决定：按规格出的成稿才换一套重渲染）
+    # D164：新出稿开着时，对产物说的样式话不找（交给意图判定）；用户上传的附件仍走原地改
     _job_file = None
     if _direct is None and len(query) <= 60 and (_style_words(query) or _wants_beautify(query)):
-        if not file_rows:
+        if not file_rows and not _ds_on:
             _job_file = await _last_job_file(conv_id, u.username, _user_msg_id)
         if file_rows or _job_file is not None:
             _own = file_rows[0] if file_rows else _job_file
             _from_art = file_rows == [_work_file] or _job_file is not None      # 用户上传的附件不带版式包；产物带
             _direct = _style_route(u, _own, query, (_pa or {}).get("artifact_style") or "" if _from_art else "",
                                    (_pa or {}).get("artifact_wm") if _from_art else None)
-    _fmt = _explicit_fmt(query)
-    _new_doc = _wants_new_doc(query)
     # 继承：像修改意见、没点名别的格式（或点名的就是上一份的格式，如「pdf的样式不好看」）→ 沿用上一份
     _inherit = (bool(prev_ext) and _wants_revise(query) and (not _fmt or _fmt == prev_ext)
                 and not _wants_no_doc(query) and not _new_doc and body.scene != "data")
@@ -2544,6 +2635,7 @@ async def _chat_stream_impl(body: ChatIn, u: User, _turn) -> StreamingResponse:
             _deckgen_on = bool(await _dg_enabled())
         except Exception:
             _deckgen_on = False
+    _prev_q = next((str(getattr(m, "content", "") or "") for m in reversed(hist) if m.role == "user"), "")   # 上一句（意图判定要看上下文）
     # D154：PDF 成稿换版式——PDF 不能原地改，按落库的原文重新出一稿（样式 / 水印 / 说明用上面刚解析好的本轮决策）
     if _direct is not None and _direct.get("rerender"):
         _rr_name = _direct["label"][len("重新出稿《"):-1].rsplit(".", 1)[0]
@@ -3056,6 +3148,201 @@ async def _chat_stream_impl(body: ChatIn, u: User, _turn) -> StreamingResponse:
                 return
             _deck.append({"kind": _kind, "spec": _spec, "res": _res, "art": _art, "title": _title})
 
+        # D164：新出稿路径。开关打开、这一轮像出稿的话（或上一轮有产物）才进来；接了这一轮 state["done"] = True，下面的旧流水线
+        # 与模型直出都不再走；没接（只要文字 / 续写 / 与出稿无关 / 写稿失败）state 留空，照旧往下走，不让用户空手
+        _ds_state: dict = {}
+
+        async def _docstudio_turn(state: dict):
+            from .. import bgtask as _bgtask
+            from .. import sbox
+            from ..docstudio import composer as _dsc, intent as _dsi, service as _dss
+            from ..docstudio.service import DocstudioError
+            from ..docstudio.source import DocSource
+
+            def _prog(text: str) -> str:
+                return f"data: {json.dumps({'type': 'progress', 'text': text}, ensure_ascii=False)}\n\n"
+
+            def _take(ans: str, **kw) -> None:
+                state.update(done=True, ans=ans, **kw)
+
+            def _art(job: dict, label: str) -> dict:
+                j = job["job"]
+                return {"src": "job", "id": j["id"], "name": j["name"], "ext": j["ext"], "label": label or j.get("label") or "",
+                        "note": "", "queue_pos": j.get("queue_pos") or 0, "style": j.get("style") or "", "wm": _wm,
+                        "source_kind": _dss.SOURCE_KIND}
+
+            _st = {"text": "", "t0": time.monotonic()}
+
+            async def _say(text: str) -> None:
+                _st["text"] = str(text or "")
+
+            async def _submit(make, tries: int = 4):
+                """提交渲染任务；沙箱满员按它给的秒数等一等再试（同 _deckgen_turn）。tries = 1 是不重试。"""
+                for k in range(tries):
+                    try:
+                        return await make()
+                    except sbox.SandboxBusy as e:
+                        if k == tries - 1:
+                            raise
+                        _wait = min(30, int(getattr(e, "retry_after", 20) or 20))
+                        await _say(f"排版服务排队中，约 {_wait} 秒后重试")
+                        await asyncio.sleep(_wait)
+
+            async def _go():
+                try:
+                    # 上一份产物：只认这个会话上一条带产物的回答（与 D139 继承同一口径）；旧路径出的产物没有源，三个动作都做不了
+                    prev, prev_job, legacy = {}, 0, False
+                    _pj = (_pa or {}).get("artifact_job_id")
+                    if _pj:
+                        try:
+                            _d = await _dss.describe(u, int(_pj))
+                        except Exception as e:  # noqa: BLE001 —— 取不到上一份的详情：按没有上一份处理
+                            log.info("docstudio 取上一份产物详情失败 job=%s: %s", _pj, type(e).__name__)
+                            _d = None
+                        if _d:
+                            prev_job, legacy = int(_pj), _d.get("source_kind") == _dss.LEGACY_KIND
+                            prev = {"format": _d.get("format") or "", "template": _d.get("template") or "",
+                                    "title": _d.get("title") or ""}
+                    if _prev_q:
+                        prev["query"] = _prev_q
+                    res = await _dsi.classify(query, prev=prev, chain=(await _dsc.default_chain("fast", u.username)) or None)
+                    act = res.action
+                    if res.by == _dsi.BY_ASK:
+                        opts = [o for o in (res.options or []) if o][:3]
+                        ans = res.ask or "你是想换模板、改内容，还是另做一份？"
+                        if opts:
+                            ans += "\n\n" + "\n".join(f"{i + 1}. {o}" for i, o in enumerate(opts))
+                        _take(ans, suggest=opts)                # 定不下来就反问，不猜着做；选项点回去是一次明确操作
+                        return
+                    if act in (_dsi.Intent.NONE, _dsi.Intent.TEXT_ONLY, _dsi.Intent.CONTINUE):
+                        return                                   # 与出稿无关 / 只要文字 / 续写：不接，照旧往下走
+                    if act in (_dsi.Intent.RESTYLE, _dsi.Intent.EXPORT, _dsi.Intent.REVISE):
+                        if not prev_job:
+                            return
+                        if legacy:
+                            _take("这份产物是旧版出的，没有留下可复用的源——重新生成一次，之后就能换模板、导出或改内容。", suggest=[])
+                            return
+                        if act == _dsi.Intent.REVISE and not (res.feedback or "").strip():
+                            _take("想改哪里？说一句具体的修改意见，比如「第二部分展开写细一点」「把标题改成……」。", suggest=[])
+                            return                               # 只选了「修改内容」这个动作，意见还没说
+                        tpls = _dss.templates(prev["format"])
+                        if act == _dsi.Intent.REVISE:
+                            await _say("正在按意见修改")
+                            job = await _submit(lambda: _dss.revise(u, prev_job, res.feedback.strip()), tries=1)
+                            _done = job["job"]
+                            notes = [str(w).strip() for w in (job.get("warnings") or []) if str(w).strip()][:3]
+                            ans = (f"已按你的意见改好《{_done['name']}》，重新排版成一版新的；右侧可预览、下载。"
+                                   + ("\n\n**说明**\n\n" + "\n".join(f"- {n[:120]}" for n in notes) if notes else ""))
+                        else:
+                            if act == _dsi.Intent.RESTYLE:
+                                ids = [t.get("id") for t in tpls]
+                                tpl = res.template if res.template in ids else ""
+                                if not tpl and ids:              # 没点名下一套：在清单里按顺序轮换
+                                    tpl = ids[(ids.index(prev["template"]) + 1) % len(ids)] if prev["template"] in ids else ids[0]
+                                await _say("正在换模板重新排版")
+                                job = await _submit(lambda: _dss.restyle(u, prev_job, tpl))
+                            else:
+                                fmt = res.format
+                                if not fmt or fmt == prev["format"]:
+                                    ok = [f for f in ((await _dss.describe(u, prev_job)).get("export_formats") or [])]
+                                    opts = [f"导出成 {_DS_FMT_WORD[f]}" for f in ok if f in _DS_FMT_WORD][:3]
+                                    _take("要导出成哪种格式？" + ("\n\n" + "\n".join(f"{i + 1}. {o}" for i, o in enumerate(opts)) if opts else ""),
+                                          suggest=opts)
+                                    return
+                                await _say(f"正在导出 {_DS_FMT_WORD.get(fmt, fmt)}")
+                                job = await _submit(lambda: _dss.export_doc(u, prev_job, fmt))
+                            _done = job["job"]
+                            _tn = next((str(t.get("name") or "") for t in tpls if t.get("id") == _done.get("style")), "")
+                            ans = (f"已把《{_done['name']}》换成《{_tn}》模板重新排版，内容没变、没有调模型；右侧可预览、下载。"
+                                   if act == _dsi.Intent.RESTYLE and _tn else
+                                   f"已把《{_done['name']}》导出成 {_DS_FMT_WORD.get(_done['ext'], _done['ext'])}；右侧可预览、下载。")
+                        state.update(done=True, ans=ans, art=_art(job, ""), tool=_done.get("label") or "新出稿",
+                                     suggest=[_DS_EXPORT.get(_done["ext"], "")])
+                        return
+                    # ---- 新稿：内容生产（模型只写 Markdown）→ 校验 → 提交渲染任务 ----
+                    fmt = res.format or prev.get("format") or _DS_DEFAULT
+                    if fmt not in _DS_LABEL or (file_rows and not file_ctx):
+                        return                                   # 读不出文字的附件：交给原流程去说明
+                    ids = [t.get("id") for t in _dss.templates(fmt)]
+                    tpl = res.template if res.template in ids else (ids[0] if ids else "")
+                    opts = {"toc": True, "cover": True}
+                    if fmt == "pptx":
+                        opts["pages_hint"] = _pages_hint(query)
+                    if body.wm is not None:
+                        opts["wm"] = body.wm
+                    plan = await _dsc.default_chain("complex", u.username)
+                    write = await _dsc.default_chain("fast", u.username)
+                    if not plan and not write:
+                        if body.model_auto:
+                            return                               # 这个账号没有可用的模型：交给原流程去回「没有可用模型」
+                        plan = write = build_chain(body.model, u.username)
+                    plan, write = plan or write, write or plan
+                    level = "auto"                               # 写稿模型的出稿能力（注册表 docgen_level：auto / strong / weak）
+                    _lvl = getattr(cfg, "model_docgen_level", None)
+                    if callable(_lvl):
+                        try:
+                            level = str(_lvl(str(write[0][0] or "")) or "auto")
+                        except Exception:  # noqa: BLE001 —— 查不到出稿能力按 auto
+                            level = "auto"
+                    extras = {"username": u.username, "title": _title_from_query(query)}
+                    if body.kb_ids != [] and (retr.get("records") or []):
+                        extras["kb"] = [{"doc_title": r.get("doc_title"), "page_no": r.get("page_no"),
+                                         "content": (r.get("content") or "")[:1500]} for r in retr["records"][:8]]
+                    if file_ctx:
+                        extras["attach_text"] = file_ctx
+                    r = await _dsc.draft(query, format=fmt, options=opts, plan_chain=plan, write_chain=write, level=level,
+                                         extras=extras, progress=_say, cancel=_cancel_ev)
+                    md = str(getattr(r, "markdown", "") or "")
+                    if not md.strip():
+                        return
+                    models = (getattr(r, "stats", None) or {}).get("models") or {}
+                    mk = [str(models.get("plan") or ""), str(models.get("write") or "")]
+                    title = next((ln[2:].strip() for ln in md.splitlines() if ln.startswith("# ")), "") \
+                        or _title_from_query(query) or _DS_NAME[fmt]
+                    src = DocSource(format=fmt, title=title, template=tpl, markdown=md, options=opts,
+                                    meta={"conv_id": conv_id, "version": 1})
+                    job = await _submit(lambda: _dss.create(u, _file_title(title, _DS_NAME[fmt]), src, label=_DS_LABEL[fmt]))
+                    notes = [str(w).strip() for w in (getattr(r, "warnings", None) or []) if str(w).strip()]
+                    tpl_name = next((str(t.get("name") or "") for t in _dss.templates(fmt) if t.get("id") == tpl), "")
+                    if fmt == "pptx":
+                        notes += [n for n in _ds_pages(md)[1] if n not in notes]
+                    by = f"出稿分工：{mk[0]} 规划大纲、{mk[1]} 撰写正文，平台校验排版。" if mk[0] and mk[1] else ""
+                    state.update(done=True, ans=_ds_summary(fmt, md, notes, by, tpl_name), art=_art(job, _DS_LABEL[fmt]),
+                                 tool="新出稿", model=" + ".join(dict.fromkeys(m for m in mk if m)),
+                                 suggest=[_DS_EXPORT.get(fmt, "")])
+                except asyncio.CancelledError:
+                    if _cancel_ev.is_set():
+                        state["cancelled"] = True               # 用户点了停止：不出稿、不再调模型
+                        return
+                    raise
+                except _dsc.ComposerError as e:                 # 写稿没成（模型不可用 / 限流 / 改不出合格的内容）：不接这一轮，回退原流程
+                    log.warning("chat 新出稿：写稿失败 conv=%s: %s", conv_id, f"{e.stage} {e.reason}"[:160])
+                    return
+                except DocstudioError as e:
+                    log.warning("chat 新出稿：动作没成 conv=%s: %s", conv_id, str(e.message)[:160])
+                    if e.status == 503 and not state:
+                        return                                  # 引擎没就绪：回退原流程去出文件
+                    _take(f"没能完成：{e.message}", suggest=[])
+                except sbox.SandboxBusy as e:
+                    _take("内容已经写好，排版服务正忙、文件这回没出来——稍后再说一次即可。"
+                          + (f"\n\n沙箱正忙，约 {e.retry_after} 秒后再试一次即可。" if getattr(e, "retry_after", None) else ""), suggest=[])
+                except Exception as e:  # noqa: BLE001 —— 其余异常只记日志，回退原流程
+                    log.warning("chat 新出稿失败 conv=%s user=%s: %s", conv_id, u.username, f"{type(e).__name__}: {e}"[:160])
+
+            _job = _bgtask.spawn(_go())        # 持引用（D75）：用户点停止，任务在收尾任务里照常结束，不留悬挂协程
+            _job.add_done_callback(lambda t: t.cancelled() or t.exception())
+            while True:
+                _fin, _ = await asyncio.wait({_job}, timeout=1.5 if not _st["text"] else 5.0)
+                if _st["text"]:
+                    yield _prog(f"{_st['text']} · 已等待 {int(time.monotonic() - _st['t0'])} 秒")
+                if _fin:
+                    break
+            _job.result()                      # _go 自己收口，这里只把漏网的异常显式取出
+
+        if _ds_on and _direct is None and not _cancel_ev.is_set():
+            async for _ev in _docstudio_turn(_ds_state):
+                yield _ev
+
         # 走不走流水线：演示 = PPT 轮且不是「测试 / 内容不限」（上一份是单次生成的演示时，修改意见不进）；
         # Word / PDF / Excel = _spec_turn 判过的轮，另加两道门：带附件的不进（撰写模型看不到材料原文）、
         # 选了库却没有检索命中的不进（修改意见除外——底稿在上一版规格里，不必再检索）
@@ -3063,13 +3350,32 @@ async def _chat_stream_impl(body: ChatIn, u: User, _turn) -> StreamingResponse:
         _ppt_gen = _ppt_turn and not _ppt_any(query) and not (file_rows and not file_ctx) and (not _inherit or _ppt_prev is not None)
         _doc_gen = (bool(_spec_kind) and not file_rows
                     and (_spec_prev is not None or not (body.kb_ids != [] and not retr["records"])))
-        if _pipe_ok and (_ppt_gen or _doc_gen):
+        if _pipe_ok and (_ppt_gen or _doc_gen) and not _ds_state:
             async for _ev in _deckgen_turn():
                 yield _ev
-        _spec_fb = _spec_kind if (not _deck and _doc_gen) else ""    # 进了流水线却没成的：回退时一定出文件
+        _spec_fb = _spec_kind if (not _deck and _doc_gen and not _ds_state) else ""    # 进了流水线却没成的：回退时一定出文件
         try:
-            if _deck and _deck[0].get("cancelled"):
+            if _ds_state.get("cancelled") or (_deck and _deck[0].get("cancelled")):
                 ans = ""                      # 用户停止：不出稿、不调模型，走下面的取消收尾
+            elif _ds_state.get("done"):
+                # D164：新出稿路径接了这一轮（写稿 / 换模板 / 导出 / 改内容 / 反问）——产物与摘要在这里发，下面的旧流程都不走
+                ans = _ds_state["ans"]
+                _doc_done = True              # 这一轮的稿已经出了，末尾不再把聊天回复转成文件
+                _auto_up = ""                 # 成稿用的是分工里的模型，统计行不再提「改用快速模型」
+                _used_tools.append(_ds_state.get("tool") or "新出稿")
+                _tool_art = _ds_state.get("art") or {}
+                if _ds_state.get("model"):
+                    _rec["used_model"] = _used_model = _ds_state["model"]
+                if _tool_art:
+                    yield f"data: {json.dumps({'type': 'tool', 'label': _tool_art['label']}, ensure_ascii=False)}\n\n"
+                    _ev = {k: v for k, v in _tool_art.items() if k != "id" and v is not None}
+                    _ev["job_id"] = _tool_art["id"]
+                    yield f"data: {json.dumps({'type': 'artifact', **_ev}, ensure_ascii=False)}\n\n"
+                for k in range(0, len(ans), 6):
+                    chunk = ans[k:k + 6]
+                    full += chunk
+                    yield f"data: {json.dumps({'type': 'delta', 'text': chunk}, ensure_ascii=False)}\n\n"
+                    await asyncio.sleep(0.02)
             elif _deck:
                 _d = _deck[0]
                 _kind = _d["kind"]
@@ -3682,6 +3988,9 @@ async def _chat_stream_impl(body: ChatIn, u: User, _turn) -> StreamingResponse:
                                           "artifact_style": _tool_art.get("style") or "",
                                           "artifact_wm": _tool_art.get("wm"),
                                           "artifact_label": _tool_art.get("label") or "",
+                                          # D164：新出稿路径的产物带 source_kind，历史回放据此显示产物卡上的换模板 / 导出 / 修改
+                                          **({"artifact_source_kind": _tool_art["source_kind"]}
+                                             if _tool_art.get("source_kind") else {}),
                                           # D153：PPT 的动效随产物记住，修改类追问沿用（0.9.81：按规格重渲染的演示照这次渲染的结果记）
                                           **({"artifact_animate": True}
                                              if ((_animate or _tool_art.get("animate")) and _tool_art.get("ext") == "pptx")
@@ -3959,7 +4268,7 @@ async def _chat_stream_impl(body: ChatIn, u: User, _turn) -> StreamingResponse:
         try:
             # D154：平台直通轮（转换 / 原地修改 / 改格式）的回复是平台写的几句说明，不再为它调模型猜下一问——
             # 本地 CPU 档上这一下要 20 秒以上，流迟迟不结束，用户以为改格式很慢（隔离实例实测 24.6 秒，其中改文件只占 4 秒）
-            if not _cancelled and len(full.strip()) > 30 and _direct is None:
+            if not _cancelled and len(full.strip()) > 30 and _direct is None and not _ds_state.get("done"):
                 if _strong and _chain and _SUGGEST_ON:
                     _sp = ("请根据上面这轮问答，预测用户接下来最可能提出的 3 个问题，"
                            "每行一个、不超过 20 字，直接输出，不要编号和解释。")
@@ -3998,6 +4307,8 @@ async def _chat_stream_impl(body: ChatIn, u: User, _turn) -> StreamingResponse:
                 _suggest = list(dict.fromkeys(s for s in _suggest if s))[:3]
         except Exception:
             _suggest = []
+        if _ds_state.get("done"):        # D164：新出稿路径的下一句由平台给（反问的选项 / 产物卡上的操作对应的话），不再让模型猜
+            _suggest = [s[:30] for s in (_ds_state.get("suggest") or []) if s][:3]
         if _suggest:
             yield f"data: {json.dumps({'type': 'suggest', 'items': _suggest}, ensure_ascii=False)}\n\n"
             # D75 追问建议补写到消息 meta（独立任务：客户端断开不影响落库）

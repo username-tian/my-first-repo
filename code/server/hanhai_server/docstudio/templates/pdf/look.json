@@ -1,0 +1,53 @@
+{
+  "_default": {
+    "font_body": "宋体",
+    "sz_body": 12,
+    "line_pt": 18,
+    "font_h1": "黑体",
+    "sz_h1": 16,
+    "accent": "1F3864",
+    "title_rule": "1F3864",
+    "head_fill": "D9D9D9"
+  },
+  "gongwen": {
+    "font_body": "仿宋",
+    "sz_body": 16,
+    "line_pt": 28,
+    "font_h1": "黑体",
+    "sz_h1": 16,
+    "accent": "C00000",
+    "title_rule": "C00000",
+    "head_fill": "F2F2F2"
+  },
+  "zhidu": {
+    "font_body": "宋体",
+    "sz_body": 12,
+    "line_pt": 18,
+    "font_h1": "黑体",
+    "sz_h1": 16,
+    "accent": "1F3864",
+    "title_rule": "1F3864",
+    "head_fill": "D9D9D9"
+  },
+  "baogao": {
+    "font_body": "宋体",
+    "sz_body": 12,
+    "line_pt": 18,
+    "font_h1": "微软雅黑",
+    "sz_h1": 15,
+    "accent": "1F3864",
+    "title_rule": "1F3864",
+    "head_fill": "D9E2F3"
+  },
+  "shouce": {
+    "font_body": "微软雅黑",
+    "sz_body": 10.5,
+    "line_pt": 16,
+    "font_h1": "微软雅黑",
+    "sz_h1": 14,
+    "h1_fill": "DCEFEA",
+    "accent": "1F6F5C",
+    "title_rule": "1F6F5C",
+    "head_fill": "DCEFEA"
+  }
+}

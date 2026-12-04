@@ -939,7 +939,8 @@ async def llm_config(u=Depends(require_role("sys"))):
     key_status = {m["api_key_env"]: bool(_os.environ.get(m["api_key_env"]))
                   for m in cfg.LLM_MODEL_ENTRIES
                   if m.get("api_key_env") and cfg.api_key_env_ok(m["api_key_env"])}
-    models = [{**m, "blocked": cfg.model_blocked_offline(m)}
+    # D164：出稿能力一律带出来——整库迁移带来的老条目没有这个键，读取时按 auto 补（不改内存里的注册表）
+    models = [{**m, "docgen_level": cfg.model_docgen_level(m["name"]), "blocked": cfg.model_blocked_offline(m)}
               for m in cfg.LLM_MODEL_ENTRIES]
     return {"base_url": cfg.LLM_BASE_URL, "model": cfg.LLM_MODEL,
             "models": models,
@@ -1162,6 +1163,7 @@ class ModelEntryIn(BaseModel):
     max_tokens: int = 0             # 单次最大输出（>0 时调用透传）
     fallback: str = ""              # 备用模型（D39，gap#7）：连接失败自动切换；空=无
     tier: str = ""                  # 能力档（D96 模型无关性 A）：standard/strong/flagship；空=按端点启发式自动判定
+    docgen_level: str | None = None  # 出稿能力（D164）：auto / strong / weak；None = 请求没带这一项（沿用该模型已存的值）
 
 
 class LlmCfg(BaseModel):
@@ -1180,6 +1182,8 @@ async def llm_set(c: LlmCfg, u=Depends(require_role("sys"))):
     names = {m.name for m in c.models}
     if len(names) != len(c.models):
         raise HTTPException(400, "模型名称重复")
+    # D164：出稿能力——旧版设置页回传不带这一项时，沿用该模型已存的值（不被一次保存悄悄改回 auto）；新条目按 auto
+    _kept_level = {e.get("name"): cfg.model_docgen_level(e.get("name")) for e in cfg.LLM_MODEL_ENTRIES}
     for m in c.models:
         if not (1 <= len(m.name.strip()) <= 64):
             raise HTTPException(400, f"模型名「{m.name[:32]}」须为 1-64 字")
@@ -1202,6 +1206,11 @@ async def llm_set(c: LlmCfg, u=Depends(require_role("sys"))):
         m.tier = m.tier.strip().lower()   # D96 档位标注：归一后校验（空=自动判定）
         if m.tier and m.tier not in cfg.MODEL_TIERS:
             raise HTTPException(400, f"模型「{m.name[:32]}」能力档非法（{'/'.join(cfg.MODEL_TIERS)}，留空=自动判定）")
+        m.docgen_level = (m.docgen_level or "").strip().lower()   # D164：归一后校验（空=沿用已存 / auto）
+        if m.docgen_level and m.docgen_level not in cfg.DOCGEN_LEVELS:
+            raise HTTPException(400, f"模型「{m.name[:32]}」出稿能力非法（{'/'.join(cfg.DOCGEN_LEVELS)}，"
+                                     f"默认 {cfg.DOCGEN_LEVELS[0]}）")
+        m.docgen_level = m.docgen_level or _kept_level.get(m.name, "auto")
     dft = [m for m in c.models if m.type == "chat" and m.is_default]
     if len(dft) > 1:
         raise HTTPException(400, "默认模型只能有一个")

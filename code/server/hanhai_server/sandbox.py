@@ -6,11 +6,14 @@
   —— pdf 用 fpdf2 + 自托管思源黑体（SIL OFL），版式与 docx 同口径（页眉/标题/列表/表格 + 操作人水印）
   —— 模型从不接触命令行与真实文件系统，只在临时目录内读写
 - 任务持引用防 GC，任何异常都落库为 failed，不留永挂 running
+- D164 按源渲染（出稿子系统，job_type = docstudio）：源（Markdown + 模板 + 选项）随任务号落盘，worker 里的渲染层出文件；
+  Word 引擎要用的 pandoc 目录经 PANDOC_DIRS 登记后接在 worker 的 PATH 末尾（见 set_pandoc_dirs / worker_env）
 Docker 容器化版本为规划项，见 code/deploy/docker-compose.yml（规划稿）。
 """
 import asyncio
 import datetime as dt
 import json
+import logging
 import mimetypes
 import os
 import shutil
@@ -27,6 +30,7 @@ from . import preview
 from .db import DocJob, FileUpload, Setting, async_session
 from .styles import resolve as _style_params
 
+log = logging.getLogger(__name__)
 router = APIRouter(prefix="/api", tags=["sandbox"])
 
 BASE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -46,7 +50,8 @@ def _pdf_font() -> str:
 JOB_TYPES = {"fill": "模板填充", "watermark": "水印标",
              "convert": "格式转换", "bidcheck": "标书检查",
              "chatdoc": "对话生成文档", "chatppt": "对话生成 PPT",
-             "chatxls": "对话生成表格", "chatspec": "按规格生成文档"}
+             "chatxls": "对话生成表格", "chatspec": "按规格生成文档",
+             "docstudio": "按源渲染文档"}
 TTL_SEC = 120  # 任务超时：到点 kill 子进程
 # D159 三：按规格生成的四种产物。kind →（产物扩展名, 产物卡上的名字, 审计动作）
 SPEC_KINDS = {"pptx": ("pptx", "演示文稿", "chat_ppt"), "docx": ("docx", "Word 文档", "chat_doc"),
@@ -54,6 +59,9 @@ SPEC_KINDS = {"pptx": ("pptx", "演示文稿", "chat_ppt"), "docx": ("docx", "Wo
 # Word / PDF 的目录页码要靠 LibreOffice 实排（Word：读一次页码写进目录缓存；PDF：两遍法转换）。LibreOffice 提交内存
 # 约 400MB，render 类的 256MB 上限下会崩（12-03 实测退出码 3221225477），所以这两类走沙箱的 convert 类（768MB），与预览转换同类
 LO_KINDS = ("docx", "pdf")
+# D164：按源渲染的四种格式（与 docstudio/render/base.py 的 FORMATS 同序）。源的 format 决定产物扩展名与沙箱任务类
+# （docx / pdf 同 LO_KINDS 走 convert 类）；渲染层那边新增格式时这里要跟着加，否则 spawn_docstudio 按「不认识」拒收
+DOCSTUDIO_KINDS = ("docx", "pdf", "pptx", "xlsx")
 
 
 # 持引用：防止 asyncio.create_task 的任务被 GC，且便于进程退出前 await
@@ -93,12 +101,77 @@ def worker_command() -> list[str]:
             os.path.join(os.path.dirname(os.path.abspath(__file__)), "sandbox_worker.py")]
 
 
-def worker_env(workdir: str) -> dict[str, str]:
+# ---------- D164：pandoc（出稿子系统 Word 引擎用的文档转换程序，Markdown → 套模板 → .docx）----------
+# pandoc 是独立程序，不在 worker 的 PATH 白名单里。这里登记它所在的目录，worker_env(pandoc=True) 把此刻存在的目录
+# 接在白名单 PATH 的末尾。默认空：没登记时 worker 的环境与按规格出稿那份逐项相同。
+# 真实目录只在服务启动时由 main.lifespan 按部署配置登记（configure_pandoc：HANHAI_PANDOC / HANHAI_PANDOC_DIRS）——
+# 服务进程读环境变量，worker 只拿到目录，任何 HANHAI_* 变量都不透传。Docker 镜像用 apt 装在 /usr/bin，
+# 本来就在白名单里，不必配置。
+PANDOC_DIRS: tuple[str, ...] = ()
+
+
+def _real_dir(p) -> str:
+    """→ 真实路径；不是存在的目录返回空串。"""
+    try:
+        rp = os.path.realpath(os.path.abspath(str(p or "").strip().strip('"')))
+    except (TypeError, ValueError, OSError):
+        return ""
+    return rp if os.path.isdir(rp) else ""
+
+
+def set_pandoc_dirs(dirs) -> tuple[str, ...]:
+    """登记 pandoc 所在目录（启动期调用一次，见 configure_pandoc）。只收存在的目录，按真实路径去重；
+    服务目录本身或它的上级一律拒收——完整隔离（Linux + bubblewrap）下登记的目录会被只读挂进沙箱，
+    把服务目录挂进去等于把连接串 / 密钥 / 数据库所在的目录交给渲染进程。返回登记后的清单。"""
+    global PANDOC_DIRS
+    pkg = os.path.dirname(os.path.abspath(__file__))
+    out: list[str] = []
+    for d in dirs or ():
+        rp = _real_dir(d)
+        if not rp or rp in out:
+            continue
+        if pkg == rp or pkg.startswith(rp.rstrip(os.sep) + os.sep):
+            log.warning("pandoc 目录 %s 包含服务目录，不登记（完整隔离下会把连接串 / 数据库所在目录挂进沙箱）", rp)
+            continue
+        out.append(rp)
+    PANDOC_DIRS = tuple(out)
+    return PANDOC_DIRS
+
+
+def pandoc_dirs_from_env() -> list[str]:
+    """部署配置里的 pandoc 线索（只在服务进程里读，不进 worker）：HANHAI_PANDOC = pandoc 可执行文件的完整路径
+    （取它所在的目录；直接给目录也行）；HANHAI_PANDOC_DIRS = 目录清单（逗号分隔）。"""
+    dirs: list[str] = []
+    exe = (os.environ.get("HANHAI_PANDOC") or "").strip().strip('"')
+    if exe:
+        dirs.append(exe if os.path.isdir(os.path.abspath(exe)) else os.path.dirname(os.path.abspath(exe)))
+    dirs += [d.strip().strip('"') for d in (os.environ.get("HANHAI_PANDOC_DIRS") or "").split(",")]
+    return [d for d in dirs if d]
+
+
+def configure_pandoc() -> tuple[str, ...]:
+    """启动期登记 pandoc 目录（main.lifespan 调用）：没配 = 不登记；配了却用不上的逐条告警——
+    否则按源出 Word 只会报「本机没有安装文档转换组件 pandoc」，没人知道是配置写错了。其余格式不受影响。"""
+    want = pandoc_dirs_from_env()
+    got = set_pandoc_dirs(want)
+    for d in want:
+        rp = _real_dir(d)
+        if not rp:
+            log.warning("配置的 pandoc 目录不存在（%s）：按源出 Word 会报没装 pandoc，请核对 HANHAI_PANDOC / HANHAI_PANDOC_DIRS", d)
+        elif rp not in got:
+            log.warning("配置的 pandoc 目录 %s 没有登记（原因见上一条告警）", rp)
+    return got
+
+
+def worker_env(workdir: str, *, pandoc: bool = False) -> dict[str, str]:
     """文档渲染子进程的环境：与代码工坊同一套净化（codesandbox.sandbox_env，从零构造的白名单）。
     2026-11-26：此前启动子进程不传 env，它继承服务进程的整份环境——HANHAI_JWT_SECRET、
     PG 连接串、模型密钥都进过渲染进程。worker 源码可信、不读这些变量，但两处沙箱应当是
     同一把尺子；HOME / TEMP 指向临时工作目录内的隐藏子目录，文档库的缓存与临时文件
-    不落到服务账号的真实用户目录。"""
+    不落到服务账号的真实用户目录。
+    pandoc=True（D164 按源出 Word）：PATH 末尾追加 PANDOC_DIRS 里此刻存在的目录（真实路径去重，已在 PATH 里的
+    不重复加）。不读任何环境变量——服务进程里的 HANHAI_PANDOC 等线索不透传，worker 靠 PATH 找到 pandoc；
+    没有可加的目录时与 pandoc=False 的结果逐项相同。"""
     from .codesandbox import sandbox_env
     env = sandbox_env(workdir, sys.executable)
     # 2026-11-30（D139 排查发现）：sandbox_env 把 APPDATA 改向临时目录后，worker 看不见用户级
@@ -109,7 +182,22 @@ def worker_env(workdir: str) -> dict[str, str]:
     _us = _site.getusersitepackages()
     if os.path.isdir(_us):
         env["PYTHONPATH"] = _us
+    if pandoc and PANDOC_DIRS:
+        have = {os.path.realpath(p) for p in env["PATH"].split(os.pathsep) if p}
+        extra: list[str] = []
+        for d in PANDOC_DIRS:
+            rp = _real_dir(d)
+            if rp and rp not in have and rp not in extra:
+                extra.append(rp)
+        if extra:
+            env["PATH"] = env["PATH"] + os.pathsep + os.pathsep.join(extra)
     return env
+
+
+def _last_line(text: str) -> str:
+    """多行文本的最后一个非空行（已 strip）；没有返回空串。"""
+    lines = [ln.strip() for ln in (text or "").splitlines() if ln.strip()]
+    return lines[-1] if lines else ""
 
 
 async def _run_job(job_id: int, job_type: str, input_name: str,
@@ -121,6 +209,10 @@ async def _run_job(job_id: int, job_type: str, input_name: str,
     status, artifact_path, err = "done", "", ""
     out_name = ""
     extra = dict(extra or {})
+    if job_type == "docstudio" and "soffice" not in extra:   # D164：docx / pdf 的目录页码回填与转换降级要 LibreOffice——
+        _ds_sf = _soffice_for(str(((extra.get("source") or {}).get("format")) or ""))   #   探测好经任务参数下发（pptx / xlsx 不用）
+        if _ds_sf:
+            extra["soffice"] = _ds_sf
     try:
         if sjob is None:                              # 直接调用（工具链 / 测试）没带登记：自己登记并等
             sjob = await sbox.reserve("render", owner, f"{JOB_TYPES.get(job_type, job_type)} {input_name[:60]}")
@@ -135,18 +227,30 @@ async def _run_job(job_id: int, job_type: str, input_name: str,
             # 完整隔离（Linux + bubblewrap）下 worker 才看得见自己、版式模块与字体：只读挂载，清单口径见 codesandbox.worker_ro
             from .codesandbox import worker_ro
             _font = _pdf_font()
+            _ds = job_type == "docstudio"
             # D159 三：按规格出 Word / PDF 时 worker 自己调 LibreOffice（装在 /opt 之类的地方，不在系统目录里）——把它的目录树也带进去
-            _lo = _soffice_for(str(((extra.get("spec") or {}).get("kind")) or "")) if job_type == "chatspec" else ""
+            # D164：按源渲染同样（extra.soffice 是上面探测后下发的）
+            _lo = _soffice_for(str(((extra.get("spec") or {}).get("kind")) or "")) if job_type == "chatspec" \
+                else str(extra.get("soffice") or "") if _ds else ""
             r = await sbox.run_reserved(sjob, worker_command(), workdir,
-                                        env=worker_env(workdir), stdin=params.encode(),
+                                        env=worker_env(workdir, pandoc=True) if _ds else worker_env(workdir), stdin=params.encode(),
                                         extra_ro=worker_ro(os.path.dirname(os.path.abspath(__file__)),       # 包目录：worker + 按路径加载的版式模块
                                                            os.path.dirname(_font) if _font else "",         # 自托管字体目录
                                                            __import__("site").getusersitepackages(),         # worker_env 放进 PYTHONPATH 的
-                                                           os.path.dirname(os.path.dirname(os.path.abspath(_lo))) if _lo else ""))  # LibreOffice 的目录树
+                                                           os.path.dirname(os.path.dirname(os.path.abspath(_lo))) if _lo else "",  # LibreOffice 的目录树
+                                                           *(PANDOC_DIRS if _ds else ())))                   # pandoc 所在目录（D164）
             if r["killed"]:
                 status, err = "failed", f"超时 {TTL_SEC}s 强杀"
             elif r["exit"] != 0:
-                status, err = "failed", r["stderr"][-200:]
+                if _ds:
+                    # 按源渲染的 worker 把给用户的中文原因写在 stderr 末行（「出稿失败：…」），它进失败通知；
+                    # 前面的技术原因只进服务日志，排障用（引擎的告警原文 worker 不写，见 sandbox_worker 的 docstudio 分支）
+                    status, err = "failed", _last_line(r["stderr"])[:200] or f"出稿进程异常退出（退出码 {r['exit']}）"
+                    if r["stderr"].strip():
+                        log.warning("按源渲染任务 job%s 渲染失败：%s", job_id,
+                                    " | ".join(r["stderr"].strip().splitlines()[-4:])[-400:])
+                else:
+                    status, err = "failed", r["stderr"][-200:]
             else:
                 lines = r["stdout"].strip().splitlines()
                 out_name = lines[-1] if lines else ""
@@ -311,33 +415,48 @@ async def spawn_chatxls(owner: str, title: str, content: str,
 
 
 # ---------- 出稿规格（D159）：随演示产物保存的结构化规格，供「按意见重出一版」「只换版式重渲染」取用 ----------
+# 规格与下面的出稿源（D164）是同一套落盘方式：uploads/<目录>/<任务号>.json，先写临时文件再替换
 SPEC_DIR = os.path.join(UPLOADS, "specs")
 
 
-def spec_path(job_id: int) -> str:
-    """规格文件路径：只由任务号拼出来（不接收外部路径）。"""
-    os.makedirs(SPEC_DIR, exist_ok=True)
-    return os.path.join(SPEC_DIR, f"{int(job_id)}.json")
+def _job_json_path(root: str, job_id: int) -> str:
+    """任务号 → 落盘路径：只由任务号拼出来（不接收外部路径）。"""
+    os.makedirs(root, exist_ok=True)
+    return os.path.join(root, f"{int(job_id)}.json")
 
 
-def save_spec(job_id: int, spec: dict) -> str:
-    """规格落盘（先写临时文件再替换，读回不会读到半截）。"""
-    p = spec_path(job_id)
+def _save_json(p: str, data: dict) -> str:
+    """先写临时文件再替换，读回不会读到半截。"""
     tmp = p + ".tmp"
     with open(tmp, "w", encoding="utf-8") as f:
-        json.dump(spec or {}, f, ensure_ascii=False)
+        json.dump(data or {}, f, ensure_ascii=False)
     os.replace(tmp, p)
     return p
 
 
-def load_spec(job_id: int) -> dict | None:
-    """按任务号读回规格；文件不在 / 不是字典 / 解析失败一律返回 None。"""
+def _load_json(p: str) -> dict | None:
+    """读回 JSON；文件不在 / 不是字典 / 解析失败一律返回 None。"""
     try:
-        with open(spec_path(job_id), encoding="utf-8") as f:
+        with open(p, encoding="utf-8") as f:
             data = json.load(f)
         return data if isinstance(data, dict) else None
     except (OSError, ValueError, TypeError):
         return None
+
+
+def spec_path(job_id: int) -> str:
+    """规格文件路径。"""
+    return _job_json_path(SPEC_DIR, job_id)
+
+
+def save_spec(job_id: int, spec: dict) -> str:
+    """规格落盘。返回文件路径。"""
+    return _save_json(spec_path(job_id), spec)
+
+
+def load_spec(job_id: int) -> dict | None:
+    """按任务号读回规格。"""
+    return _load_json(spec_path(job_id))
 
 
 async def spawn_chatspec(owner: str, title: str, spec: dict, style: str = "",
@@ -393,6 +512,56 @@ def _soffice_for(kind: str) -> str:
         return preview.soffice_path()
     except Exception:  # noqa: BLE001 —— 探测失败按没装处理
         return ""
+
+
+# ---------- 出稿源（D164）：按源渲染的产物（job_type = docstudio）随任务号保存的源，供换模板 / 导出格式 / 改内容取回 ----------
+SOURCE_DIR = os.path.join(UPLOADS, "sources")
+
+
+def source_path(job_id: int) -> str:
+    """源文件路径。"""
+    return _job_json_path(SOURCE_DIR, job_id)
+
+
+def save_source(job_id: int, source: dict) -> str:
+    """源落盘（与出稿规格同一套：先写临时文件再替换）。返回文件路径。"""
+    return _save_json(source_path(job_id), source)
+
+
+def load_source(job_id: int) -> dict | None:
+    """按任务号读回源；没存过（旧产物）/ 文件坏了 / 解析失败一律返回 None。"""
+    return _load_json(source_path(job_id))
+
+
+async def spawn_docstudio(owner: str, name: str, source: dict, *, wm: bool = True) -> dict:
+    """按源渲染（D164 出稿子系统）：源先落盘，再建 docstudio 任务——worker 里的渲染层（docstudio/render）把
+    Markdown + 模板排成文件，不连库、不调模型。源的 format 决定产物扩展名与沙箱任务类：docx / pdf 走 convert 类
+    （同 LO_KINDS），pptx / xlsx 走 render 类。wm 是调用方按系统策略解析后的水印开关（resolve_wm），
+    worker 只认它、不认源里的 wm。返回 {"id", "name", "ext", "queue_pos"}。
+    格式不认识抛 ValueError——先校验再占名额，不建任务；沙箱拒绝向上抛 SandboxBusy，由调用方决定怎么提示。
+    这里不写审计：审计由调用方落（docstudio/service.py 的四个动作 create / restyle / export / revise 各写一条，只记任务号
+    与格式 / 模板，不记标题与正文）。"""
+    from . import sbox
+    src = dict(source or {})
+    fmt = str(src.get("format") or "").strip().lower()
+    if fmt not in DOCSTUDIO_KINDS:
+        raise ValueError(f"源的格式「{fmt}」不认识（可用：{' / '.join(DOCSTUDIO_KINDS)}）")
+    sjob = await _reserve_slot(owner, f"{JOB_TYPES['docstudio']} {name[:60]}", kind="convert" if fmt in LO_KINDS else "render")
+    _q = sbox.position(sjob)
+
+    async def _create(sj):
+        async with async_session() as s:
+            j = DocJob(job_type="docstudio", input_name=name, owner=owner,
+                       status="running", created_at=dt.datetime.now().strftime("%H:%M"))
+            s.add(j)
+            await s.commit()
+            save_source(j.id, src)
+            _PENDING[j.id] = sj
+            t = asyncio.create_task(_run_job(j.id, "docstudio", name, owner, extra={"source": src, "wm": bool(wm)}, sjob=sj))
+            _bg_tasks.add(t)               # 持引用防 GC（D75）
+            t.add_done_callback(_bg_tasks.discard)
+            return j.id
+    return {"id": await _create_job(sjob, _create), "name": name, "ext": fmt, "queue_pos": _q}
 
 
 async def recover_zombie_jobs() -> int:

@@ -41,6 +41,12 @@ RUN apt-get update \
  && fc-cache -f && rm -rf /var/lib/apt/lists/* \
  && groupadd -g 10001 hanhai && useradd -u 10001 -g 10001 -r -s /usr/sbin/nologin hanhai
 
+# D164：pandoc（出稿子系统的 Word 引擎用，说明见 Dockerfile.app 的同名层）。Ubuntu 把 pandoc 放在 universe 组件里，
+# 基础镜像的 apt 源没开 universe 时装不上——所以单独一层、装不上不挡构建。要自带：把 pandoc 解进容器里的任意目录，
+# 在 compose / .env 里用 HANHAI_PANDOC 指给服务（见 ../README.md「出稿子系统的 pandoc」）
+RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends pandoc \
+    || echo "WARN: pandoc unavailable (universe not enabled?) - set HANHAI_PANDOC to a bundled copy"; rm -rf /var/lib/apt/lists/*
+
 WORKDIR /opt/hanhai/app
 ENV PATH=/opt/hanhai/venv/bin:$PATH
 

@@ -124,6 +124,30 @@ front 是 app 的可信代理：compose 里 app 的 `HANHAI_TRUSTED_PROXY` 已�
 - `code/sandbox/` 核实为空目录（无运行时文件），不进任何上下文，无损失。
 - 上下文里的根目录点文件（`.env.pg` / `.jwt_secret` / `.llm_keys` / `login.json` 等）在 code/server 侧由 D148 的 `.dockerignore` 排除。
 
+## 出稿子系统的 pandoc（D164）
+
+出稿子系统（`hanhai_server/docstudio/`，按源渲染 Word / PDF / PPT / Excel）的 Word 引擎用 pandoc 把规范 Markdown 套模板转成 .docx。
+pandoc 是独立程序（GPL-2.0-or-later）：在沙箱 worker 里以子进程调用、不联网、不链接。**能否随交付包分发待用户确认**
+（`docs/decisions.md` D164）——确定不带就删掉三份 Dockerfile 里的 pandoc 层，影响仅限「按源出 Word」如实报
+「本机没有安装文档转换组件 pandoc」，其余格式不受影响。
+
+- **镜像里怎么带**：三份 Dockerfile（`docker/Dockerfile.app`、`docker/Dockerfile`、`docker/Dockerfile.offline`）各有一层
+  `apt-get install pandoc`，装在 `/usr/bin`——本来就在渲染 worker 的 PATH 白名单里，**不必配任何变量**。有 apt 源的构建机
+  直接装（离线镜像构建走内网的离线包源 / 镜像源）。这一层单独成层、装不上不挡构建，只在构建日志里留一行 WARN
+  （Ubuntu 的 pandoc 在 universe 组件里，基础镜像的 apt 源没开 universe 时就会装不上）。
+- **自带一份 pandoc 时**（目标机没有 apt 源，或要求固定版本）：解到容器里看得见的任意目录，如 `/opt/hanhai/pandoc/bin/pandoc`，再指给服务：
+  - 容器部署：两份 compose 已把 `HANHAI_PANDOC` / `HANHAI_PANDOC_DIRS` 透传给服务（默认空）。在 `.env` 写
+    `HANHAI_PANDOC=/opt/hanhai/pandoc/bin/pandoc`（可执行文件的完整路径；直接给目录也行。多个目录用 `HANHAI_PANDOC_DIRS`，逗号分隔），
+    并给 app 服务加一行只读挂载 `- /opt/hanhai/pandoc:/opt/hanhai/pandoc:ro`，然后 `docker compose up -d`。
+  - 裸机 systemd 部署：`/etc/hanhai.env` 里写同样的变量；也可以直接 `apt-get install pandoc`（纯离线机把 `pandoc_*.deb`
+    连同它依赖的包放进安装包 `debs/` 目录，随 LibreOffice 那一批 `dpkg -i` 装上）。
+- **它怎么到 worker**：服务进程启动时读 `HANHAI_PANDOC` / `HANHAI_PANDOC_DIRS`（`sandbox.configure_pandoc()`），只把此刻存在的目录
+  登记下来；渲染 worker 的 PATH 在白名单末尾多出这些目录（真实路径去重），**任何 `HANHAI_*` 变量都不进 worker**。没配、或配了但
+  目录不存在时，worker 的环境与原来逐项相同（后者启动日志里有一条告警）。完整隔离（bubblewrap）下这些目录只读挂进沙箱；
+  服务目录本身或它的上级不会被登记——否则等于把连接串 / 数据库所在目录交给渲染进程。
+- **目标机核对**：镜像里 apt 装的 pandoc 版本与开发机验证用的不是同一个（Debian 12 约 2.17、Ubuntu 24.04 约 3.1）。上线前在目标机
+  出一份带公式与表格的 Word 目检。
+
 ## 升级：拉新镜像 → 入口自动迁移 → 同一数据卷（D160）
 
 1. 交付机解包新离线包，`sudo bash update.sh`（或手工 `docker load -i images/*.tar.gz` 后 `docker compose up -d`）。

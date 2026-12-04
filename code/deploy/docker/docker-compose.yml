@@ -33,6 +33,10 @@ services:
       # 可选：LLM 推理端点（OpenAI 兼容；留空走内置模拟回答）
       HANHAI_LLM_BASE_URL: ${HANHAI_LLM_BASE_URL:-}
       HANHAI_LLM_API_KEY: ${HANHAI_LLM_API_KEY:-}
+      # D164：pandoc 不在系统目录里时指给服务（HANHAI_PANDOC=<可执行文件完整路径>；镜像用 apt 装的在 /usr/bin，不用配）。
+      # 自带的一份要在本服务 volumes 里加一行只读挂载，容器里才看得到；服务只把所在目录交给渲染 worker 的 PATH
+      HANHAI_PANDOC: ${HANHAI_PANDOC:-}
+      HANHAI_PANDOC_DIRS: ${HANHAI_PANDOC_DIRS:-}
     volumes:
       # 数据库（hanhai.db + WAL 伴生文件整目录落卷）
       - ./data:/opt/hanhai/data

@@ -1,0 +1,38 @@
+{
+  "gongwen": {
+    "rule": "C00000",
+    "org": "C00000",
+    "tbl_pt": 10.5,
+    "tbl_font": "宋体",
+    "tbl_fill": "F2F2F2",
+    "tbl_border": "000000"
+  },
+  "zhidu": {
+    "rule": "1F3864",
+    "tbl_pt": 10.5,
+    "tbl_font": "宋体",
+    "tbl_fill": "D9D9D9",
+    "tbl_border": "808080"
+  },
+  "baogao": {
+    "rule": "1F3864",
+    "tbl_pt": 10.5,
+    "tbl_font": "宋体",
+    "tbl_fill": "D9E2F3",
+    "tbl_border": "8EA9DB"
+  },
+  "shouce": {
+    "rule": "1F6F5C",
+    "tbl_pt": 9.5,
+    "tbl_font": "微软雅黑",
+    "tbl_fill": "DCEFEA",
+    "tbl_border": "9CC7BC"
+  },
+  "_default": {
+    "rule": "1F3864",
+    "tbl_pt": 10.5,
+    "tbl_font": "宋体",
+    "tbl_fill": "F2F2F2",
+    "tbl_border": "A6A6A6"
+  }
+}
