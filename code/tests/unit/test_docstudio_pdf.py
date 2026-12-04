@@ -125,6 +125,7 @@ def test_render_falls_back_to_the_converter_and_is_deterministic(tmp_path, monke
     fake = type("M", (), {"render_pdf": staticmethod(_render_pdf), "to_pdf": staticmethod(lambda *a, **k: ("", ""))})()
     monkeypatch.setattr(pdf, "_engine", lambda opts: (None, "模拟：没有排版组件"))
     monkeypatch.setattr(pdf, "_layouts", lambda: fake)
+    monkeypatch.setattr(pdf, "find_soffice", lambda explicit="": "/usr/bin/soffice")   # CI 上没有 LibreOffice：路径只要非空就走降级链
     out = tmp_path / "out.pdf"
     r1 = pdf.PdfRenderer().render(MD, str(out), title="员工差旅管理制度", template="baogao",
                                   options={"owner": "张三", "today": "2026-12-04"})
@@ -160,6 +161,7 @@ def test_weasyprint_errors_fall_into_the_converter_path(tmp_path, monkeypatch):
     monkeypatch.setattr(pdf, "_typeset", _typeset)
     monkeypatch.setattr(pdf, "_layouts", lambda: type("M", (), {"render_pdf": staticmethod(_render_pdf),
                                                                 "to_pdf": staticmethod(lambda *a, **k: ("", ""))})())
+    monkeypatch.setattr(pdf, "find_soffice", lambda explicit="": "/usr/bin/soffice")
     out = tmp_path / "out.pdf"
     r = pdf.PdfRenderer().render(MD, str(out), title="员工差旅管理制度", template="zhidu", options={"owner": "张三"})
     assert out.is_file() and calls == [1]
