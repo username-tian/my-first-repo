@@ -2126,13 +2126,6 @@ _CN_H2_TITLE = re.compile(r"^（[一二三四五六七八九十]{1,3}）")
 # 安全链路：检索按用户可见库过滤并写审计、出稿走沙箱 chatdoc（水印+审计）。
 
 
-def _fallback_chain(username: str, want: str = "") -> list[str]:
-    """D39 备用模型调用链（名称序列，供判定「是否有模型可调」）；
-    实际调用统一走 llm_client.build_chain / stream_chat。"""
-    from ..llm_client import build_chain
-    return [c[0] for c in build_chain(want, username)]
-
-
 class ChatIn(BaseModel):
     query: str
     conv_id: int | None = None      # 传则续聊既有会话，不传则新建
