@@ -172,6 +172,23 @@ def test_prepare_puts_images_in_place_and_marks_cells(tmp_path):
     assert (tmp_path / "pandoc_data" / "translations" / "zh.yaml").is_file()
 
 
+def test_place_image_rejects_refs_outside_base_dir(tmp_path):
+    """图片引用收口：只认 base_dir 里的图——目录之外的本地绝对路径 / ../ 越界引用一律不读取（0.9.84）。"""
+    inside = tmp_path / "docs"
+    inside.mkdir()
+    _png(inside / "in.png")
+    outside = tmp_path / "elsewhere"
+    outside.mkdir()
+    _png(outside / "out.png")
+    warns = []
+    got = W._place_image("内", "in.png", str(inside), tmp_path, [0], warns)
+    assert "img1.png" in got and not warns
+    got = W._place_image("外", str(outside / "out.png"), str(inside), tmp_path, [1], warns)
+    assert got == "【图片未能插入：外】" and "图片引用不在本篇的图片目录" in warns[0]
+    got = W._place_image("越界", "../elsewhere/out.png", str(inside), tmp_path, [2], warns)
+    assert got == "【图片未能插入：越界】" and len(warns) == 2
+
+
 # ============================ 需要 pandoc ============================
 
 def test_headings_levels_and_cjk_soft_line_break(tmp_path, with_pandoc):
