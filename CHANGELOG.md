@@ -3,6 +3,29 @@
 本格式遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 完整决策背景见 [docs/decisions.md](docs/decisions.md)（D1–D164）。
 
+## [0.9.84] - 2026-12-07
+
+### 变更
+- **渲染层图片引用收口**：Word / PDF 引擎只嵌 `base_dir`（本篇的图片目录）里的图——目录之外的本地绝对路径引用不再读取，
+  留占位文字并写告警（此前接受任意本地路径，模型写出的引用能读到沙箱 worker 视角内的任意文件）
+- **验收工具入库**（`code/tests/`）：新出稿端到端 `docstudio_e2e.py`（23 项，日志 `docs/reports/ds-e2e-20261207.txt`：23 通过 / 0 失败）、
+  小模型量化 `docstudio_quant.py` + `docstudio_quant_eval.py`（输出目录与源目录走 `HANHAI_QUANT_OUT` / `HANHAI_QUANT_SOURCES` 环境变量）
+- **文档对齐**：出稿设计稿状态改「第 1–2 期已交付」；稳定性报告的 STB-05 条目补上修复与复测结论；
+  CHANGELOG 的意图评测数字更正（qwen3-4b 也是 36/36，此前误写 32/32）；骨架命中口径修正后的数字采信入库
+  （glm-5.3-flash 均值 89%，本地 4B / 30B / 27B 为 93% / 90% / 92%，见 decisions D164（二））
+
+### 测试
+- **STB-05 回归单测**（`test_chat_turn.py::test_hard_disconnect_after_first_bytes_marks_cancelled`）：直接驱动流式响应的生成器、
+  出正文后 `aclose()`（真断开的 GeneratorExit 路径），断言半截回答落 `cancelled`——压测是在补丁副本上跑的，这条把回归钉在 HEAD 上
+- **72 小时长稳探针结果入库**（`docs/reports/soak-72h-20261207.md`）：87.6 小时、21,018 次采样、可用性 99.99%，
+  仅有的 2 次失败是计划内重启窗口与一次瞬时拒连；无 OOM、无时延劣化趋势
+- 全量单测与 ruff / 前端 lint 随版全绿
+
+### 修复
+- 死代码清理：`ocr.file_boxes`（直接上传图片的带框识别旧接口，识别框接口 D161 起另有入口，均已无引用）。独立打分第 3 轮
+  点名的另四处（`experts.persona_prompt`、`llm_client.waiting_for`、`db.sandbox_jobs_latest`、`db.notifications_delete_for`）
+  核对后是被单测引用的工具函数，保留
+
 ## [0.9.83] - 2026-12-07
 
 ### 修复
@@ -55,12 +78,13 @@
   换模板（内容逐段相同，渲染 6.4–7.6 秒）、导出 PDF（版式重排兜底如实标注）、改内容（意见点到的字句进了新版本）、
   对话换模板（11.4 秒不调模型）、反问、PPT（14 页）；旧产物换模板被拒（400 中文说明）；三种格式样张 PNG 目检通过
 - **开关关闭态回归**：换风格 17 项、Word / PDF / Excel 流水线 32 项全过——与 0.9.81 逐项一致
-- **意图评测（`tests/docstudio_intent_eval.py`，真模型）**：glm-5.3-flash 与本地 qwen3-4b 在 65 条回归表 + 17 条盲测集上
-  **全部判对（36/36 + 32/32，100%）**，零「猜着做」、该反问的全反问了——验收线 ≥ 95% 达标，小模型不掉链子
-- 小模型差距量化（6 条需求 × glm-5.3-flash / qwen3-4b / qwen3-30b-a3b / qianwe27b 串行，`_tmp/zcode_fix_20261202/dm_quant.py`）：
-  **24 / 24 全部成稿，校验错误全 0、自动修全 0**，结构完整（Word 6–9 章、PPT 4 章带摘要页），篇幅相当（1.5k–7.2k 字），
-  耗时 20–55 秒；本地 4B / 27B / 30B 的产物质量与 glm-5.3-flash 同一水平——对比换血前（12-03 线上实测）：4B 规划 2 分钟
-  不出大纲、产物 5–8 页 / 每页 60–150 字。骨架命中一项的计算口径有误（命中的是文种名不是章节名），数字不采信，已记入待修
+- **意图评测（`code/tests/docstudio_intent_eval.py`，真模型）**：glm-5.3-flash 与本地 qwen3-4b 在 65 条回归表 + 17 条盲测集上
+  **全部判对（36/36 + 36/36，100%）**，零「猜着做」、该反问的全反问了——验收线 ≥ 95% 达标，小模型不掉链子
+- 小模型差距量化（6 条需求 × glm-5.3-flash / qwen3-4b / qwen3-30b-a3b / qianwe27b 串行，`code/tests/docstudio_quant.py` +
+  `docstudio_quant_eval.py`）：**24 / 24 全部成稿，校验错误全 0、自动修全 0**，结构完整（Word 6–9 章、PPT 4 章带摘要页），
+  篇幅相当（1.5k–7.2k 字），耗时 20–55 秒；**骨架命中（12-07 修正口径后按必备节识别词匹配）glm-5.3-flash 均值 89%，
+  本地 qwen3-4b 93%、qwen3-30b-a3b 90%、qianwe27b 92%**——本地 4B / 27B / 30B 的产物质量与 glm-5.3-flash 同一水平。
+  对比换血前（12-03 线上实测）：4B 规划 2 分钟不出大纲、产物 5–8 页 / 每页 60–150 字
 
 ### 修复
 - **PDF 引擎降级链反逻辑**（旧稿遗留，主线接管时修）：`missing` 里「weasyprint 不可用」恒为真导致有 LibreOffice 也直接报

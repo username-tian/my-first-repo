@@ -1084,3 +1084,40 @@ def test_best_basis_judges_by_rerank_scores_when_present():
     assert _best_basis({"a": {"score": 0.3, "scorer": "rerank"}, "b": {"score": 0.11, "scorer": "vec"}}) == 0.3
     assert _best_basis({"b": {"score": 0.11, "scorer": "vec"}}) == 0.11     # 重排端点不可用：原口径取最高分
     assert _best_basis({}) == 0 and _best_basis({"x": {}}) == 0
+
+
+def test_hard_disconnect_after_first_bytes_marks_cancelled(env):
+    """STB-05：客户端在模型出字后硬断开。真断开有两种到达方式：任务取消抛 CancelledError、生成器悬在 yield 上
+    被回收抛 GeneratorExit——两者都不是 Exception，此前接不到，落库按 done 写。这里走第②条：直接驱动流式响应的
+    生成器、出了正文就 aclose()，断言半截回答按 cancelled 落库、不再落成 done。"""
+    from hanhai_server import turnstats as ts
+    from hanhai_server.routers import chat
+
+    async def seed_user():
+        async with db.async_session() as s:
+            return (await s.execute(sa.select(db.User).where(db.User.username == "u1"))).scalar_one()
+
+    u = run_async(seed_user())
+    turn = ts.begin(u.username, None, False)
+    resp = run_async(chat._chat_stream_impl(
+        chat.ChatIn(query="帮我写一句话", kb_ids=[], caps={"agent": False, "i2t": False}), u, turn))
+    agen = resp.body_iterator
+
+    async def drive():
+        async for ev in agen:
+            if '"delta"' in ev:
+                break                               # 出了正文就翻脸：不等 done，直接关流
+        await agen.aclose()                         # 生成器在 yield 上被回收（真断开的第②条路径）
+        await asyncio.sleep(0.4)                    # 回答落库收在独立任务里（D54），给它一拍
+
+    run_async(drive())
+
+    async def last_answer():
+        async with db.async_session() as s:
+            m = (await s.execute(sa.select(db.Message).where(db.Message.role == "assistant")
+                                 .order_by(db.Message.id.desc()).limit(1))).scalar_one()
+            return m.status, m.content
+
+    status, content = run_async(last_answer())
+    assert status == "cancelled", status            # 不再落成 done
+    assert content.strip()                          # 出过字的半截正文照常落库

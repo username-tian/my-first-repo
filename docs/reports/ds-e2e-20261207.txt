@@ -1,0 +1,46 @@
+PASS /healthz 200
+    实例版本: 0.9.83
+PASS chateval 登录 200
+    开关查询不可见（业务号 403 属正常）: 403
+
+===== ① 新稿：「写一份《员工差旅管理制度》Word 文档…」
+PASS [新稿 docx] 无 error、出了产物
+PASS [新稿 docx] 产物带 source_kind=docstudio
+PASS [新稿 docx] 走的是新出稿（不是旧流水线）
+PASS [新稿 docx] 对话里给骨架不给全文
+PASS [新稿 docx] 下一句建议给「导出成 PDF」
+    用时 28.0s · 进度尾部 已完成 · 已等待 26 秒
+PASS [新稿 docx] 文件取回
+PASS [新稿 docx] 有标题层级（≥ 4）与目录
+
+===== ② 换模板：POST /api/docstudio/restyle（baogao）
+PASS [换模板] 提交 200、返回 job
+PASS [换模板] 文件取回且模板生效（内容逐段相同）
+PASS [换模板] 模板清单可读（≥ 4 套）
+
+===== ③ 导出：POST /api/docstudio/export（pdf）
+PASS [导出] 提交 200、返回 job
+PASS [导出] PDF 取回、页数 ≥ 4
+
+===== ④ 改内容：POST /api/docstudio/revise
+PASS [改内容] 提交 200、返回 job
+PASS [改内容] 新版本带了意见点到的字句
+
+===== ⑤ 对话换模板：「换成手册模板」
+PASS [对话换模板] 出了新产物、ext=docx
+PASS [对话换模板] 不调写稿模型（秒级、统计里没有分工模型）
+PASS [对话换模板] 工具记的是换模板
+PASS [对话换模板] 回复说内容没变
+
+===== ⑥ 定不下来的说法：「帮我把那份 Word 再弄一下」
+PASS [反问] 不出产物、回了反问与选项
+
+===== ⑦ 旧产物：拿一份旧版产物调换模板
+    · 历史里没有旧版产物（跳过）
+
+===== ⑧ PPT 新稿：「做一份 8 页的 2027 销售规划 PPT」
+PASS [PPT] 出了 pptx 产物
+PASS [PPT] 页数 ≥ 6
+
+============ 结果：23 通过 / 0 失败
+rc=0

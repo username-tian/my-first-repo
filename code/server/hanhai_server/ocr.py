@@ -72,12 +72,6 @@ def file_text(path: str) -> str:
         return _blob_text(f.read())
 
 
-def file_boxes(path: str) -> tuple[int, int, list, bytes] | None:
-    """直接上传的图片：带框识别，返回 (宽, 高, 框, 整理后的位图字节)。不是可识别的位图返回 None。"""
-    with open(path, "rb") as f:
-        return _blob_boxes(f.read())
-
-
 def _blob_text(blob: bytes) -> str:
     got = _blob_boxes(blob)
     return "\n".join(b[4] for b in got[2]) if got else ""

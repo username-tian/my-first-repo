@@ -597,6 +597,11 @@ def _image(alt: str, target: str, ctx: _Ctx) -> str:
     path = Path(rel)
     if not path.is_absolute():
         path = Path(ctx.base_dir or ".") / rel
+    path = path.resolve()
+    root = Path(ctx.base_dir or ".").resolve()
+    if not path.is_relative_to(root):                    # 只认 base_dir 里的图：工作目录之外的本地引用一律不取
+        _note(ctx.warnings, "图片引用不在本篇的图片目录里，已留占位文字：" + _clean(rel, 60))
+        return _esc(_missing_image(alt, target))
     if not path.is_file():
         _note(ctx.warnings, "图片文件找不到，已留占位文字：" + _clean(rel, 60))
         return _esc(_missing_image(alt, target))
