@@ -1,12 +1,13 @@
 # -*- coding: utf-8 -*-
-"""一键打印并自检两份客户 PDF（《瀚海明微产品说明书 V1.0》《瀚海明微产品操作手册 V1.0》）。
+"""一键打印并自检两份客户 PDF（《瀚海明微产品说明书 V1.1》《瀚海明微产品操作手册 V1.1》）。
 
 用法：python build.py [spec|manual|all]        （在本目录或任意目录下执行均可，路径都按本文件位置推算）
 
 步骤：
   1. 准备打印素材（只做一次，缓存在 _tmp/zcode_manual_20261204/out/build/）：
-     - 图片：把 img/ 里的 WebP 另存一份 JPEG 供打印使用（浏览器打印时直接嵌入 JPEG，不再转成体积很大的 PNG）；
-     - 字体：把仓库里的可变字体按用到位置实例化成静态字体（可变字体打印时会逐字形嵌入，PDF 会大好几倍）。
+     - 图片：把 img/ 里的 WebP 另存一份 JPEG 供打印使用（浏览器打印时直接嵌入 JPEG，不再转成体积很大的 PNG；源图比缓存新就重转）；
+     - 字体：把仓库里的可变字体按用到位置实例化成静态字体（可变字体打印时会逐字形嵌入，PDF 会大好几倍），
+       并给每个字形只留一个码位（否则 PDF 里复制、检索「用」得到的是部首区的「⽤」，见 dedupe_cmap）。
   2. 生成只用于打印的 HTML 副本（放在入口同目录，图片与字体换成上面的副本），把目录页码占位统一成两位数，打印成临时 PDF；
   3. 用 PyMuPDF 读出目录里每个内部链接实际指向的页，把页码写回入口 HTML（只改 <span class="pg"> 的内容）；
   4. 再打印一次，输出到 docs/客户交付/，删除临时副本；
@@ -16,6 +17,7 @@
 改内容请改 spec/index.html、manual/index.html（目录里的页码不用手改，构建时会自动回填）。
 入口 HTML 里始终引用仓库里的字体文件与 img/ 里的 WebP；打印用的副本只存在于构建目录。
 """
+import json
 import re
 import subprocess
 import sys
@@ -31,8 +33,8 @@ FONTS = REPO / "code" / "portal" / "public" / "fonts"
 OUT_DIR = REPO / "docs" / "客户交付"
 BUILD = REPO / "_tmp" / "zcode_manual_20261204" / "out" / "build"
 DOCS = {
-    "spec": ("瀚海明微产品说明书-V1.0.pdf", 24),
-    "manual": ("瀚海明微产品操作手册-V1.0.pdf", 40),
+    "spec": ("瀚海明微产品说明书-V1.1.pdf", 24),
+    "manual": ("瀚海明微产品操作手册-V1.1.pdf", 40),
 }
 PG = re.compile(r'(<span class="pg">)([^<]*)(</span>)')
 IMG = re.compile(r'src="\.\./img/([^"]+)\.webp"')
@@ -55,9 +57,9 @@ def prepare_assets(html: str) -> str:
     img_dir.mkdir(parents=True, exist_ok=True)
 
     def swap(m):
-        jpg = img_dir / f"{m.group(1)}.jpg"
-        if not jpg.exists():
-            with Image.open(ROOT / "img" / f"{m.group(1)}.webp") as im:
+        jpg, webp = img_dir / f"{m.group(1)}.jpg", ROOT / "img" / f"{m.group(1)}.webp"
+        if not jpg.exists() or jpg.stat().st_mtime < webp.stat().st_mtime:   # 缓存比源图旧就重转：源图更新过（例如重新遮盖）而缓存还在时，嵌进去的会是旧图
+            with Image.open(webp) as im:
                 im.convert("RGB").save(jpg, "JPEG", quality=86, optimize=True, subsampling=0)
         return f'src="{jpg.as_uri()}"'
 
@@ -68,20 +70,73 @@ def prepare_assets(html: str) -> str:
     return text
 
 
+def _gb2312(c: int) -> bool:
+    try:
+        chr(c).encode("gb2312")
+        return True
+    except UnicodeEncodeError:
+        return False
+
+
+def used_codepoints() -> set:
+    """各份入口 HTML 与共用样式里出现的全部码位。去重映射时这些码位一个都不动，渲染才不会变。"""
+    used = set()
+    for f in sorted(ROOT.glob("*/index.html")) + sorted((ROOT / "common").glob("*.css")):
+        used |= {ord(c) for c in f.read_text(encoding="utf-8")}
+    return used
+
+
+def dedupe_cmap(font, keep: set) -> set:
+    """每个字形只留一个码位，返回被去掉的码位；keep 里的码位都保留。
+    Noto 字体里同一个字形往往对应多个码位（U+7528「用」和部首区的 U+2F64「⽤」同形）。浏览器打印成 PDF 时每个字形只能记一个码位，
+    记到的是部首码位：页面看着没问题，可复制、检索「用」得到的是「⽤」（V1.0 两份客户 PDF 里约一成汉字如此，搜「用户」搜不到）。
+    留哪个：keep 里的全留；此外优先留基本汉字区里能用 GB2312 编码的（「户」优先于「戶」，部首一律不选），再不然留码位最小的。"""
+    tables = [t for t in font["cmap"].tables if t.isUnicode() and getattr(t, "cmap", None)]
+    by_glyph = {}
+    for t in tables:
+        for cp, name in t.cmap.items():
+            by_glyph.setdefault(name, set()).add(cp)
+    keep_as = {}
+    for name, cps in by_glyph.items():
+        cjk = sorted(c for c in cps if 0x4E00 <= c <= 0x9FFF and _gb2312(c))
+        keep_as[name] = (cps & keep) | {cjk[0] if cjk else min(cps)}
+    removed = set()
+    for t in tables:
+        removed |= {cp for cp, name in t.cmap.items() if cp not in keep_as[name]}
+        t.cmap = {cp: name for cp, name in t.cmap.items() if cp in keep_as[name]}
+    return removed
+
+
+def ensure_static_fonts(font_dir: Path) -> None:
+    """生成静态字体，或者沿用缓存。缓存旁边记着去重映射时被去掉的码位：缓存是旧的（没有这份记录），或者文档新用到了
+    会被去掉的码位，就整套重新生成——这种码位必须保留，否则这个字会退回系统字体，渲染就变了。"""
+    used = used_codepoints()
+    memo = font_dir / "dedupe.json"
+    removed = set(json.loads(memo.read_text(encoding="utf-8"))) if memo.exists() else None
+    if removed is not None and not used & removed and all((font_dir / dst).exists() for _, dst, *_ in STATIC_FONTS):
+        return
+    from fontTools.ttLib import TTFont
+    from fontTools.varLib import instancer
+
+    print("    生成静态字体（每个字形只留一个码位）…")
+    removed = set()
+    for src, dst, wght, family, weight in STATIC_FONTS:
+        font = TTFont(str(FONTS / src))
+        font = instancer.instantiateVariableFont(font, {"wght": wght}, inplace=False, updateFontNames=False)
+        removed |= dedupe_cmap(font, used)
+        font.save(str(font_dir / dst))
+    memo.write_text(json.dumps(sorted(removed)), encoding="utf-8")
+
+
 def static_font_css() -> str:
     """静态字体就绪则返回覆盖用的 @font-face；没有 fontTools 或生成失败时返回空串（退回可变字体）。"""
     font_dir = BUILD / "fonts"
     rules = []
     try:
         font_dir.mkdir(parents=True, exist_ok=True)
+        ensure_static_fonts(font_dir)
         for src, dst, wght, family, weight in STATIC_FONTS:
             out = font_dir / dst
-            if not out.exists():
-                from fontTools.ttLib import TTFont
-                from fontTools.varLib import instancer
-
-                font = TTFont(str(FONTS / src))
-                instancer.instantiateVariableFont(font, {"wght": wght}, inplace=False, updateFontNames=False).save(str(out))
             rules.append(f'@font-face {{ font-family: "{family}"; src: url("{out.as_uri()}") format("truetype"); font-weight: {weight}; }}')
     except Exception as e:  # 生成不了就退回仓库里的可变字体
         print("    静态字体没有生成，改用仓库可变字体：", type(e).__name__)

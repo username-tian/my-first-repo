@@ -2,9 +2,9 @@
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8">
-<title>瀚海明微产品操作手册 V1.0</title>
+<title>瀚海明微产品操作手册 V1.1</title>
 <link rel="stylesheet" href="../common/manual.css">
-<style>@page { @top-left { content: "瀚海明微 · 产品操作手册 V1.0"; } }</style>
+<style>@page { @top-left { content: "瀚海明微 · 产品操作手册 V1.1"; } }</style>
 </head>
 <body>
 
@@ -32,9 +32,9 @@
     <p class="cv-abs">本手册面向瀚海明微的日常使用者与管理人员，按角色和场景逐步说明每项功能怎么用：业务用户的对话、知识库、专家与技能、智能任务与专业工作台；组长的内容审；保密管理员的账号、权限与保密审；系统管理员的模型与运维；审计员的审计查询与审计链校验。每一步都配有界面图和操作说明。</p>
   </div>
   <div class="cv-meta">
-    <div><small>文档版本</small><b>V1.0</b></div>
-    <div><small>适用产品版本</small><b>0.9.79 及以上</b></div>
-    <div><small>发布日期</small><b class="cn">2026 年 12 月</b></div>
+    <div><small>文档版本</small><b>V1.1</b></div>
+    <div><small>适用产品版本</small><b>0.9.81 及以上</b></div>
+    <div><small>发布日期</small><b class="cn">2026 年 12 月 7 日</b></div>
     <div><small>文档类型</small><b class="cn">产品操作手册</b></div>
   </div>
   <div class="cv-copy">© 2026 瀚海明微 · 内网专用 · 未接入任何外部网络</div>
@@ -44,10 +44,10 @@
   <h2 class="ft">文档说明</h2>
   <dl class="kv">
     <dt>文档名称</dt><dd>《瀚海明微产品操作手册》（以下简称“本手册”）</dd>
-    <dt>文档版本</dt><dd>V1.0，2026 年 12 月发布</dd>
-    <dt>适用产品版本</dt><dd>瀚海明微 0.9.79 及以上版本。界面与功能以本单位实际交付的版本为准。</dd>
+    <dt>文档版本</dt><dd>V1.1，2026 年 12 月 7 日发布</dd>
+    <dt>适用产品版本</dt><dd>瀚海明微 0.9.81 及以上版本。界面与功能以本单位实际交付的版本为准。</dd>
     <dt>读者对象</dt><dd>业务用户、团队组长、保密管理员、系统管理员、审计员。第 1 至 7 章面向业务用户，第 8 章面向保密管理员，第 9 章面向系统管理员，第 10 章面向审计员。</dd>
-    <dt>配套文档</dt><dd>《瀚海明微产品说明书 V1.0》：产品的定位、架构、能力与安全设计。</dd>
+    <dt>配套文档</dt><dd>《瀚海明微产品说明书 V1.1》：产品的定位、架构、能力与安全设计。</dd>
   </dl>
   <h3>怎么读这本手册</h3>
   <table class="compact">
@@ -76,7 +76,8 @@
   <h3>修订记录</h3>
   <table class="compact">
     <thead><tr><th style="width:16%">版本</th><th style="width:20%">日期</th><th>说明</th></tr></thead>
-    <tbody><tr><td class="mono">V1.0</td><td>2026 年 12 月</td><td>首次发布，对应产品版本 0.9.79。</td></tr></tbody>
+    <tbody><tr><td class="mono">V1.0</td><td>2026 年 12 月</td><td>首次发布，对应产品版本 0.9.79。</td></tr>
+      <tr><td class="mono">V1.1</td><td>2026 年 12 月 7 日</td><td>更新 2.14、7.2、9.5 三节说明，对应产品版本 0.9.81。</td></tr></tbody>
   </table>
 </section>
 
@@ -162,17 +163,17 @@
     <a class="l2" href="#s9-6"><span class="row"><span class="t">9.6 运行状态</span><span class="fill"></span><span class="pg">74</span></span></a>
     <a class="l2" href="#s9-7"><span class="row"><span class="t">9.7 沙箱</span><span class="fill"></span><span class="pg">74</span></span></a>
     <a class="l2" href="#s9-8"><span class="row"><span class="t">9.8 水印</span><span class="fill"></span><span class="pg">75</span></span></a>
-    <a class="l2" href="#s9-9"><span class="row"><span class="t">9.9 备份与恢复</span><span class="fill"></span><span class="pg">75</span></span></a>
+    <a class="l2" href="#s9-9"><span class="row"><span class="t">9.9 备份与恢复</span><span class="fill"></span><span class="pg">76</span></span></a>
     <a class="l2" href="#s9-10"><span class="row"><span class="t">9.10 技能上架</span><span class="fill"></span><span class="pg">76</span></span></a>
-    <a class="l1" href="#c10"><span class="row"><span class="t">10 审计员</span><span class="fill"></span><span class="pg">77</span></span></a>
-    <a class="l2" href="#s10-1"><span class="row"><span class="t">10.1 审计查询</span><span class="fill"></span><span class="pg">77</span></span></a>
-    <a class="l2" href="#s10-2"><span class="row"><span class="t">10.2 校验审计链</span><span class="fill"></span><span class="pg">78</span></span></a>
-    <a class="l2" href="#s10-3"><span class="row"><span class="t">10.3 查看首条坏记录</span><span class="fill"></span><span class="pg">79</span></span></a>
-    <a class="l2" href="#s10-4"><span class="row"><span class="t">10.4 导出记录</span><span class="fill"></span><span class="pg">80</span></span></a>
-    <a class="l1" href="#c11"><span class="row"><span class="t">11 常见问题与排障</span><span class="fill"></span><span class="pg">81</span></span></a>
-    <a class="l1" href="#cb"><span class="row"><span class="t">附录 A 操作约定与快捷键</span><span class="fill"></span><span class="pg">84</span></span></a>
-    <a class="l1" href="#cc"><span class="row"><span class="t">附录 B 支持的文件格式</span><span class="fill"></span><span class="pg">85</span></span></a>
-    <a class="l1" href="#cd"><span class="row"><span class="t">附录 C 术语表</span><span class="fill"></span><span class="pg">86</span></span></a>
+    <a class="l1" href="#c10"><span class="row"><span class="t">10 审计员</span><span class="fill"></span><span class="pg">78</span></span></a>
+    <a class="l2" href="#s10-1"><span class="row"><span class="t">10.1 审计查询</span><span class="fill"></span><span class="pg">78</span></span></a>
+    <a class="l2" href="#s10-2"><span class="row"><span class="t">10.2 校验审计链</span><span class="fill"></span><span class="pg">79</span></span></a>
+    <a class="l2" href="#s10-3"><span class="row"><span class="t">10.3 查看首条坏记录</span><span class="fill"></span><span class="pg">80</span></span></a>
+    <a class="l2" href="#s10-4"><span class="row"><span class="t">10.4 导出记录</span><span class="fill"></span><span class="pg">81</span></span></a>
+    <a class="l1" href="#c11"><span class="row"><span class="t">11 常见问题与排障</span><span class="fill"></span><span class="pg">82</span></span></a>
+    <a class="l1" href="#cb"><span class="row"><span class="t">附录 A 操作约定与快捷键</span><span class="fill"></span><span class="pg">85</span></span></a>
+    <a class="l1" href="#cc"><span class="row"><span class="t">附录 B 支持的文件格式</span><span class="fill"></span><span class="pg">86</span></span></a>
+    <a class="l1" href="#cd"><span class="row"><span class="t">附录 C 术语表</span><span class="fill"></span><span class="pg">87</span></span></a>
   </nav>
 </section>
 
@@ -836,12 +837,12 @@
   <figure class="fig"><img src="../img/f_sys_prompt_scope.webp" alt="内置提示词与选库口径"><figcaption><b>图 9-3</b>「内置提示词」与「选库口径」</figcaption></figure>
 
   <h2 id="s9-5"><span class="n">9.5</span>出稿分工</h2>
-  <p>演示文稿、Word 文档、PDF 文档和 Excel 表格采用流水线制作：复杂模型负责规划与审校，快速模型负责分章、分表撰写，平台负责排版与校对。在「出稿分工」里指定这两类模型：</p>
+  <p>演示文稿、Word 文档、PDF 文档和 Excel 表格采用流水线制作：复杂模型负责规划与审校，快速模型负责按章、分表撰写，平台负责排版与校对。在「出稿分工」里指定这两类模型：</p>
   <table class="compact">
     <thead><tr><th style="width:38%">设置项</th><th>说明</th></tr></thead>
     <tbody>
       <tr><td class="k">复杂任务模型（规划 / 审校）</td><td>留空时用账号默认模型。</td></tr>
-      <tr><td class="k">快速任务模型（分章撰写）</td><td>留空时用模型注册表里该账号可用的第一个。</td></tr>
+      <tr><td class="k">快速任务模型（按章撰写）</td><td>留空时用模型注册表里该账号可用的第一个。</td></tr>
       <tr><td class="k">演示流水线</td><td>关闭后退回「一次生成 Markdown 再排版」的做法。</td></tr>
     </tbody>
   </table>
