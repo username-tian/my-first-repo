@@ -3,6 +3,15 @@
 本格式遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 完整决策背景见 [docs/decisions.md](docs/decisions.md)（D1–D164）。
 
+## [0.9.83] - 2026-12-07
+
+### 修复
+- **出字后硬断开，半截回答偶以「已完成」落库**（稳定性压测 STB-05，P1）：客户端在模型出字后直接断开有两种到达方式
+  （流任务被取消抛 CancelledError；生成器悬在 yield 上被回收抛 GeneratorExit），两者都不是 Exception、原有的 except 接不到，
+  也没有停止位——落库按 done 写，半截回答在历史里显示成「已完成」、没有重试入口，第二种连事后修正都轮不到。现在在
+  `except BaseException` 里先记「人已离开」再原样抛出，落库与逐轮统计都按 cancelled 计（与点停止同口径）。压测实锤
+  （假模型端点，24 路出字后硬断）：修复前 9/48 路半截回答落成 done；修复后 24/24 全部落成 cancelled
+
 ## [0.9.82] - 2026-12-04
 
 > 出稿子系统重做（D164）的第 1–2 期交付：源与产物分离、模型只写 Markdown、意图靠明确操作。系统开关 `docstudio_enabled`

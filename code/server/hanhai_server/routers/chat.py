@@ -3922,6 +3922,15 @@ async def _chat_stream_impl(body: ChatIn, u: User, _turn) -> StreamingResponse:
             # 文件）；改发 error 事件，前端出「未完成 + 重试」。已出的正文照常落库
             _err_code, _err_msg = _classify_err(e)
             _turn.finish, _turn.code = "error", _err_code
+        except BaseException:     # noqa: BLE001 —— CancelledError / GeneratorExit（不是 Exception，上面那条接不到）
+            # STB-05：这一轮没走到正常收尾就被展开——客户端硬断开有两种到达方式：① 流所在的任务被取消
+            # （Starlette 的取消作用域打到停在模型读上的流，抛 CancelledError）；② 消费者停着送帧时被取消，
+            # 生成器自己悬在 yield 上没人再管，回收时事件循环 aclose() 抛进 GeneratorExit。此前两种都没有停止位、
+            # 也没有出错，落库按 done 写：① 还能靠 _mark_cancelled 事后改正，② 无人改正——半截回答在历史里
+            # 显示成「已完成」、没有重试入口；而且生成器被关闭时 finally 里还接着 yield，报「async generator
+            # ignored GeneratorExit」。现在落库之前就把「人已离开」记下来，与点停止同口径。
+            _cancelled = True       # 没答完人就走了（哪怕是空输出后走的）：按取消计
+            raise
         finally:
             if not _interruption and not full.strip():
                 _turn.finish = "empty"       # 模型一个字没出（重试过仍如此）
@@ -3929,8 +3938,8 @@ async def _chat_stream_impl(body: ChatIn, u: User, _turn) -> StreamingResponse:
             elif not _interruption and _no_answer:
                 _turn.finish = "empty"       # 模型没出文字，平台用确定性说明收尾
                 _turn.code = _turn.code or "EMPTY_OUTPUT"
-            if _cancel_ev.is_set() and not _interruption:
-                _turn.finish, _turn.code = "cancelled", "CANCELLED"   # D140 用户主动停止
+            if (_cancel_ev.is_set() or _cancelled) and not _interruption:
+                _turn.finish, _turn.code = "cancelled", "CANCELLED"   # D140 用户主动停止；STB-05 客户端断开同口径
             _rec.update(used_model=_used_model, tools=len(_used_tools))
             _fill_turn()
             # 回答落库+审计+计量收进一个独立任务再 shield 等待（D54 修复）：
@@ -4002,8 +4011,8 @@ async def _chat_stream_impl(body: ChatIn, u: User, _turn) -> StreamingResponse:
                     # 52 条是「（生成中断…」，用户看到的是一条没有内容的回答；原因改记审计明细
                     if full.strip():
                         # D140：结束状态 + 内容块（与 meta 同源，供块级渲染 / 分支预留）+ 会话内序号 + 所属提问
-                        _status = ("cancelled" if _cancel_ev.is_set() else "error" if _interruption
-                                   else "truncated" if _turn.truncated else "done")
+                        _status = ("cancelled" if (_cancel_ev.is_set() or _cancelled) else "error" if _interruption
+                                   else "truncated" if _turn.truncated else "done")   # STB-05：客户端断开也落 cancelled
                         # D141：分段计时随回答落库（stats 块）——刷新后「已完成 · N 秒」与悬停明细照常显示；
                         # 流内 stats 事件 / 回放复用同一份（_stats_frame）
                         _sp = _msg_ref["stats"] = _stats_payload()
@@ -4059,8 +4068,10 @@ async def _chat_stream_impl(body: ChatIn, u: User, _turn) -> StreamingResponse:
                 _spawn2(_mark_cancelled(_pt, _msg_ref))   # D140：落库完成后把 status 改 cancelled
             except Exception:
                 pass                    # 落库/计量失败不再打断响应（尽力而为）
-            if _m is not None:
-                # 回答已落库：把消息 id 发给前端（供「转文档」按条操作）；D140 同时带结束状态
+            if _m is not None and not _cancelled:
+                # 回答已落库：把消息 id 发给前端（供「转文档」按条操作）；D140 同时带结束状态。
+                # STB-05：人已离开就不发——生成器被关闭时（GeneratorExit 落在正文的 yield 上）finally 还会跑，
+                # 在这里再 yield 就报「async generator ignored GeneratorExit」，而且也没有人收这一帧
                 yield f"data: {json.dumps({'type': 'saved', 'msg_id': _m.id, 'status': _msg_ref.get('status', 'done')}, ensure_ascii=False)}\n\n"
 
         if _cancelled:
@@ -4327,14 +4338,22 @@ async def _chat_stream_impl(body: ChatIn, u: User, _turn) -> StreamingResponse:
         yield "data: {\"type\": \"done\"}\n\n"
 
     async def _gen_outer():
-        _sent = False
+        _sent, _over = False, False       # _over：流走完了，或回答已落库的标记帧（saved / answered）已经过手
         try:
             async for _line in _tagged(gen(), turn_id, _cancel_ev):   # D140：每帧补 seq / turn_id / phase
                 if not _sent and '"type": "delta"' in _line:
                     _sent = True
                     _turn.first_token()      # D137：首字时刻（第一个正文字符发出）
+                _over = _over or '"type": "saved"' in _line or '"type": "answered"' in _line
                 yield _line
+            _over = True
         finally:
+            # STB-05：消费者没了（客户端硬断开）、流没走完，gen() 多半还悬在 yield 上等回收关闭——它的收尾还没跑，
+            # 结束原因此刻还是空的。这里先按取消结账：观测（turnstats 的结束原因计数、最近记录）记到的才是
+            # cancelled，与落库 / 审计同口径；此前这种都记成 completed，还混进首字时延样本。
+            # 正常答完 / 点停止 / 出错：gen() 的收尾已经跑过、原因已定（_over 为真或 finish 非空），这里不动
+            if not _over and not _turn.finish:
+                _turn.finish, _turn.code = "cancelled", "CANCELLED"
             _fill_turn()
             turnstats.end(_turn)             # 正常答完 / 出错 / 客户端断开，都正好登记一次
             if (_ACTIVE.get(conv_id) or {}).get("turn_id") == turn_id:
